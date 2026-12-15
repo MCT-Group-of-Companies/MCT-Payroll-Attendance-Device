@@ -64,8 +64,10 @@ public class EmployeeManagementControl : UserControl
         var btnExport = new AppButton
         {
             Variant = AppButtonVariant.SecondaryOutline,
-            Text = "Export Employees ▾",
-            Size = new Size(184, 36),
+            Text = "Export Employees",
+            LeadingIcon = AppButtonIcon.Export,
+            ShowDropdownChevron = true,
+            Size = new Size(198, 36),
             Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold),
             Anchor = AnchorStyles.Top | AnchorStyles.Right
         };

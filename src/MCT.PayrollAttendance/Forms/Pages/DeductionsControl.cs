@@ -65,7 +65,8 @@ public class DeductionsControl : UserControl
             Variant = AppButtonVariant.CompactAction,
             CornerRadius = AppTheme.Radii.InputLarge,
             Text = "Export Remittances",
-            Size = new Size(164, 36),
+            LeadingIcon = AppButtonIcon.Export,
+            Size = new Size(184, 36),
             Dock = DockStyle.Right,
             Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold)
         };

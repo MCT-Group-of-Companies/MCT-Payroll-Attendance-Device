@@ -19,7 +19,7 @@ public class RoundedPanel : Panel
     {
         DoubleBuffered = true;
         BackColor = AppTheme.Colors.SurfaceWhite;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
     }
 
     [Category("Appearance")]
@@ -62,19 +62,16 @@ public class RoundedPanel : Panel
         set { _gradientAngle = value; Invalidate(); }
     }
 
-    protected override void OnPaint(PaintEventArgs e)
+    protected override void OnPaintBackground(PaintEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
-        var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+        e.Graphics.Clear(ResolveOpaqueParentColor());
+
+        var rect = new Rectangle(1, 1, Width - 3, Height - 3);
         if (rect.Width <= 0 || rect.Height <= 0)
         {
             return;
-        }
-
-        if (_cornerRadius > 0 && Parent is not null && Parent.BackColor != Color.Transparent)
-        {
-            e.Graphics.Clear(Parent.BackColor);
         }
 
         using var path = AppTheme.CreateRoundedRectPath(rect, _cornerRadius);
@@ -89,6 +86,19 @@ public class RoundedPanel : Panel
             using var fillBrush = new SolidBrush(BackColor);
             e.Graphics.FillPath(fillBrush, path);
         }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+        var rect = new Rectangle(1, 1, Width - 3, Height - 3);
+        if (rect.Width <= 0 || rect.Height <= 0)
+        {
+            return;
+        }
+
+        using var path = AppTheme.CreateRoundedRectPath(rect, _cornerRadius);
 
         if (_borderThickness > 0f && _borderColor.A > 0)
         {
@@ -97,5 +107,20 @@ public class RoundedPanel : Panel
         }
 
         base.OnPaint(e);
+    }
+
+    private Color ResolveOpaqueParentColor()
+    {
+        Control? current = Parent;
+        while (current is not null)
+        {
+            if (current.BackColor != Color.Transparent && current.BackColor.A == 255)
+            {
+                return current.BackColor;
+            }
+            current = current.Parent;
+        }
+
+        return AppTheme.Colors.SurfaceWhite;
     }
 }

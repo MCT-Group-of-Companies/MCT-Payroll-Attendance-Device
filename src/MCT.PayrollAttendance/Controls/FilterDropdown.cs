@@ -81,7 +81,8 @@ public class FilterDropdown : UserControl
             CornerRadius = AppTheme.Radii.InputLarge,
             Dock = DockStyle.Fill,
             Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
-            Text = $"{_selectedItem} ▾"
+            ShowDropdownChevron = true,
+            Text = _selectedItem
         };
 
         _menu.Opening += (_, _) =>
@@ -108,7 +109,7 @@ public class FilterDropdown : UserControl
         set
         {
             _selectedItem = value;
-            _button.Text = $"{_selectedItem} ▾";
+            _button.Text = _selectedItem;
             RefreshMenuChecks();
         }
     }

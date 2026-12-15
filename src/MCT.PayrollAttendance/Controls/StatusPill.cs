@@ -25,7 +25,7 @@ public class StatusPill : Control
         Size = new Size(94, 24);
         Font = AppTheme.Typography.BodyMedium();
         Text = "Active";
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
     }
 
     [Category("Appearance")]
@@ -51,7 +51,10 @@ public class StatusPill : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        e.Graphics.Clear(ResolveOpaqueParentColor());
+        if (BackColor != Color.Transparent)
+        {
+            e.Graphics.Clear(ResolveOpaqueParentColor());
+        }
 
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
         if (rect.Width <= 0 || rect.Height <= 0)

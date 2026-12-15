@@ -54,6 +54,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         {
             Initials = initials,
             ShowOnlineIndicator = true,
+            BackColor = Color.Transparent,
             Size = new Size(68, 68),
             Font = AppTheme.Typography.CreateFont(18f, FontStyle.Bold),
             Location = new Point(22, 20)
@@ -63,6 +64,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         {
             Variant = AppButtonVariant.CompactAction,
             CornerRadius = AppTheme.Radii.Chip,
+            BackColor = Color.Transparent,
             Text = "View Details",
             Size = new Size(92, 30),
             Font = AppTheme.Typography.CreateFont(9f, FontStyle.Bold),
@@ -84,6 +86,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         var lblEmpId = new Label
         {
             Text = empId,
+            BackColor = Color.Transparent,
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
@@ -94,6 +97,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         var lblEmpName = new Label
         {
             Text = name,
+            BackColor = Color.Transparent,
             Font = AppTheme.Typography.CreateFont(13f, FontStyle.Bold),
             ForeColor = AppTheme.Colors.TextPrimary,
             UseCompatibleTextRendering = true,
@@ -104,6 +108,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         var activePill = new StatusPill
         {
             Kind = StatusPillKind.Active,
+            BackColor = Color.Transparent,
             Size = new Size(70, 21),
             Location = new Point(200, 135)
         };
@@ -111,6 +116,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         var lblRoleSub = new Label
         {
             Text = role,
+            BackColor = Color.Transparent,
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
@@ -184,9 +190,10 @@ public class EmployeeAttendanceModal : BaseModalForm
             Variant = AppButtonVariant.CompactAction,
             CornerRadius = 6,
             Text = "Export CSV",
-            Size = new Size(122, 36),
+            LeadingIcon = AppButtonIcon.Export,
+            Size = new Size(134, 36),
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
-            Location = new Point(538, 446)
+            Location = new Point(492, 446)
         };
         btnExport.Click += (_, _) => ExportEmployeeCsv(name);
 
@@ -195,23 +202,32 @@ public class EmployeeAttendanceModal : BaseModalForm
             Variant = AppButtonVariant.SecondaryOutline,
             CornerRadius = 6,
             Text = "Filter: All",
-            Size = new Size(100, 36),
+            ShowDropdownChevron = true,
+            Size = new Size(116, 36),
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
-            Location = new Point(652, 446)
+            Location = new Point(636, 446)
         };
-        btnExport.Location = new Point(520, 446);
-        btnFilter.Click += (_, _) =>
+        btnExport.Location = new Point(492, 446);
+
+        var filterMenu = new ContextMenuStrip
         {
-            _statusFilter = _statusFilter switch
-            {
-                "All" => "Late",
-                "Late" => "Early",
-                "Early" => "Absent",
-                _ => "All"
-            };
-            btnFilter.Text = $"Filter: {_statusFilter}";
-            BindGridRows();
+            Renderer = new MctMenuRenderer(),
+            ShowImageMargin = false,
+            BackColor = AppTheme.Colors.SurfaceWhite,
+            Font = AppTheme.Typography.Body()
         };
+        foreach (string option in new[] { "All", "Early", "Late", "Absent" })
+        {
+            var item = new ToolStripMenuItem(option);
+            item.Click += (_, _) =>
+            {
+                _statusFilter = option;
+                btnFilter.Text = $"Filter: {option}";
+                BindGridRows();
+            };
+            filterMenu.Items.Add(item);
+        }
+        btnFilter.Click += (_, _) => filterMenu.Show(btnFilter, new Point(0, btnFilter.Height + 4));
 
         _grid = new DataGridView
         {

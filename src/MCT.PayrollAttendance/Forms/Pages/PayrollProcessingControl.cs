@@ -70,8 +70,10 @@ public class PayrollProcessingControl : UserControl
         var btnExport = new AppButton
         {
             Variant = AppButtonVariant.SecondaryOutline,
-            Text = "Export Payroll ▾",
-            Size = new Size(156, 36),
+            Text = "Export Payroll",
+            LeadingIcon = AppButtonIcon.Export,
+            ShowDropdownChevron = true,
+            Size = new Size(174, 36),
             Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold),
             Margin = new Padding(0, 0, 10, 0)
         };

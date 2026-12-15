@@ -57,7 +57,7 @@ public class AttendanceTimekeepingControl : UserControl
             AutoSize = true,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
-            BackColor = Color.Transparent
+            BackColor = AppTheme.Colors.SurfaceWhite
         };
 
         var btnTemplate = new AppButton
@@ -75,7 +75,8 @@ public class AttendanceTimekeepingControl : UserControl
             Variant = AppButtonVariant.CompactAction,
             CornerRadius = AppTheme.Radii.Button,
             Text = "Import Biometrics CSV",
-            Size = new Size(184, 36),
+            LeadingIcon = AppButtonIcon.Import,
+            Size = new Size(204, 36),
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold)
         };
         btnImportCsv.Click += (_, _) => ImportBiometricsCsv();
@@ -232,79 +233,35 @@ public class AttendanceTimekeepingControl : UserControl
 
     private void ImportBiometricsCsv()
     {
-        using var dialog = new OpenFileDialog
-        {
-            Title = "Import Biometrics Attendance CSV",
-            Filter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*",
-            CheckFileExists = true
-        };
-
-        if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
+        using var modal = new ImportAttendanceModal();
+        if (modal.ShowDialog(FindForm()) != DialogResult.OK || modal.ImportResult is null)
         {
             return;
         }
 
-        try
+        var result = modal.ImportResult;
+        if (modal.ReplaceExisting)
         {
-            var result = AttendanceCsvImportService.ImportFromFile(dialog.FileName, ShiftScheduleConfig.Standard);
-            if (result.ImportedCount == 0)
-            {
-                string warningMsg = result.Warnings.Count > 0
-                    ? string.Join(Environment.NewLine, result.Warnings.Take(5))
-                    : "No valid attendance rows were found in the selected CSV file.";
-                MessageBox.Show(FindForm(), warningMsg, "CSV Import Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            var existingCount = AttendanceStore.Shared.GetAll().Count;
-            if (existingCount > 0)
-            {
-                var choice = MessageBox.Show(
-                    FindForm(),
-                    $"Parsed {result.ImportedCount} attendance record(s) from '{Path.GetFileName(dialog.FileName)}'.\n\n" +
-                    "Yes = Replace existing attendance records\n" +
-                    "No = Merge / update with existing records\n" +
-                    "Cancel = Abort import",
-                    "Import Mode",
-                    MessageBoxButtons.YesNoCancel,
-                    MessageBoxIcon.Question);
-
-                if (choice == DialogResult.Cancel)
-                {
-                    return;
-                }
-                if (choice == DialogResult.Yes)
-                {
-                    AttendanceStore.Shared.ReplaceAll(result.Records);
-                }
-                else
-                {
-                    AttendanceStore.Shared.Merge(result.Records);
-                }
-            }
-            else
-            {
-                AttendanceStore.Shared.ReplaceAll(result.Records);
-            }
-
-            _currentPage = 1;
-            BindRows();
-
-            string summary = $"Successfully imported {result.ImportedCount} attendance record(s).";
-            if (result.SkippedCount > 0)
-            {
-                summary += $"\nSkipped {result.SkippedCount} row(s).";
-            }
-            if (result.Warnings.Count > 0)
-            {
-                summary += $"\n\nNotes:\n{string.Join(Environment.NewLine, result.Warnings.Take(5))}";
-            }
-            MessageBox.Show(FindForm(), summary, "Biometrics CSV Imported", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            AttendanceStore.Shared.ReplaceAll(result.Records);
         }
-        catch (Exception ex)
+        else
         {
-            MessageBox.Show(FindForm(), $"Could not import CSV:\n{ex.Message}", "Import Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            AttendanceStore.Shared.Merge(result.Records);
         }
+
+        _currentPage = 1;
+        BindRows();
+
+        string summary = $"Successfully imported {result.ImportedCount} attendance record(s).";
+        if (result.SkippedCount > 0)
+        {
+            summary += $"\nSkipped {result.SkippedCount} row(s).";
+        }
+        if (result.Warnings.Count > 0)
+        {
+            summary += $"\n\nNotes:\n{string.Join(Environment.NewLine, result.Warnings.Take(5))}";
+        }
+        MessageBox.Show(FindForm(), summary, "Biometrics CSV Imported", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private void DownloadCsvTemplate()

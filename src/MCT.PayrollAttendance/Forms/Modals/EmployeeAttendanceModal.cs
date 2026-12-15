@@ -1,22 +1,32 @@
+using System.Text;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Models;
+using MCT.PayrollAttendance.Services;
 
 namespace MCT.PayrollAttendance.Forms.Modals;
 
 /// <summary>
-/// Employee Attendance Details modal matching Figma FINAL UI (Employee attendance details).
+/// Employee Attendance Details modal matching Figma FINAL UI, backed by AttendanceStore.
 /// </summary>
 public class EmployeeAttendanceModal : BaseModalForm
 {
+    private readonly IReadOnlyList<AttendanceRecord> _employeeRecords;
+    private readonly DataGridView _grid;
+    private string _statusFilter = "All";
+
     public EmployeeAttendanceModal(
         string initials = "BB",
         string name = "Bernadette Balagot",
         string company = "MCT Hotel",
         string role = "Supervisor",
-        string empId = "EMP12345")
+        string empId = "EMP-2026-001")
     {
         Size = new Size(774, 683);
         BackColor = AppTheme.Colors.SurfaceModal;
+
+        _employeeRecords = AttendanceStore.Shared.GetForEmployee(empId, name);
+        var summary = AttendanceStore.Shared.ComputeEmployeeSummary(empId, name);
 
         var header = BuildUnifiedHeader("Employee Attendance Details", asBadge: true);
 
@@ -60,7 +70,14 @@ public class EmployeeAttendanceModal : BaseModalForm
         };
         btnViewDetails.Click += (_, _) =>
         {
-            using var view = new ViewDetailsModal(initials, name, company);
+            var emp = EmployeeDirectoryService.CreateDefaultEmployees()
+                .FirstOrDefault(e =>
+                    e.EmployeeId.Equals(empId, StringComparison.OrdinalIgnoreCase) ||
+                    e.FullName.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+            using var view = emp is not null
+                ? new ViewDetailsModal(emp.Initials, emp.FullName, emp.Company, emp.Email, emp.Phone, $"₱{emp.BasicSalary:N0}", emp.WorkingDays)
+                : new ViewDetailsModal(initials, name, company);
             view.ShowDialog(this);
         };
 
@@ -109,10 +126,15 @@ public class EmployeeAttendanceModal : BaseModalForm
         profileCard.Controls.Add(lblRoleSub);
         detailsCard.Controls.Add(profileCard);
 
+        string avgHoursDisplay = FormatHours(summary.AvgWorkHours);
+        string avgOtDisplay = summary.AvgOvertimeMinutes > 0
+            ? AttendanceRecord.FormatDuration(summary.AvgOvertimeMinutes)
+            : "0 mins";
+
         AddMetadataRow(detailsCard, 375, 22, "Company", company, false);
         AddMetadataRow(detailsCard, 375, 62, "Role", role, false);
-        AddMetadataRow(detailsCard, 375, 102, "Avg. Work Hours", "8hrs 43 mins", true);
-        AddMetadataRow(detailsCard, 375, 142, "Avg. Overtime", "1hrs 30mins", true);
+        AddMetadataRow(detailsCard, 375, 102, "Avg. Work Hours", avgHoursDisplay, true);
+        AddMetadataRow(detailsCard, 375, 142, "Avg. Overtime", avgOtDisplay, true);
 
         // Attendance Summary (730x107)
         var lblSummaryHeading = new Label
@@ -139,14 +161,17 @@ public class EmployeeAttendanceModal : BaseModalForm
             e.Graphics.DrawLine(pen, 243, 0, 243, 74);
             e.Graphics.DrawLine(pen, 486, 0, 486, 74);
         };
-        AddSummaryColumn(summaryBox, 16, "Total Presents Days", "1,298 days");
-        AddSummaryColumn(summaryBox, 259, "Total Absent Days", "30 Days");
-        AddSummaryColumn(summaryBox, 502, "Total Leave Days", "423 Days");
+        AddSummaryColumn(summaryBox, 16, "Total Present Days", $"{summary.PresentDays} {(summary.PresentDays == 1 ? "day" : "days")}");
+        AddSummaryColumn(summaryBox, 259, "Total Absent Days", $"{summary.AbsentDays} {(summary.AbsentDays == 1 ? "Day" : "Days")}");
+        AddSummaryColumn(summaryBox, 502, "Total Leave Days", $"{summary.LeaveDays} {(summary.LeaveDays == 1 ? "Day" : "Days")}");
 
-        // Records toolbar + table
+        string periodText = _employeeRecords.Count > 0
+            ? _employeeRecords[0].Date.ToString("MMMM yyyy")
+            : DateTime.Today.ToString("MMMM yyyy");
+
         var lblMonth = new Label
         {
-            Text = "March 2025",
+            Text = periodText,
             Font = AppTheme.Typography.CreateFont(11.5f, FontStyle.Bold),
             ForeColor = AppTheme.Colors.TextPrimary,
             UseCompatibleTextRendering = true,
@@ -163,18 +188,32 @@ public class EmployeeAttendanceModal : BaseModalForm
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
             Location = new Point(538, 446)
         };
+        btnExport.Click += (_, _) => ExportEmployeeCsv(name);
 
         var btnFilter = new AppButton
         {
             Variant = AppButtonVariant.SecondaryOutline,
             CornerRadius = 6,
-            Text = "Filter",
-            Size = new Size(80, 36),
+            Text = "Filter: All",
+            Size = new Size(100, 36),
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
-            Location = new Point(672, 446)
+            Location = new Point(652, 446)
+        };
+        btnExport.Location = new Point(520, 446);
+        btnFilter.Click += (_, _) =>
+        {
+            _statusFilter = _statusFilter switch
+            {
+                "All" => "Late",
+                "Late" => "Early",
+                "Early" => "Absent",
+                _ => "All"
+            };
+            btnFilter.Text = $"Filter: {_statusFilter}";
+            BindGridRows();
         };
 
-        var grid = new DataGridView
+        _grid = new DataGridView
         {
             Location = new Point(22, 496),
             Size = new Size(730, 165),
@@ -191,14 +230,14 @@ public class EmployeeAttendanceModal : BaseModalForm
             ColumnHeadersHeight = 40,
             RowTemplate = { Height = 50 }
         };
-        grid.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
+        _grid.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
         {
             BackColor = AppTheme.Colors.PrimarySolid,
             SelectionBackColor = AppTheme.Colors.PrimarySolid,
             ForeColor = Color.White,
             Font = AppTheme.Typography.CreateFont(9f, FontStyle.Bold)
         };
-        grid.DefaultCellStyle = new DataGridViewCellStyle
+        _grid.DefaultCellStyle = new DataGridViewCellStyle
         {
             BackColor = AppTheme.Colors.SurfaceWhite,
             ForeColor = AppTheme.Colors.TextPrimary,
@@ -206,13 +245,13 @@ public class EmployeeAttendanceModal : BaseModalForm
             SelectionForeColor = AppTheme.Colors.TextPrimary,
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular)
         };
-        grid.Columns.Add("Date", "Start Date");
-        grid.Columns.Add("Clock", "Clock in - Clock Out");
-        grid.Columns.Add("Overtime", "Overtime");
-        grid.Columns.Add("Location", "Location");
-        grid.Columns.Add("Status", "Status");
-        grid.Rows.Add("1st May 2025", "7:30 AM - 3:30 PM", "2hrs 30 min", "Withston Street, Ware...", "Late");
-        grid.Rows.Add("2nd May 2025", "7:30 AM - 3:30 PM", "-", "Withston Street, Ware...", "Early");
+        _grid.Columns.Add("Date", "Start Date");
+        _grid.Columns.Add("Clock", "Clock in - Clock Out");
+        _grid.Columns.Add("Overtime", "Overtime");
+        _grid.Columns.Add("Location", "Location");
+        _grid.Columns.Add("Status", "Status");
+
+        BindGridRows();
 
         Controls.Add(header);
         Controls.Add(detailsCard);
@@ -221,7 +260,73 @@ public class EmployeeAttendanceModal : BaseModalForm
         Controls.Add(lblMonth);
         Controls.Add(btnExport);
         Controls.Add(btnFilter);
-        Controls.Add(grid);
+        Controls.Add(_grid);
+    }
+
+    private void BindGridRows()
+    {
+        _grid.Rows.Clear();
+        var rows = _statusFilter == "All"
+            ? _employeeRecords
+            : _employeeRecords.Where(r => r.Status.Equals(_statusFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        foreach (var rec in rows)
+        {
+            _grid.Rows.Add(rec.FormattedDate, rec.ClockWindowCombined, rec.OvertimeDisplay, rec.Location, rec.Status);
+        }
+    }
+
+    private void ExportEmployeeCsv(string employeeName)
+    {
+        using var dialog = new SaveFileDialog
+        {
+            Title = "Export Employee Attendance CSV",
+            Filter = "CSV files (*.csv)|*.csv",
+            FileName = $"{employeeName.Replace(' ', '_')}_attendance_{DateTime.Today:yyyyMMdd}.csv"
+        };
+
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+        {
+            return;
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine("EmployeeId,Name,Company,Role,Date,AmIn,AmOut,PmIn,PmOut,OvertimeMinutes,LateMinutes,WorkedHours,Location,Status");
+        foreach (var r in _employeeRecords)
+        {
+            sb.AppendLine(string.Join(",",
+                Escape(r.EmployeeId),
+                Escape(r.EmployeeName),
+                Escape(r.Company),
+                Escape(r.Role),
+                r.Date.ToString("yyyy-MM-dd"),
+                r.AmIn?.ToString(@"hh\:mm") ?? "",
+                r.AmOut?.ToString(@"hh\:mm") ?? "",
+                r.PmIn?.ToString(@"hh\:mm") ?? "",
+                r.PmOut?.ToString(@"hh\:mm") ?? "",
+                r.OvertimeMinutes,
+                r.LateMinutes,
+                r.WorkedHours,
+                Escape(r.Location),
+                Escape(r.Status)));
+        }
+
+        File.WriteAllText(dialog.FileName, sb.ToString());
+        MessageBox.Show(this, $"Exported {_employeeRecords.Count} record(s).", "Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private static string Escape(string s) => s.Contains(',') || s.Contains('"') ? $"\"{s.Replace("\"", "\"\"")}\"" : s;
+
+    private static string FormatHours(double hours)
+    {
+        if (hours <= 0)
+        {
+            return "0hrs 0 mins";
+        }
+        int totalMins = (int)Math.Round(hours * 60);
+        int h = totalMins / 60;
+        int m = totalMins % 60;
+        return $"{h}hrs {m} mins";
     }
 
     private static void AddMetadataRow(Control parent, int x, int y, string label, string value, bool asChip)

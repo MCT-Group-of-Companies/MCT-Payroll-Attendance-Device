@@ -3,6 +3,7 @@ using System.Text;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
+using MCT.PayrollAttendance.Services;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -16,14 +17,16 @@ public class PayrollProcessingControl : UserControl
     private sealed class PayrollItem
     {
         public required EmployeeRecord Employee { get; init; }
-        public decimal GrossPay { get; init; }
-        public decimal Deductions { get; init; }
-        public decimal NetPay { get; init; }
+        public decimal GrossPay { get; set; }
+        public decimal Deductions { get; set; }
+        public decimal NetPay { get; set; }
+        public decimal OvertimePay { get; set; }
+        public decimal AttendanceDeduction { get; set; }
         public string Status { get; set; } = "Calculated";
         public bool IsSelected { get; set; }
     }
 
-    private readonly List<PayrollItem> _items;
+    private List<PayrollItem> _items;
     private readonly SearchInput _searchInput;
     private readonly FilterDropdown _companyFilter;
     private readonly StyledDataGridView _grid;
@@ -44,25 +47,7 @@ public class PayrollProcessingControl : UserControl
         Dock = DockStyle.Fill;
         Padding = new Padding(0, 8, 0, 12);
 
-        _items = EmployeeDirectoryService.CreateDefaultEmployees()
-            .Where(e => e.Status == "Active")
-            .Select(e =>
-            {
-                decimal gross = e.BasicSalary + e.Allowances;
-                decimal sss = Math.Round(e.BasicSalary * 0.045m, 2);
-                decimal ph = Math.Round(e.BasicSalary * 0.025m, 2);
-                decimal pi = 200m;
-                decimal tax = Math.Max(0m, Math.Round((gross - 20833m) * 0.15m, 2));
-                decimal ded = sss + ph + pi + tax;
-                return new PayrollItem
-                {
-                    Employee = e,
-                    GrossPay = gross,
-                    Deductions = ded,
-                    NetPay = gross - ded,
-                    Status = "Calculated"
-                };
-            }).ToList();
+        _items = BuildPayrollItems();
 
         // Action bar
         var actionBar = new Panel
@@ -102,7 +87,7 @@ public class PayrollProcessingControl : UserControl
         };
         btnCalculate.Click += (_, _) =>
         {
-            foreach (var item in _items) item.Status = "Calculated";
+            _items = BuildPayrollItems();
             RefreshSummaryCards();
             BindRows();
         };
@@ -500,5 +485,53 @@ public class PayrollProcessingControl : UserControl
             writer.Write($"{off:D10} 00000 n \n");
         }
         writer.Write($"trailer\n<< /Size {offsets.Count + 1} /Root 1 0 R >>\nstartxref\n{xrefPos}\n%%EOF");
+    }
+
+    private static List<PayrollItem> BuildPayrollItems()
+    {
+        return EmployeeDirectoryService.CreateDefaultEmployees()
+            .Where(e => e.Status == "Active")
+            .Select(e =>
+            {
+                var attendance = AttendanceStore.Shared.ComputeEmployeeSummary(e.EmployeeId, e.FullName);
+                var (overtimePay, attendanceDeduction) = ComputeAttendancePayAdjustments(e.BasicSalary, attendance);
+
+                decimal gross = e.BasicSalary + e.Allowances + overtimePay;
+                decimal sss = Math.Round(e.BasicSalary * 0.045m, 2);
+                decimal ph = Math.Round(e.BasicSalary * 0.025m, 2);
+                decimal pi = 200m;
+                decimal tax = Math.Max(0m, Math.Round((gross - 20833m) * 0.15m, 2));
+                decimal ded = sss + ph + pi + tax + attendanceDeduction;
+                return new PayrollItem
+                {
+                    Employee = e,
+                    GrossPay = gross,
+                    Deductions = ded,
+                    NetPay = Math.Max(0m, gross - ded),
+                    OvertimePay = overtimePay,
+                    AttendanceDeduction = attendanceDeduction,
+                    Status = "Calculated"
+                };
+            }).ToList();
+    }
+
+    public static (decimal OvertimePay, decimal AttendanceDeduction) ComputeAttendancePayAdjustments(
+        decimal basicSalary,
+        AttendanceSummaryStats attendance)
+    {
+        if (basicSalary <= 0)
+        {
+            return (0m, 0m);
+        }
+
+        decimal dailyRate = basicSalary / 22m;
+        decimal hourlyRate = dailyRate / 8m;
+
+        decimal overtimePay = Math.Round((attendance.TotalOvertimeMinutes / 60m) * hourlyRate * 1.25m, 2);
+        decimal lateDeduction = (attendance.TotalLateMinutes / 60m) * hourlyRate;
+        decimal absentDeduction = attendance.AbsentDays * dailyRate;
+        decimal attendanceDeduction = Math.Round(lateDeduction + absentDeduction, 2);
+
+        return (overtimePay, attendanceDeduction);
     }
 }

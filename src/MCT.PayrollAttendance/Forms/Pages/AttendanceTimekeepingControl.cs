@@ -2,42 +2,20 @@ using System.Drawing.Drawing2D;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Modals;
+using MCT.PayrollAttendance.Models;
+using MCT.PayrollAttendance.Services;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
 /// <summary>
-/// Attendance &amp; Timekeeping page matching Figma FINAL UI (445:2072 — Attendance &amp; Timekeeping).
+/// Attendance &amp; Timekeeping page with Biometrics CSV import, shift-based Late/Early/OT calculation,
+/// and live AttendanceStore persistence.
 /// </summary>
 public class AttendanceTimekeepingControl : UserControl
 {
-    private sealed record AttendanceRow(
-        string Initials,
-        string Name,
-        string Role,
-        string Company,
-        string StartDate,
-        string ClockWindowAm,
-        string ClockWindowPm,
-        string Overtime,
-        string Location,
-        string Status);
-
     private const int PageSize = 10;
 
-    private readonly List<AttendanceRow> _allRecords =
-    [
-        new("BB", "Bernadette Balagot", "Supervisor", "MCT Hotel", "1st May 2025", "7:30 AM - 12:00 PM", "1:00 PM - 3:30 PM", "2hrs 30 min", "Withston Street, Ware...", "Late"),
-        new("JD", "John Doe", "Supervisor", "MCT Hotel", "1st May 2025", "7:00 AM - 12:00 PM", "1:00 PM - 3:30 PM", "2hrs 30 min", "Withston Street, Ware...", "Early"),
-        new("MS", "Maria Santos", "HR Specialist", "MCT Corp", "1st May 2025", "8:00 AM - 12:00 PM", "1:00 PM - 5:00 PM", "-", "HQ Building, Floor 3", "Early"),
-        new("AR", "Angelo Reyes", "IT Administrator", "MCT Tech", "1st May 2025", "8:15 AM - 12:00 PM", "1:00 PM - 5:15 PM", "30 mins", "Server Wing, HQ", "Late"),
-        new("LC", "Liza Cruz", "Payroll Officer", "MCT Corp", "1st May 2025", "7:45 AM - 12:00 PM", "1:00 PM - 4:45 PM", "-", "Finance Office, HQ", "Early"),
-        new("KT", "Kevin Tan", "Warehouse Lead", "MCT Logistics", "1st May 2025", "6:55 AM - 12:00 PM", "1:00 PM - 3:55 PM", "1hr 15 min", "Depot B, Logistics", "Early"),
-        new("RG", "Rafael Garcia", "Concierge", "MCT Hotel", "1st May 2025", "7:35 AM - 12:00 PM", "1:00 PM - 4:35 PM", "-", "Lobby Desk, Hotel", "Late"),
-        new("CM", "Camille Mendoza", "Accountant", "MCT Corp", "1st May 2025", "7:50 AM - 12:00 PM", "1:00 PM - 5:20 PM", "30 mins", "Finance Office, HQ", "Early"),
-        new("DL", "Daniel Lim", "Systems Engineer", "MCT Tech", "1st May 2025", "8:10 AM - 12:00 PM", "1:00 PM - 6:10 PM", "1hr 00 min", "Tech Hub, Floor 2", "Late"),
-        new("EV", "Elena Villanueva", "Fleet Coordinator", "MCT Logistics", "1st May 2025", "6:50 AM - 12:00 PM", "1:00 PM - 4:50 PM", "1hr 00 min", "Dispatch Bay 1", "Early")
-    ];
-
+    private readonly Label _shiftSummaryLabel;
     private readonly SearchInput _searchInput;
     private readonly FilterDropdown _companyFilter;
     private readonly StyledDataGridView _grid;
@@ -52,6 +30,60 @@ public class AttendanceTimekeepingControl : UserControl
         BackColor = AppTheme.Colors.SurfaceWhite;
         Dock = DockStyle.Fill;
         Padding = new Padding(0, 8, 0, 12);
+
+        // Top Action Bar: Shift info + Download Template + Import Biometrics CSV
+        var actionBar = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 46,
+            BackColor = AppTheme.Colors.SurfaceWhite,
+            Padding = new Padding(AppTheme.Spacing.PagePadding, 2, AppTheme.Spacing.PagePadding, 6)
+        };
+
+        _shiftSummaryLabel = new Label
+        {
+            Dock = DockStyle.Left,
+            AutoSize = false,
+            Width = 520,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
+            ForeColor = AppTheme.Colors.TextSecondary,
+            UseCompatibleTextRendering = true
+        };
+
+        var actionFlow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Right,
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Color.Transparent
+        };
+
+        var btnTemplate = new AppButton
+        {
+            Variant = AppButtonVariant.SecondaryOutline,
+            Text = "Download CSV Template",
+            Size = new Size(184, 36),
+            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+            Margin = new Padding(0, 0, 10, 0)
+        };
+        btnTemplate.Click += (_, _) => DownloadCsvTemplate();
+
+        var btnImportCsv = new AppButton
+        {
+            Variant = AppButtonVariant.CompactAction,
+            CornerRadius = AppTheme.Radii.Button,
+            Text = "Import Biometrics CSV",
+            Size = new Size(184, 36),
+            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold)
+        };
+        btnImportCsv.Click += (_, _) => ImportBiometricsCsv();
+
+        actionFlow.Controls.Add(btnTemplate);
+        actionFlow.Controls.Add(btnImportCsv);
+        actionBar.Controls.Add(actionFlow);
+        actionBar.Controls.Add(_shiftSummaryLabel);
 
         // Toolbar (SearchInput + 164x40 FilterDropdown)
         var toolbar = new TableLayoutPanel
@@ -139,16 +171,16 @@ public class AttendanceTimekeepingControl : UserControl
         _grid.CellClick += Grid_CellClick;
         _grid.CellDoubleClick += (_, e) =>
         {
-            if (e.RowIndex >= 0 && _grid.Rows[e.RowIndex].Tag is AttendanceRow rec)
+            if (e.RowIndex >= 0 && _grid.Rows[e.RowIndex].Tag is AttendanceRecord rec)
             {
-                OpenViewDetails(rec);
+                OpenAttendanceDetails(rec);
             }
         };
 
         _emptyState = new EmptyState
         {
             Title = "No attendance records found",
-            Description = "Try clearing your search query or switching the company filter.",
+            Description = "Try clearing your search query, switching the company filter, or importing a biometrics CSV.",
             ActionText = "Reset filters",
             Visible = false
         };
@@ -168,7 +200,7 @@ public class AttendanceTimekeepingControl : UserControl
         {
             Dock = DockStyle.Bottom,
             Padding = new Padding(AppTheme.Spacing.PagePadding, 8, AppTheme.Spacing.PagePadding, 0),
-            TotalPages = 2,
+            TotalPages = 1,
             CurrentPage = 1
         };
         _pagination.PageChanged += (_, page) =>
@@ -179,40 +211,161 @@ public class AttendanceTimekeepingControl : UserControl
 
         Controls.Add(gridHost);
         Controls.Add(toolbar);
+        Controls.Add(actionBar);
         Controls.Add(_pagination);
+
+        AttendanceStore.Shared.AttendanceChanged += OnStoreChanged;
+        Disposed += (_, _) => AttendanceStore.Shared.AttendanceChanged -= OnStoreChanged;
 
         BindRows();
     }
 
-    private void Grid_CellClick(object? sender, DataGridViewCellEventArgs e)
+    private void OnStoreChanged(object? sender, EventArgs e)
     {
-        if (e.RowIndex < 0 || e.ColumnIndex < 0 || _grid.Rows[e.RowIndex].Tag is not AttendanceRow rec)
+        if (InvokeRequired)
+        {
+            BeginInvoke(BindRows);
+            return;
+        }
+        BindRows();
+    }
+
+    private void ImportBiometricsCsv()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Import Biometrics Attendance CSV",
+            Filter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*",
+            CheckFileExists = true
+        };
+
+        if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
         {
             return;
         }
 
-        OpenViewDetails(rec);
+        try
+        {
+            var result = AttendanceCsvImportService.ImportFromFile(dialog.FileName, ShiftScheduleConfig.Standard);
+            if (result.ImportedCount == 0)
+            {
+                string warningMsg = result.Warnings.Count > 0
+                    ? string.Join(Environment.NewLine, result.Warnings.Take(5))
+                    : "No valid attendance rows were found in the selected CSV file.";
+                MessageBox.Show(FindForm(), warningMsg, "CSV Import Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            var existingCount = AttendanceStore.Shared.GetAll().Count;
+            if (existingCount > 0)
+            {
+                var choice = MessageBox.Show(
+                    FindForm(),
+                    $"Parsed {result.ImportedCount} attendance record(s) from '{Path.GetFileName(dialog.FileName)}'.\n\n" +
+                    "Yes = Replace existing attendance records\n" +
+                    "No = Merge / update with existing records\n" +
+                    "Cancel = Abort import",
+                    "Import Mode",
+                    MessageBoxButtons.YesNoCancel,
+                    MessageBoxIcon.Question);
+
+                if (choice == DialogResult.Cancel)
+                {
+                    return;
+                }
+                if (choice == DialogResult.Yes)
+                {
+                    AttendanceStore.Shared.ReplaceAll(result.Records);
+                }
+                else
+                {
+                    AttendanceStore.Shared.Merge(result.Records);
+                }
+            }
+            else
+            {
+                AttendanceStore.Shared.ReplaceAll(result.Records);
+            }
+
+            _currentPage = 1;
+            BindRows();
+
+            string summary = $"Successfully imported {result.ImportedCount} attendance record(s).";
+            if (result.SkippedCount > 0)
+            {
+                summary += $"\nSkipped {result.SkippedCount} row(s).";
+            }
+            if (result.Warnings.Count > 0)
+            {
+                summary += $"\n\nNotes:\n{string.Join(Environment.NewLine, result.Warnings.Take(5))}";
+            }
+            MessageBox.Show(FindForm(), summary, "Biometrics CSV Imported", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(FindForm(), $"Could not import CSV:\n{ex.Message}", "Import Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
-    private void OpenViewDetails(AttendanceRow rec)
+    private void DownloadCsvTemplate()
     {
-        var emp = Models.EmployeeDirectoryService.CreateDefaultEmployees()
-            .FirstOrDefault(e => e.FullName.Equals(rec.Name, StringComparison.OrdinalIgnoreCase));
+        using var dialog = new SaveFileDialog
+        {
+            Title = "Save Biometrics Attendance CSV Template",
+            Filter = "CSV files (*.csv)|*.csv",
+            FileName = $"biometrics_attendance_template_{DateTime.Today:yyyyMMdd}.csv"
+        };
 
-        using var modal = emp is not null
-            ? new ViewDetailsModal(emp.Initials, emp.FullName, emp.Company, emp.Email, emp.Phone, $"₱{emp.BasicSalary:N0}", emp.WorkingDays)
-            : new ViewDetailsModal(rec.Initials, rec.Name, rec.Company);
+        if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
+        {
+            return;
+        }
+
+        File.WriteAllText(dialog.FileName, AttendanceCsvImportService.GenerateSampleCsvTemplate());
+        MessageBox.Show(
+            FindForm(),
+            $"Sample biometrics CSV template saved to:\n{dialog.FileName}",
+            "Template Saved",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
+    }
+
+    private void Grid_CellClick(object? sender, DataGridViewCellEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.ColumnIndex < 0 || _grid.Rows[e.RowIndex].Tag is not AttendanceRecord rec)
+        {
+            return;
+        }
+
+        OpenAttendanceDetails(rec);
+    }
+
+    private void OpenAttendanceDetails(AttendanceRecord rec)
+    {
+        using var modal = new EmployeeAttendanceModal(
+            rec.Initials,
+            rec.EmployeeName,
+            rec.Company,
+            rec.Role,
+            rec.EmployeeId);
         modal.ShowDialog(FindForm());
     }
 
     private void BindRows()
     {
+        var allRecords = AttendanceStore.Shared.GetAll();
+        int csvCount = allRecords.Count(r => r.Source == "Biometrics CSV");
+        _shiftSummaryLabel.Text = csvCount > 0
+            ? $"Shift: 8:00 AM–5:00 PM (5m grace)  ·  {csvCount} imported CSV record(s)"
+            : $"Shift: 8:00 AM–5:00 PM (5m grace)  ·  Showing {allRecords.Count} default record(s)";
+
         string query = _searchInput.Text.Trim();
 
-        var filtered = _allRecords.Where(r =>
-            (_selectedCompany == "All Companies" || r.Company == _selectedCompany) &&
+        var filtered = allRecords.Where(r =>
+            (_selectedCompany == "All Companies" || r.Company.Equals(_selectedCompany, StringComparison.OrdinalIgnoreCase)) &&
             (string.IsNullOrEmpty(query) ||
-             r.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+             r.EmployeeName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+             r.EmployeeId.Contains(query, StringComparison.OrdinalIgnoreCase) ||
              r.Location.Contains(query, StringComparison.OrdinalIgnoreCase) ||
              r.Status.Contains(query, StringComparison.OrdinalIgnoreCase))).ToList();
 
@@ -224,7 +377,14 @@ public class AttendanceTimekeepingControl : UserControl
         _grid.Rows.Clear();
         foreach (var rec in pageRows)
         {
-            int idx = _grid.Rows.Add(rec.Name, rec.StartDate, rec.ClockWindowAm, rec.ClockWindowPm, rec.Overtime, rec.Location, rec.Status);
+            int idx = _grid.Rows.Add(
+                rec.EmployeeName,
+                rec.FormattedDate,
+                rec.ClockWindowAm,
+                rec.ClockWindowPm,
+                rec.OvertimeDisplay,
+                rec.Location,
+                rec.Status);
             _grid.Rows[idx].Tag = rec;
         }
 
@@ -242,7 +402,7 @@ public class AttendanceTimekeepingControl : UserControl
             return;
         }
 
-        if (_grid.Rows[e.RowIndex].Tag is not AttendanceRow rec)
+        if (_grid.Rows[e.RowIndex].Tag is not AttendanceRecord rec)
         {
             return;
         }
@@ -268,11 +428,11 @@ public class AttendanceTimekeepingControl : UserControl
             using var mutedBrush = new SolidBrush(AppTheme.Colors.TextMuted);
 
             e.Graphics.DrawString(rec.Initials, initFont, primaryBrush, avatarRect, sfCenter);
-            e.Graphics.DrawString(rec.Name, nameFont, primaryBrush, new RectangleF(avatarRect.Right + 10, e.CellBounds.Y + 12, Math.Max(40, e.CellBounds.Width - 68), 22), sfLeft);
+            e.Graphics.DrawString(rec.EmployeeName, nameFont, primaryBrush, new RectangleF(avatarRect.Right + 10, e.CellBounds.Y + 12, Math.Max(40, e.CellBounds.Width - 68), 22), sfLeft);
             e.Graphics.DrawString(rec.Role, roleFont, mutedBrush, new RectangleF(avatarRect.Right + 10, e.CellBounds.Y + 34, Math.Max(40, e.CellBounds.Width - 68), 18), sfLeft);
             e.Handled = true;
         }
-        else if (colName == "Overtime" && rec.Overtime != "-")
+        else if (colName == "Overtime" && rec.OvertimeDisplay != "-")
         {
             int chipW = Math.Min(96, e.CellBounds.Width - 12);
             var chipRect = new Rectangle(e.CellBounds.X + (e.CellBounds.Width - chipW) / 2, e.CellBounds.Y + (e.CellBounds.Height - 24) / 2, chipW, 24);
@@ -281,14 +441,22 @@ public class AttendanceTimekeepingControl : UserControl
             using var fgBrush = new SolidBrush(AppTheme.Colors.TextPrimary);
             using var font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular);
             e.Graphics.FillPath(brush, path);
-            e.Graphics.DrawString(rec.Overtime, font, fgBrush, chipRect, sfCenter);
+            e.Graphics.DrawString(rec.OvertimeDisplay, font, fgBrush, chipRect, sfCenter);
             e.Handled = true;
         }
         else if (colName == "Status")
         {
-            bool isLate = rec.Status.Equals("Late", StringComparison.OrdinalIgnoreCase);
-            Color bg = isLate ? AppTheme.Colors.StatusLateBg : AppTheme.Colors.StatusEarlyBg;
-            Color fg = isLate ? AppTheme.Colors.StatusLateFg : AppTheme.Colors.StatusEarlyFg;
+            bool isLateOrAbsent = rec.Status.Equals("Late", StringComparison.OrdinalIgnoreCase)
+                || rec.Status.Equals("Absent", StringComparison.OrdinalIgnoreCase);
+            bool isLeave = rec.Status.Equals("On Leave", StringComparison.OrdinalIgnoreCase)
+                || rec.Status.Equals("Leave", StringComparison.OrdinalIgnoreCase);
+
+            Color bg = isLateOrAbsent
+                ? AppTheme.Colors.StatusLateBg
+                : isLeave ? AppTheme.Colors.SurfaceMuted : AppTheme.Colors.StatusEarlyBg;
+            Color fg = isLateOrAbsent
+                ? AppTheme.Colors.StatusLateFg
+                : isLeave ? AppTheme.Colors.TextSecondary : AppTheme.Colors.StatusEarlyFg;
 
             int pillW = Math.Min(88, e.CellBounds.Width - 12);
             var pillRect = new Rectangle(e.CellBounds.X + (e.CellBounds.Width - pillW) / 2, e.CellBounds.Y + (e.CellBounds.Height - 24) / 2, pillW, 24);

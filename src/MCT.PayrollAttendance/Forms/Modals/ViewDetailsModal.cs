@@ -4,7 +4,7 @@ using MCT.PayrollAttendance.Controls;
 namespace MCT.PayrollAttendance.Forms.Modals;
 
 /// <summary>
-/// Employee information preview modal matching Figma FINAL UI (View details).
+/// Employee information preview modal using the unified SurfaceModal UI system.
 /// </summary>
 public class ViewDetailsModal : BaseModalForm
 {
@@ -17,261 +17,280 @@ public class ViewDetailsModal : BaseModalForm
         string salary = "₱20,000",
         bool[]? workingDays = null)
     {
-        Size = new Size(690, 654);
+        Size = new Size(640, 620);
         BackColor = AppTheme.Colors.SurfaceModal;
 
-        var header = BuildUnifiedHeader("Employee information");
+        var header = BuildUnifiedHeader("Employee Information");
 
-        // Body
-        var body = new Panel
+        var body = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = AppTheme.Colors.SurfaceModal
+            ColumnCount = 1,
+            RowCount = 5,
+            Padding = new Padding(32, 20, 32, 16),
+            BackColor = AppTheme.Colors.SurfaceModal,
+            Margin = new Padding(0)
         };
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        for (int i = 0; i < 5; i++)
+        {
+            body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        }
+
+        // 1. Profile summary header
+        var profileRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 78,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 0, 0, 14)
+        };
+        profileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 84f));
+        profileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
         var avatar = new AvatarBadge
         {
             Initials = initials,
-            Size = new Size(70, 70),
-            Font = AppTheme.Typography.CreateFont(20f, FontStyle.Bold),
-            Location = new Point(32, 26)
+            Size = new Size(68, 68),
+            Font = AppTheme.Typography.CreateFont(19f, FontStyle.Bold),
+            Margin = new Padding(0, 4, 0, 0)
         };
 
-        var lblName = new Label
+        var nameStack = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Padding = new Padding(0, 6, 0, 0)
+        };
+        nameStack.Controls.Add(new Label
         {
             Text = name,
-            Font = AppTheme.Typography.CreateFont(22f, FontStyle.Bold),
+            Font = AppTheme.Typography.CreateFont(20f, FontStyle.Bold),
             ForeColor = AppTheme.Colors.TextDark,
             UseCompatibleTextRendering = true,
             AutoSize = true,
-            Location = new Point(120, 24)
-        };
-
-        var lblCompanyTop = new Label
+            Margin = new Padding(0)
+        });
+        nameStack.Controls.Add(new Label
         {
             Text = company,
-            Font = AppTheme.Typography.CreateFont(13f, FontStyle.Regular),
+            Font = AppTheme.Typography.CreateFont(12f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
             AutoSize = true,
-            Location = new Point(122, 66)
-        };
+            Margin = new Padding(0, 2, 0, 0)
+        });
+        profileRow.Controls.Add(avatar, 0, 0);
+        profileRow.Controls.Add(nameStack, 1, 0);
 
-        var divider1 = new Panel
+        // 2. Contact & Salary Card
+        var infoCard = new RoundedPanel
         {
-            BackColor = AppTheme.Colors.Divider,
-            Location = new Point(28, 118),
-            Size = new Size(634, 1)
-        };
-
-        var lblEmailCaption = new Label
-        {
-            Text = "Email address",
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.TextSecondary,
-            UseCompatibleTextRendering = true,
-            AutoSize = true,
-            Location = new Point(28, 136)
-        };
-        var lblEmail = new Label
-        {
-            Text = email,
-            Font = AppTheme.Typography.CreateFont(13f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.TextPrimary,
-            UseCompatibleTextRendering = true,
-            AutoSize = true,
-            Location = new Point(28, 160)
-        };
-
-        var lblPhoneCaption = new Label
-        {
-            Text = "Contact number",
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.TextSecondary,
-            UseCompatibleTextRendering = true,
-            AutoSize = true,
-            Location = new Point(440, 136)
-        };
-        var lblPhone = new Label
-        {
-            Text = phone,
-            Font = AppTheme.Typography.CreateFont(13f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.TextPrimary,
-            UseCompatibleTextRendering = true,
-            AutoSize = true,
-            Location = new Point(440, 160)
-        };
-
-        // Employment details card
-        var empCard = new RoundedPanel
-        {
-            Location = new Point(28, 210),
-            Size = new Size(634, 76),
-            CornerRadius = AppTheme.Radii.Card,
+            Dock = DockStyle.Top,
+            Height = 136,
+            CornerRadius = AppTheme.Radii.InputLarge,
             BackColor = AppTheme.Colors.SurfaceWhite,
-            BorderColor = AppTheme.Colors.SurfaceOffDay
-        };
-        empCard.Paint += (_, e) =>
-        {
-            using var pen = new Pen(AppTheme.Colors.Divider, 1f);
-            e.Graphics.DrawLine(pen, 392, 12, 392, 64);
+            BorderColor = AppTheme.Colors.BorderModal,
+            BorderThickness = 1f,
+            Padding = new Padding(20, 14, 20, 14),
+            Margin = new Padding(0, 0, 0, 14)
         };
 
-        empCard.Controls.Add(new Label
+        var infoGrid = new TableLayoutPanel
         {
-            Text = "Company",
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.TextSecondary,
-            UseCompatibleTextRendering = true,
-            AutoSize = true,
-            Location = new Point(20, 12)
-        });
-        empCard.Controls.Add(new Label
-        {
-            Text = company.ToUpperInvariant(),
-            Font = AppTheme.Typography.CreateFont(14f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.TextPrimary,
-            UseCompatibleTextRendering = true,
-            AutoSize = true,
-            Location = new Point(20, 36)
-        });
-        empCard.Controls.Add(new Label
-        {
-            Text = "Basic salary",
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.TextSecondary,
-            UseCompatibleTextRendering = true,
-            AutoSize = true,
-            Location = new Point(416, 12)
-        });
-        empCard.Controls.Add(new Label
-        {
-            Text = salary,
-            Font = AppTheme.Typography.CreateFont(16f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.TextPrimary,
-            UseCompatibleTextRendering = true,
-            AutoSize = true,
-            Location = new Point(416, 34)
-        });
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 2,
+            BackColor = Color.Transparent
+        };
+        infoGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
+        infoGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
+        infoGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        infoGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
 
-        // Working days section
+        infoGrid.Controls.Add(CreateFieldBlock("Email address", email), 0, 0);
+        infoGrid.Controls.Add(CreateFieldBlock("Contact number", phone), 1, 0);
+        infoGrid.Controls.Add(CreateFieldBlock("Company", company.ToUpperInvariant()), 0, 1);
+        infoGrid.Controls.Add(CreateFieldBlock("Basic salary", salary), 1, 1);
+        infoCard.Controls.Add(infoGrid);
+
+        // 3. Working days card
         bool[] days = workingDays ?? [false, true, true, true, true, true, false];
         int activeCount = days.Count(d => d);
 
-        body.Controls.Add(new Label
+        var daysCard = new RoundedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 96,
+            CornerRadius = AppTheme.Radii.InputLarge,
+            BackColor = AppTheme.Colors.SurfaceWhite,
+            BorderColor = AppTheme.Colors.BorderModal,
+            BorderThickness = 1f,
+            Padding = new Padding(20, 12, 20, 12),
+            Margin = new Padding(0, 0, 0, 14)
+        };
+
+        var daysHeader = new Panel { Dock = DockStyle.Top, Height = 26, BackColor = Color.Transparent };
+        daysHeader.Controls.Add(new Label
         {
             Text = "Working days",
-            Font = AppTheme.Typography.CreateFont(13f, FontStyle.Bold),
+            Font = AppTheme.Typography.CreateFont(11.5f, FontStyle.Bold),
             ForeColor = AppTheme.Colors.TextPrimary,
             UseCompatibleTextRendering = true,
             AutoSize = true,
-            Location = new Point(28, 306)
+            Dock = DockStyle.Left
         });
-        body.Controls.Add(new Label
+        daysHeader.Controls.Add(new Label
         {
             Text = $"{activeCount} working days",
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
+            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
             AutoSize = true,
-            Location = new Point(550, 310)
+            Dock = DockStyle.Right
         });
 
-        var daysCard = new RoundedPanel
-        {
-            Location = new Point(28, 338),
-            Size = new Size(634, 64),
-            CornerRadius = AppTheme.Radii.InputLarge,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            BorderColor = AppTheme.Colors.SurfaceCanvas
-        };
         var daysStrip = new WorkingDaysStrip
         {
             DisplayMode = WorkingDaysDisplayMode.ExpandedChips,
             WorkingDays = days,
-            Location = new Point(14, 10)
+            Dock = DockStyle.Fill
         };
         daysCard.Controls.Add(daysStrip);
+        daysCard.Controls.Add(daysHeader);
 
-        // Attendance summary row
+        // 4. Attendance summary row
         var attendanceCard = new RoundedPanel
         {
-            Location = new Point(28, 418),
-            Size = new Size(634, 64),
+            Dock = DockStyle.Top,
+            Height = 72,
             CornerRadius = AppTheme.Radii.InputLarge,
             BackColor = AppTheme.Colors.SurfaceWhite,
-            BorderColor = AppTheme.Colors.SurfaceCanvas
+            BorderColor = AppTheme.Colors.BorderModal,
+            BorderThickness = 1f,
+            Padding = new Padding(20, 14, 20, 14),
+            Margin = new Padding(0)
         };
-        attendanceCard.Controls.Add(new Label
+
+        var attLeft = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Left,
+            Width = 300,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            BackColor = Color.Transparent
+        };
+        attLeft.Controls.Add(new Label
         {
             Text = "Attendance",
-            Font = AppTheme.Typography.CreateFont(13f, FontStyle.Bold),
+            Font = AppTheme.Typography.CreateFont(11.5f, FontStyle.Bold),
             ForeColor = AppTheme.Colors.TextDark,
             UseCompatibleTextRendering = true,
             AutoSize = true,
-            Location = new Point(16, 10)
+            Margin = new Padding(0)
         });
-        attendanceCard.Controls.Add(new Label
+        attLeft.Controls.Add(new Label
         {
-            Text = "November 16-21",
+            Text = "Latest attendance records",
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
             AutoSize = true,
-            Location = new Point(16, 36)
+            Margin = new Padding(0)
         });
+
         var lnkSeeAll = new LinkLabel
         {
             Text = "See All  →",
-            Font = AppTheme.Typography.CreateFont(12f, FontStyle.Bold),
-            LinkColor = AppTheme.Colors.Primary,
+            Font = AppTheme.Typography.CreateFont(11.5f, FontStyle.Bold),
+            LinkColor = AppTheme.Colors.PrimaryDeep,
             ActiveLinkColor = AppTheme.Colors.PrimaryFocus,
             LinkBehavior = LinkBehavior.HoverUnderline,
+            UseCompatibleTextRendering = true,
             AutoSize = true,
-            Location = new Point(536, 20)
+            Dock = DockStyle.Right,
+            TextAlign = ContentAlignment.MiddleRight
         };
         lnkSeeAll.LinkClicked += (_, _) =>
         {
             using var attModal = new EmployeeAttendanceModal(initials, name, company);
             attModal.ShowDialog(this);
         };
+        attendanceCard.Controls.Add(attLeft);
         attendanceCard.Controls.Add(lnkSeeAll);
 
-        // Bottom outline buttons
-        var btnPayroll = new AppButton
+        body.Controls.Add(profileRow, 0, 0);
+        body.Controls.Add(infoCard, 0, 1);
+        body.Controls.Add(daysCard, 0, 2);
+        body.Controls.Add(attendanceCard, 0, 3);
+
+        // Footer
+        var btnClose = new AppButton
         {
             Variant = AppButtonVariant.SecondaryOutline,
-            Text = "Payroll & Deductions",
-            Size = new Size(181, 42),
-            Location = new Point(263, 504),
-            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.Primary
+            Text = "Close",
+            Font = AppTheme.Typography.CreateFont(11.5f, FontStyle.Bold),
+            Size = new Size(110, 44),
+            Margin = new Padding(0, 0, 12, 0)
         };
-        var btnPayslips = new AppButton
+        btnClose.Click += (_, _) =>
         {
-            Variant = AppButtonVariant.SecondaryOutline,
-            Text = "Payslips",
-            Size = new Size(181, 42),
-            Location = new Point(477, 504),
-            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.Primary
+            DialogResult = DialogResult.Cancel;
+            Close();
         };
 
-        body.Controls.Add(avatar);
-        body.Controls.Add(lblName);
-        body.Controls.Add(lblCompanyTop);
-        body.Controls.Add(divider1);
-        body.Controls.Add(lblEmailCaption);
-        body.Controls.Add(lblEmail);
-        body.Controls.Add(lblPhoneCaption);
-        body.Controls.Add(lblPhone);
-        body.Controls.Add(empCard);
-        body.Controls.Add(daysCard);
-        body.Controls.Add(attendanceCard);
-        body.Controls.Add(btnPayroll);
-        body.Controls.Add(btnPayslips);
+        var btnAttendance = new AppButton
+        {
+            Variant = AppButtonVariant.PrimaryStandard,
+            Text = "View Attendance",
+            Font = AppTheme.Typography.CreateFont(11.5f, FontStyle.Bold),
+            Size = new Size(176, 44)
+        };
+        btnAttendance.Click += (_, _) =>
+        {
+            using var attModal = new EmployeeAttendanceModal(initials, name, company);
+            attModal.ShowDialog(this);
+        };
+
+        var footer = BuildUnifiedFooter(btnClose, btnAttendance);
 
         Controls.Add(body);
         Controls.Add(header);
+        Controls.Add(footer);
+    }
+
+    private static Control CreateFieldBlock(string caption, string value)
+    {
+        var panel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0)
+        };
+        panel.Controls.Add(new Label
+        {
+            Text = caption,
+            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+            ForeColor = AppTheme.Colors.TextSecondary,
+            UseCompatibleTextRendering = true,
+            AutoSize = true,
+            Margin = new Padding(0)
+        });
+        panel.Controls.Add(new Label
+        {
+            Text = value,
+            Font = AppTheme.Typography.CreateFont(11.5f, FontStyle.Bold),
+            ForeColor = AppTheme.Colors.TextPrimary,
+            UseCompatibleTextRendering = true,
+            AutoSize = true,
+            Margin = new Padding(0, 2, 0, 0)
+        });
+        return panel;
     }
 }

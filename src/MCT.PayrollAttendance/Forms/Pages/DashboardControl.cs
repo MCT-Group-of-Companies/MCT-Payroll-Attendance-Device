@@ -251,7 +251,8 @@ public class DashboardControl : UserControl
         {
             Dock = DockStyle.Fill,
             Title = "Recent Attendance Scans",
-            Subtitle = "Latest RFID check-ins across all branches"
+            Subtitle = "Latest RFID check-ins across all branches",
+            BorderThickness = 0f
         };
 
         var btnViewAll = new AppButton

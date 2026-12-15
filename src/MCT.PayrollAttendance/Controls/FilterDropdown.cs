@@ -81,14 +81,19 @@ public class FilterDropdown : UserControl
             CornerRadius = AppTheme.Radii.InputLarge,
             Dock = DockStyle.Fill,
             Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
-            Text = $"    {_selectedItem}"
+            Text = $"{_selectedItem} ▾"
         };
-        _button.Paint += (_, e) =>
+
+        _menu.Opening += (_, _) =>
         {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var pen = new Pen(Color.White, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-            int cy = _button.Height / 2 - 2;
-            e.Graphics.DrawLines(pen, [new Point(13, cy), new Point(17, cy + 4), new Point(21, cy)]);
+            int menuWidth = Math.Max(120, _button.Width);
+            _menu.MinimumSize = new Size(menuWidth, 0);
+            _menu.MaximumSize = new Size(menuWidth, 400);
+            foreach (ToolStripItem item in _menu.Items)
+            {
+                item.AutoSize = false;
+                item.Size = new Size(menuWidth - 2, 34);
+            }
         };
 
         _button.Click += (_, _) => _menu.Show(_button, new Point(0, _button.Height + 4));
@@ -103,7 +108,7 @@ public class FilterDropdown : UserControl
         set
         {
             _selectedItem = value;
-            _button.Text = $"    {_selectedItem}";
+            _button.Text = $"{_selectedItem} ▾";
             RefreshMenuChecks();
         }
     }

@@ -21,6 +21,7 @@ public class AddEmployeeModal : BaseModalForm
     private readonly RoundedDropdown _cmbEmploymentType;
     private readonly RoundedDropdown _cmbStatus;
     private readonly DateTimePicker _dtpDateHired;
+    private readonly bool[] _workingDays = [false, true, true, true, true, true, false];
     private readonly string _nextEmployeeId;
     private readonly EmployeeRecord? _existingEmployee;
 
@@ -30,7 +31,12 @@ public class AddEmployeeModal : BaseModalForm
     {
         _nextEmployeeId = existingEmployee?.EmployeeId ?? nextEmployeeId;
         _existingEmployee = existingEmployee;
-        Size = new Size(640, 700);
+        if (existingEmployee?.WorkingDays is { Length: 7 } days)
+        {
+            Array.Copy(days, _workingDays, 7);
+        }
+
+        Size = new Size(640, 760);
         MinimumSize = new Size(540, 540);
         BackColor = AppTheme.Colors.SurfaceModal;
 
@@ -92,9 +98,20 @@ public class AddEmployeeModal : BaseModalForm
         {
             Format = DateTimePickerFormat.Short,
             Font = AppTheme.Typography.Body(),
-            Dock = DockStyle.Fill,
             Value = DateTime.Today
         };
+        var dateClipHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = AppTheme.Colors.SurfaceModal
+        };
+        dateClipHost.Layout += (_, _) =>
+        {
+            _dtpDateHired.Location = new Point(-2, -2);
+            _dtpDateHired.Size = new Size(dateClipHost.Width + 4, dateClipHost.Height + 4);
+        };
+        dateClipHost.Controls.Add(_dtpDateHired);
+
         var dateWrap = new RoundedPanel
         {
             Dock = DockStyle.Top,
@@ -103,9 +120,9 @@ public class AddEmployeeModal : BaseModalForm
             BackColor = AppTheme.Colors.SurfaceModal,
             BorderColor = AppTheme.Colors.BorderModal,
             BorderThickness = 1f,
-            Padding = new Padding(10, 7, 10, 5)
+            Padding = new Padding(10, 6, 10, 6)
         };
-        dateWrap.Controls.Add(_dtpDateHired);
+        dateWrap.Controls.Add(dateClipHost);
 
         grid.Controls.Add(_txtFullName, 0, 0);
         grid.Controls.Add(_txtPosition, 1, 0);
@@ -117,6 +134,10 @@ public class AddEmployeeModal : BaseModalForm
         grid.Controls.Add(WrapLabeled("Status", _cmbStatus), 1, 3);
         grid.Controls.Add(_txtSalary, 0, 4);
         grid.Controls.Add(WrapLabeled("Date Hired", dateWrap), 1, 4);
+
+        var workingDaysSection = BuildWorkingDaysSection();
+        grid.Controls.Add(workingDaysSection, 0, 5);
+        grid.SetColumnSpan(workingDaysSection, 2);
 
         body.Controls.Add(grid);
 
@@ -242,10 +263,79 @@ public class AddEmployeeModal : BaseModalForm
             Phone: string.IsNullOrWhiteSpace(_txtPhone.Text) ? "209 555-0100" : _txtPhone.Text.Trim(),
             BasicSalary: salary,
             Allowances: _existingEmployee?.Allowances ?? 3000m,
-            WorkingDays: _existingEmployee?.WorkingDays ?? [false, true, true, true, true, true, false]);
+            WorkingDays: (bool[])_workingDays.Clone());
 
         DialogResult = DialogResult.OK;
         Close();
+    }
+
+    private Control BuildWorkingDaysSection()
+    {
+        var panel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Height = 76,
+            ColumnCount = 1,
+            RowCount = 2,
+            Margin = new Padding(6, 4, 6, 4),
+            BackColor = Color.Transparent
+        };
+        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 22f));
+        panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
+        panel.Controls.Add(new Label
+        {
+            Text = "Working Days",
+            Font = AppTheme.Typography.Label(),
+            ForeColor = AppTheme.Colors.TextPrimary,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.BottomLeft
+        }, 0, 0);
+
+        var row = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0, 6, 0, 0),
+            BackColor = Color.Transparent
+        };
+
+        string[] dayLetters = ["S", "M", "T", "W", "T", "F", "S"];
+        for (int i = 0; i < 7; i++)
+        {
+            int dayIndex = i;
+            var circleBtn = new Panel
+            {
+                Size = new Size(38, 38),
+                BackColor = AppTheme.Colors.SurfaceModal,
+                Cursor = Cursors.Hand,
+                Margin = new Padding(0, 0, i == 6 ? 0 : 12, 0)
+            };
+
+            circleBtn.Paint += (_, e) =>
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                bool active = _workingDays[dayIndex];
+                var rect = new Rectangle(1, 1, circleBtn.Width - 3, circleBtn.Height - 3);
+                using var bgBrush = new SolidBrush(active ? AppTheme.Colors.Primary : AppTheme.Colors.SurfaceOffDay);
+                using var fgBrush = new SolidBrush(active ? AppTheme.Colors.AccentChipText : AppTheme.Colors.TextMuted);
+                using var font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold);
+                using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                e.Graphics.FillEllipse(bgBrush, rect);
+                e.Graphics.DrawString(dayLetters[dayIndex], font, fgBrush, rect, sf);
+            };
+            circleBtn.Click += (_, _) =>
+            {
+                _workingDays[dayIndex] = !_workingDays[dayIndex];
+                circleBtn.Invalidate();
+            };
+
+            row.Controls.Add(circleBtn);
+        }
+
+        panel.Controls.Add(row, 0, 1);
+        return panel;
     }
 
     private sealed class RoundedDropdown : RoundedPanel
@@ -279,6 +369,17 @@ public class AddEmployeeModal : BaseModalForm
                 _menu.Items.Add(menuItem);
             }
 
+            _menu.Opening += (_, _) =>
+            {
+                int menuWidth = Math.Max(120, Width);
+                _menu.MinimumSize = new Size(menuWidth, 0);
+                _menu.MaximumSize = new Size(menuWidth, 400);
+                foreach (ToolStripItem item in _menu.Items)
+                {
+                    item.AutoSize = false;
+                    item.Size = new Size(menuWidth - 2, 34);
+                }
+            };
             _menu.Opened += (_, _) =>
             {
                 BorderColor = AppTheme.Colors.PrimaryFocus;

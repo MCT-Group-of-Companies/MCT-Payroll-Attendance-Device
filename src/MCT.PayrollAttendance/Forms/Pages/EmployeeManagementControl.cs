@@ -64,12 +64,12 @@ public class EmployeeManagementControl : UserControl
         var btnExport = new AppButton
         {
             Variant = AppButtonVariant.SecondaryOutline,
-            Text = "Export Employees",
-            Size = new Size(180, 36),
+            Text = "Export Employees ▾",
+            Size = new Size(184, 36),
             Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold),
             Anchor = AnchorStyles.Top | AnchorStyles.Right
         };
-        btnExport.Click += (_, _) => ExportEmployeesCsv();
+        btnExport.Click += (_, _) => ShowExportMenu(btnExport);
 
         actionBar.Resize += (_, _) =>
         {
@@ -373,6 +373,28 @@ public class EmployeeManagementControl : UserControl
         }
     }
 
+    private void ShowExportMenu(Control anchor)
+    {
+        var menu = new ContextMenuStrip
+        {
+            Renderer = new MctMenuRenderer(),
+            ShowImageMargin = false,
+            BackColor = AppTheme.Colors.SurfaceWhite,
+            MinimumSize = new Size(anchor.Width, 0),
+            MaximumSize = new Size(anchor.Width, 200)
+        };
+
+        var csvItem = new ToolStripMenuItem("Export as CSV (.csv)") { AutoSize = false, Size = new Size(anchor.Width - 2, 34) };
+        csvItem.Click += (_, _) => ExportEmployeesCsv();
+
+        var pdfItem = new ToolStripMenuItem("Export as PDF (.pdf)") { AutoSize = false, Size = new Size(anchor.Width - 2, 34) };
+        pdfItem.Click += (_, _) => ExportEmployeesPdf();
+
+        menu.Items.Add(csvItem);
+        menu.Items.Add(pdfItem);
+        menu.Show(anchor, new Point(0, anchor.Height + 4));
+    }
+
     private void ExportEmployeesCsv()
     {
         using var sfd = new SaveFileDialog
@@ -392,7 +414,105 @@ public class EmployeeManagementControl : UserControl
             sb.AppendLine($"\"{e.EmployeeId}\",\"{e.FullName}\",\"{e.Company}\",\"{e.Department}\",\"{e.Position}\",\"{e.EmploymentType}\",\"{e.Status}\",\"{e.DateHired:yyyy-MM-dd}\",\"{e.Email}\",\"{e.Phone}\"");
         }
         File.WriteAllText(sfd.FileName, sb.ToString(), Encoding.UTF8);
-        MessageBox.Show(FindForm(), $"Exported {_lastFiltered.Count} employee record(s).", "Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        MessageBox.Show(FindForm(), $"Exported {_lastFiltered.Count} employee record(s) to CSV.", "Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private void ExportEmployeesPdf()
+    {
+        using var sfd = new SaveFileDialog
+        {
+            Filter = "PDF Files (*.pdf)|*.pdf",
+            FileName = $"MCT-Employees-{DateTime.Now:yyyyMMdd}.pdf"
+        };
+        if (sfd.ShowDialog(FindForm()) != DialogResult.OK)
+        {
+            return;
+        }
+
+        WriteEmployeesPdf(sfd.FileName, _lastFiltered);
+        MessageBox.Show(FindForm(), $"Exported {_lastFiltered.Count} employee record(s) to PDF.", "Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private static void WriteEmployeesPdf(string path, IReadOnlyList<EmployeeRecord> rows)
+    {
+        static string Esc(string value) => value
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("(", "\\(", StringComparison.Ordinal)
+            .Replace(")", "\\)", StringComparison.Ordinal);
+
+        var pages = new List<string>();
+        const int rowsPerPage = 32;
+        int totalPages = Math.Max(1, (int)Math.Ceiling(rows.Count / (double)rowsPerPage));
+
+        for (int p = 0; p < totalPages; p++)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("BT");
+            sb.AppendLine("/F2 16 Tf 40 755 Td (MCT Payroll Attendance - Employee Directory) Tj");
+            sb.AppendLine($"/F1 9 Tf 0 -16 Td (Generated {DateTime.Now:yyyy-MM-dd HH:mm} | Page {p + 1} of {totalPages}) Tj");
+            sb.AppendLine("/F2 9 Tf 0 -24 Td (Name) Tj 170 0 Td (Company) Tj 95 0 Td (Position) Tj 125 0 Td (Contact) Tj 90 0 Td (Status) Tj");
+            sb.AppendLine("ET");
+            sb.AppendLine("0.85 w 40 708 m 555 708 l S");
+
+            sb.AppendLine("BT /F1 9 Tf 40 692 Td");
+            foreach (var emp in rows.Skip(p * rowsPerPage).Take(rowsPerPage))
+            {
+                string name = Esc(emp.FullName.Length > 26 ? emp.FullName[..26] : emp.FullName);
+                string comp = Esc(emp.Company);
+                string pos = Esc(emp.Position.Length > 20 ? emp.Position[..20] : emp.Position);
+                string phone = Esc(emp.Phone);
+                string status = Esc(emp.Status);
+                sb.AppendLine($"({name}) Tj 170 0 Td ({comp}) Tj 95 0 Td ({pos}) Tj 125 0 Td ({phone}) Tj 90 0 Td ({status}) Tj");
+                sb.AppendLine("-480 -18 Td");
+            }
+            sb.AppendLine("ET");
+            pages.Add(sb.ToString());
+        }
+
+        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write);
+        using var writer = new StreamWriter(fs, Encoding.ASCII);
+        var offsets = new List<long>();
+
+        void WriteObj(int id, string body)
+        {
+            writer.Flush();
+            offsets.Add(fs.Position);
+            writer.Write($"{id} 0 obj\n{body}\nendobj\n");
+        }
+
+        writer.Write("%PDF-1.4\n");
+        WriteObj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+
+        var pageIds = new List<int>();
+        int nextId = 5;
+        for (int i = 0; i < pages.Count; i++)
+        {
+            pageIds.Add(nextId);
+            nextId += 2;
+        }
+
+        string kids = string.Join(" ", pageIds.Select(id => $"{id} 0 R"));
+        WriteObj(2, $"<< /Type /Pages /Kids [{kids}] /Count {pages.Count} >>");
+        WriteObj(3, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        WriteObj(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>");
+
+        for (int i = 0; i < pages.Count; i++)
+        {
+            int pageId = pageIds[i];
+            int contentId = pageId + 1;
+            string stream = pages[i];
+            WriteObj(pageId, $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {contentId} 0 R >>");
+            WriteObj(contentId, $"<< /Length {Encoding.ASCII.GetByteCount(stream)} >>\nstream\n{stream}endstream");
+        }
+
+        writer.Flush();
+        long xrefPos = fs.Position;
+        writer.Write($"xref\n0 {offsets.Count + 1}\n0000000000 65535 f \n");
+        foreach (long off in offsets)
+        {
+            writer.Write($"{off:D10} 00000 n \n");
+        }
+        writer.Write($"trailer\n<< /Size {offsets.Count + 1} /Root 1 0 R >>\nstartxref\n{xrefPos}\n%%EOF");
     }
 
     private void Grid_CellPainting(object? sender, DataGridViewCellPaintingEventArgs e)

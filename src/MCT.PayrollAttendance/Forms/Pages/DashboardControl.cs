@@ -1,6 +1,8 @@
 using System.Drawing.Drawing2D;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Models;
+using MCT.PayrollAttendance.Services;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -20,32 +22,45 @@ public class DashboardControl : UserControl
         public required AntdUI.CellTag Status { get; init; }
     }
 
-    private readonly List<CompanyMetric> _companyMetrics =
-    [
-        new("MCT Hotel", 48, 128, AppTheme.Colors.PrimarySolid),
-        new("MCT Corp", 36, 128, AppTheme.Colors.Primary),
-        new("MCT Tech", 24, 128, AppTheme.Colors.PrimaryDeep),
-        new("MCT Logistics", 20, 128, AppTheme.Colors.PrimarySoft)
-    ];
-
-    private readonly List<RecentScan> _recentScans =
-    [
-        new("BB", "Bernadette Balagot", "MCT Hotel", "7:30 AM", "Late"),
-        new("JD", "John Doe", "MCT Hotel", "7:00 AM", "Early"),
-        new("MS", "Maria Santos", "MCT Corp", "8:00 AM", "Early"),
-        new("AR", "Angelo Reyes", "MCT Tech", "8:15 AM", "Late"),
-        new("KT", "Kevin Tan", "MCT Logistics", "6:55 AM", "Early"),
-        new("LC", "Liza Cruz", "MCT Corp", "7:45 AM", "Early"),
-        new("DM", "Daniel Mendoza", "MCT Hotel", "8:05 AM", "Late"),
-        new("SR", "Sofia Ramos", "MCT Tech", "7:10 AM", "Early"),
-        new("PN", "Paolo Navarro", "MCT Logistics", "7:50 AM", "Early"),
-        new("CG", "Camille Garcia", "MCT Corp", "8:20 AM", "Late")
-    ];
+    private readonly List<CompanyMetric> _companyMetrics;
+    private readonly List<RecentScan> _recentScans;
+    private readonly IReadOnlyList<EmployeeRecord> _scopedEmployees;
+    private readonly IReadOnlyList<AttendanceRecord> _scopedAttendance;
 
     public event EventHandler<string>? NavigateRequested;
 
     public DashboardControl()
     {
+        _scopedEmployees = SessionContext.FilterEmployeesForCurrentUser(EmployeeDirectoryService.SharedEmployees);
+        _scopedAttendance = SessionContext.FilterAttendanceForCurrentUser(
+            AttendanceStore.Shared.GetAll(),
+            EmployeeDirectoryService.SharedEmployees);
+
+        int totalStaff = Math.Max(1, _scopedEmployees.Count);
+        Color[] palette =
+        [
+            AppTheme.Colors.PrimarySolid,
+            AppTheme.Colors.Primary,
+            AppTheme.Colors.PrimaryDeep,
+            AppTheme.Colors.PrimarySoft
+        ];
+        string[] companies = ["MCT Hotel", "MCT Corp", "MCT Tech", "MCT Logistics"];
+        _companyMetrics = companies.Select((c, idx) =>
+        {
+            int count = _scopedEmployees.Count(e => e.Company.Equals(c, StringComparison.OrdinalIgnoreCase));
+            return new CompanyMetric(c, count, totalStaff, palette[idx % palette.Length]);
+        }).ToList();
+
+        _recentScans = _scopedAttendance
+            .Take(10)
+            .Select(r => new RecentScan(
+                r.Initials,
+                r.EmployeeName,
+                r.Company,
+                r.AmIn is not null ? AttendanceRecord.FormatTime(r.AmIn.Value) : "-",
+                r.Status))
+            .ToList();
+
         DoubleBuffered = true;
         Dock = DockStyle.Fill;
         AutoScroll = true;
@@ -96,13 +111,28 @@ public class DashboardControl : UserControl
         }
         kpiGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
+        int totalEmployees = _scopedEmployees.Count;
+        int activeEmployees = _scopedEmployees.Count(e => e.Status.Equals("Active", StringComparison.OrdinalIgnoreCase));
+        int presentCount = _scopedAttendance.Count(r =>
+            !r.Status.Equals("Absent", StringComparison.OrdinalIgnoreCase) &&
+            !r.Status.Equals("On Leave", StringComparison.OrdinalIgnoreCase));
+        int lateOrAbsentCount = _scopedAttendance.Count(r =>
+            r.Status.Equals("Late", StringComparison.OrdinalIgnoreCase) ||
+            r.Status.Equals("Absent", StringComparison.OrdinalIgnoreCase));
+        decimal estGross = _scopedEmployees
+            .Where(e => e.Status.Equals("Active", StringComparison.OrdinalIgnoreCase))
+            .Sum(e => e.BasicSalary + e.Allowances);
+        string scopeLabel = SessionContext.IsSupervisor && !string.IsNullOrWhiteSpace(SessionContext.AssignedDepartmentsDisplay)
+            ? SessionContext.AssignedDepartmentsDisplay
+            : "Across 4 MCT companies";
+
         kpiGrid.Controls.Add(new StatCard
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, 12, 0),
             Title = "Total Employees",
-            Value = "128",
-            Subtext = "Across 4 MCT companies",
+            Value = totalEmployees.ToString(),
+            Subtext = scopeLabel,
             Icon = StatCardIcon.Employees,
             AccentColor = AppTheme.Colors.PrimarySolid
         }, 0, 0);
@@ -111,9 +141,9 @@ public class DashboardControl : UserControl
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(4, 0, 8, 0),
-            Title = "Present Today",
-            Value = "116",
-            Subtext = "90.6% attendance rate",
+            Title = "Attendance Logs",
+            Value = presentCount.ToString(),
+            Subtext = $"{activeEmployees} active staff",
             Icon = StatCardIcon.Present,
             AccentColor = AppTheme.Colors.StatusActiveFg
         }, 1, 0);
@@ -123,8 +153,8 @@ public class DashboardControl : UserControl
             Dock = DockStyle.Fill,
             Margin = new Padding(8, 0, 4, 0),
             Title = "Late / Absent",
-            Value = "12",
-            Subtext = "8 late · 4 on leave/absent",
+            Value = lateOrAbsentCount.ToString(),
+            Subtext = "Flagged attendance logs",
             Icon = StatCardIcon.Alert,
             AccentColor = AppTheme.Colors.ErrorBorder
         }, 2, 0);
@@ -135,7 +165,7 @@ public class DashboardControl : UserControl
             Margin = new Padding(12, 0, 0, 0),
             Title = "Next Payroll Run",
             Value = "May 15",
-            Subtext = "Est. ₱1,482,500 gross",
+            Subtext = $"Est. ₱{estGross:N0} gross",
             Icon = StatCardIcon.Payroll,
             AccentColor = AppTheme.Colors.PrimaryDeep
         }, 3, 0);

@@ -19,6 +19,7 @@ static class Program
 
         while (true)
         {
+            Services.SessionContext.Clear();
             using var loginForm = new Forms.LoginForm();
             if (loginForm.ShowDialog() != DialogResult.OK)
             {

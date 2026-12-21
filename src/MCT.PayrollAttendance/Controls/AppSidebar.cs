@@ -177,6 +177,22 @@ public class AppSidebar : RoundedPanel
         }
     }
 
+    public void SetAdminVisibility(bool isAdmin)
+    {
+        if (_navButtons.TryGetValue("Admin", out var adminBtn))
+        {
+            adminBtn.Visible = isAdmin;
+        }
+    }
+
+    public void ApplyModuleAccess(Func<string, bool> canAccessModule)
+    {
+        foreach (var (key, btn) in _navButtons)
+        {
+            btn.Visible = canAccessModule(key);
+        }
+    }
+
     private static void DrawNavIcon(Graphics g, string key, Rectangle r, Color color)
     {
         using var pen = new Pen(color, 1.7f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };

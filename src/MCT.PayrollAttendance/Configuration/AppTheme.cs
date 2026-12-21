@@ -61,7 +61,9 @@ public static class AppTheme
         public static readonly Color StatusActiveFg = Color.FromArgb(67, 142, 119);  // #438E77
         public static readonly Color OnlineDot = Color.FromArgb(34, 197, 94);
 
-        // Gradient Stops (60% alpha blended over white)
+        public static readonly Color GradientEdgeTop = Color.FromArgb(195, 226, 244); // CSS -14.29%..7.39% interpolated at 0%
+        public static readonly Color GradientEdgeBottom = Color.FromArgb(197, 227, 244); // CSS 92.07%..114.1% interpolated at 100%
+        public static readonly Color GradientSoftCenter = Color.FromArgb(251, 252, 254); // rgba(246, 250, 253, 0.6) over white
         public static readonly Color GradientOuter = Color.FromArgb(166, 212, 238);  // #A6D4EE
         public static readonly Color GradientMid = Color.FromArgb(211, 234, 247);    // #D3EAF7
         public static readonly Color GradientCenter = Color.White;                   // #FFFFFF
@@ -211,7 +213,7 @@ public static class AppTheme
     /// <summary>
     /// Creates the 6-stop light-blue brand gradient brush used in the sidebar, login hero, and profile card.
     /// </summary>
-    public static LinearGradientBrush CreateBrandGradientBrush(Rectangle bounds, float angle = 180f)
+    public static LinearGradientBrush CreateBrandGradientBrush(Rectangle bounds, float angle = 90f)
     {
         var safeBounds = new Rectangle(
             bounds.X,
@@ -219,19 +221,19 @@ public static class AppTheme
             Math.Max(1, bounds.Width),
             Math.Max(1, bounds.Height));
 
-        var brush = new LinearGradientBrush(safeBounds, Colors.GradientOuter, Colors.GradientOuter, angle);
+        var brush = new LinearGradientBrush(safeBounds, Colors.GradientEdgeTop, Colors.GradientEdgeBottom, angle);
         brush.InterpolationColors = new ColorBlend
         {
             Colors =
             [
-                Colors.GradientOuter,
+                Colors.GradientEdgeTop,
                 Colors.GradientMid,
                 Colors.GradientCenter,
-                Colors.GradientCenter,
+                Colors.GradientSoftCenter,
                 Colors.GradientMid,
-                Colors.GradientOuter
+                Colors.GradientEdgeBottom
             ],
-            Positions = [0f, 0.18f, 0.50f, 0.64f, 0.84f, 1f]
+            Positions = [0f, 0.08f, 0.56f, 0.70f, 0.92f, 1f]
         };
         return brush;
     }

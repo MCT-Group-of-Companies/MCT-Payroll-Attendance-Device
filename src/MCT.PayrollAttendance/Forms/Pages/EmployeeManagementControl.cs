@@ -329,14 +329,12 @@ public class EmployeeManagementControl : UserControl
 
     private void DeleteEmployee(EmployeeRecord emp)
     {
-        var confirm = MessageBox.Show(
+        if (!ConfirmModal.Show(
             FindForm(),
-            $"Are you sure you want to delete {emp.FullName}?",
             "Delete Employee",
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Warning);
-
-        if (confirm != DialogResult.Yes)
+            $"Are you sure you want to permanently remove {emp.FullName} ({emp.EmployeeId}) from the directory?",
+            confirmText: "Delete",
+            isDestructive: true))
         {
             return;
         }

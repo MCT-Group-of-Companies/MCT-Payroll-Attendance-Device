@@ -14,8 +14,8 @@ public class EmployeeDetailsHubModal : BaseModalForm
 
     public EmployeeDetailsHubModal(EmployeeRecord employee)
     {
-        Size = new Size(740, 740);
-        MinimumSize = new Size(600, 540);
+        Size = new Size(800, 820);
+        MinimumSize = new Size(660, 620);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var header = BuildUnifiedHeader("Employee Details", asBadge: true);

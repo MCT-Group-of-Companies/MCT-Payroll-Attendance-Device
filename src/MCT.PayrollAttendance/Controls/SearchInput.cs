@@ -1,16 +1,14 @@
 using System.ComponentModel;
-using System.Drawing.Drawing2D;
 using MCT.PayrollAttendance.Configuration;
 
 namespace MCT.PayrollAttendance.Controls;
 
 /// <summary>
-/// Reusable rounded search input with leading magnifying glass icon and focus border highlight.
+/// Reusable rounded search input powered by AntdUI.Input with leading search icon and clear button.
 /// </summary>
 public class SearchInput : UserControl
 {
-    private readonly RoundedPanel _container;
-    private readonly TextBox _textBox;
+    private readonly AntdUI.Input _input;
 
     public event EventHandler? SearchTextChanged;
 
@@ -21,66 +19,44 @@ public class SearchInput : UserControl
         Size = new Size(480, 40);
         MinimumSize = new Size(180, 40);
 
-        _container = new RoundedPanel
+        _input = new AntdUI.Input
         {
             Dock = DockStyle.Fill,
-            CornerRadius = AppTheme.Radii.InputLarge,
+            Radius = AppTheme.Radii.InputLarge,
             BackColor = AppTheme.Colors.SurfaceWhite,
             BorderColor = AppTheme.Colors.BorderInput,
-            BorderThickness = 1f,
-            Padding = new Padding(38, 9, 12, 8)
-        };
-
-        _container.Paint += (_, e) =>
-        {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var pen = new Pen(AppTheme.Colors.TextPlaceholder, 1.5f);
-            int cy = (_container.Height - 14) / 2;
-            e.Graphics.DrawEllipse(pen, 14, cy, 12, 12);
-            e.Graphics.DrawLine(pen, 24, cy + 10, 29, cy + 15);
-        };
-
-        _textBox = new TextBox
-        {
-            BorderStyle = BorderStyle.None,
-            Dock = DockStyle.Fill,
-            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Regular),
+            BorderHover = AppTheme.Colors.PrimarySolid,
+            BorderActive = AppTheme.Colors.PrimaryFocus,
+            BorderWidth = 1f,
+            WaveSize = 0,
+            AllowClear = true,
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextPrimary,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            PlaceholderText = "Search..."
+            PlaceholderText = "Search...",
+            PlaceholderColor = AppTheme.Colors.TextPlaceholder,
+            PrefixFore = AppTheme.Colors.TextPlaceholder,
+            PrefixSvg = "<svg viewBox=\"0 0 24 24\"><path d=\"M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z\"/></svg>"
         };
 
-        _textBox.TextChanged += (_, _) => SearchTextChanged?.Invoke(this, EventArgs.Empty);
-        _textBox.GotFocus += (_, _) =>
-        {
-            _container.BorderColor = AppTheme.Colors.PrimaryFocus;
-            _container.BorderThickness = 2f;
-        };
-        _textBox.LostFocus += (_, _) =>
-        {
-            _container.BorderColor = AppTheme.Colors.BorderInput;
-            _container.BorderThickness = 1f;
-        };
-
-        _container.Controls.Add(_textBox);
-        Controls.Add(_container);
+        _input.TextChanged += (_, _) => SearchTextChanged?.Invoke(this, EventArgs.Empty);
+        Controls.Add(_input);
     }
 
     [Category("Appearance")]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
     public string PlaceholderText
     {
-        get => _textBox.PlaceholderText;
-        set => _textBox.PlaceholderText = value;
+        get => _input.PlaceholderText ?? string.Empty;
+        set => _input.PlaceholderText = value;
     }
 
     [Category("Appearance")]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
     public new string Text
     {
-        get => _textBox.Text;
-        set => _textBox.Text = value;
+        get => _input.Text ?? string.Empty;
+        set => _input.Text = value;
     }
 
-    public void Clear() => _textBox.Clear();
+    public void Clear() => _input.Clear();
 }

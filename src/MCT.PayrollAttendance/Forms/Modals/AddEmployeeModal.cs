@@ -16,11 +16,17 @@ public class AddEmployeeModal : BaseModalForm
     private readonly AppTextBox _txtEmail;
     private readonly AppTextBox _txtPhone;
     private readonly AppTextBox _txtSalary;
-    private readonly RoundedDropdown _cmbCompany;
-    private readonly RoundedDropdown _cmbDepartment;
-    private readonly RoundedDropdown _cmbEmploymentType;
-    private readonly RoundedDropdown _cmbStatus;
+    private readonly FilterDropdown _cmbCompany;
+    private readonly FilterDropdown _cmbDepartment;
+    private readonly FilterDropdown _cmbEmploymentType;
+    private readonly FilterDropdown _cmbStatus;
     private readonly DateTimePicker _dtpDateHired;
+    private readonly CheckBox _chkSss;
+    private readonly CheckBox _chkPhilHealth;
+    private readonly CheckBox _chkPagIbig;
+    private readonly AppTextBox _txtSssAmount;
+    private readonly AppTextBox _txtPhilHealthAmount;
+    private readonly AppTextBox _txtPagIbigAmount;
     private readonly bool[] _workingDays = [false, true, true, true, true, true, false];
     private readonly string _nextEmployeeId;
     private readonly EmployeeRecord? _existingEmployee;
@@ -36,8 +42,8 @@ public class AddEmployeeModal : BaseModalForm
             Array.Copy(days, _workingDays, 7);
         }
 
-        Size = new Size(640, 760);
-        MinimumSize = new Size(540, 540);
+        Size = new Size(760, 840);
+        MinimumSize = new Size(640, 620);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var header = BuildUnifiedHeader(existingEmployee is null ? "Add Employee" : "Edit Employee", asBadge: false);
@@ -139,6 +145,19 @@ public class AddEmployeeModal : BaseModalForm
         grid.Controls.Add(workingDaysSection, 0, 5);
         grid.SetColumnSpan(workingDaysSection, 2);
 
+        _chkSss = CreateBenefitCheckBox("SSS", true);
+        _chkPhilHealth = CreateBenefitCheckBox("PhilHealth", true);
+        _chkPagIbig = CreateBenefitCheckBox("Pag-IBIG", true);
+        _txtSssAmount = CreateBenefitAmountBox("Monthly Amount (PHP)", "e.g. 1125");
+        _txtPhilHealthAmount = CreateBenefitAmountBox("Monthly Amount (PHP)", "e.g. 625");
+        _txtPagIbigAmount = CreateBenefitAmountBox("Monthly Amount (PHP)", "e.g. 200");
+        WireBenefitToggle(_chkSss, _txtSssAmount, () => ParseSalaryOrDefault() * 0.045m);
+        WireBenefitToggle(_chkPhilHealth, _txtPhilHealthAmount, () => ParseSalaryOrDefault() * 0.025m);
+        WireBenefitToggle(_chkPagIbig, _txtPagIbigAmount, () => 200m);
+        var benefitsSection = BuildBenefitsSection();
+        grid.Controls.Add(benefitsSection, 0, 6);
+        grid.SetColumnSpan(benefitsSection, 2);
+
         body.Controls.Add(grid);
 
         Controls.Add(body);
@@ -157,6 +176,21 @@ public class AddEmployeeModal : BaseModalForm
             _cmbEmploymentType.SelectedItem = existingEmployee.EmploymentType;
             _cmbStatus.SelectedItem = existingEmployee.Status;
             _dtpDateHired.Value = existingEmployee.DateHired;
+            _chkSss.Checked = existingEmployee.HasSss;
+            _chkPhilHealth.Checked = existingEmployee.HasPhilHealth;
+            _chkPagIbig.Checked = existingEmployee.HasPagIbig;
+            _txtSssAmount.Text = EmployeeDirectoryService.GetSssContribution(existingEmployee).ToString("0.##");
+            _txtPhilHealthAmount.Text = EmployeeDirectoryService.GetPhilHealthContribution(existingEmployee).ToString("0.##");
+            _txtPagIbigAmount.Text = EmployeeDirectoryService.GetPagIbigContribution(existingEmployee).ToString("0.##");
+            _txtSssAmount.Enabled = existingEmployee.HasSss;
+            _txtPhilHealthAmount.Enabled = existingEmployee.HasPhilHealth;
+            _txtPagIbigAmount.Enabled = existingEmployee.HasPagIbig;
+        }
+        else
+        {
+            _txtSssAmount.Text = Math.Round(25000m * 0.045m, 2).ToString("0.##");
+            _txtPhilHealthAmount.Text = Math.Round(25000m * 0.025m, 2).ToString("0.##");
+            _txtPagIbigAmount.Text = "200";
         }
     }
 
@@ -172,7 +206,16 @@ public class AddEmployeeModal : BaseModalForm
         Margin = new Padding(6, 4, 6, 4)
     };
 
-    private static RoundedDropdown CreateDropdown(string[] items) => new(items);
+    private static FilterDropdown CreateDropdown(string[] items)
+    {
+        var dd = new FilterDropdown
+        {
+            Dock = DockStyle.Top,
+            Height = 40
+        };
+        dd.SetItems(items);
+        return dd;
+    }
 
     private static Control WrapLabeled(string label, Control input)
     {
@@ -243,6 +286,39 @@ public class AddEmployeeModal : BaseModalForm
             _txtSalary.ErrorMessage = string.Empty;
         }
 
+        decimal sssAmt = 0m;
+        if (_chkSss.Checked && (!decimal.TryParse(_txtSssAmount.Text.Trim(), out sssAmt) || sssAmt < 0))
+        {
+            _txtSssAmount.ErrorMessage = "Enter >= 0";
+            valid = false;
+        }
+        else
+        {
+            _txtSssAmount.ErrorMessage = string.Empty;
+        }
+
+        decimal phAmt = 0m;
+        if (_chkPhilHealth.Checked && (!decimal.TryParse(_txtPhilHealthAmount.Text.Trim(), out phAmt) || phAmt < 0))
+        {
+            _txtPhilHealthAmount.ErrorMessage = "Enter >= 0";
+            valid = false;
+        }
+        else
+        {
+            _txtPhilHealthAmount.ErrorMessage = string.Empty;
+        }
+
+        decimal piAmt = 0m;
+        if (_chkPagIbig.Checked && (!decimal.TryParse(_txtPagIbigAmount.Text.Trim(), out piAmt) || piAmt < 0))
+        {
+            _txtPagIbigAmount.ErrorMessage = "Enter >= 0";
+            valid = false;
+        }
+        else
+        {
+            _txtPagIbigAmount.ErrorMessage = string.Empty;
+        }
+
         if (!valid)
         {
             return;
@@ -263,7 +339,13 @@ public class AddEmployeeModal : BaseModalForm
             Phone: string.IsNullOrWhiteSpace(_txtPhone.Text) ? "209 555-0100" : _txtPhone.Text.Trim(),
             BasicSalary: salary,
             Allowances: _existingEmployee?.Allowances ?? 3000m,
-            WorkingDays: (bool[])_workingDays.Clone());
+            WorkingDays: (bool[])_workingDays.Clone(),
+            HasSss: _chkSss.Checked,
+            HasPhilHealth: _chkPhilHealth.Checked,
+            HasPagIbig: _chkPagIbig.Checked,
+            SssAmount: _chkSss.Checked ? Math.Round(sssAmt, 2) : 0m,
+            PhilHealthAmount: _chkPhilHealth.Checked ? Math.Round(phAmt, 2) : 0m,
+            PagIbigAmount: _chkPagIbig.Checked ? Math.Round(piAmt, 2) : 0m);
 
         DialogResult = DialogResult.OK;
         Close();
@@ -338,96 +420,117 @@ public class AddEmployeeModal : BaseModalForm
         return panel;
     }
 
-    private sealed class RoundedDropdown : RoundedPanel
+    private decimal ParseSalaryOrDefault() =>
+        decimal.TryParse(_txtSalary.Text.Trim(), out decimal s) && s > 0 ? s : 25000m;
+
+    private static AppTextBox CreateBenefitAmountBox(string label, string placeholder) => new()
     {
-        private readonly ContextMenuStrip _menu;
-        private string _selectedItem;
+        LabelText = label,
+        PlaceholderText = placeholder,
+        BoxFillColor = AppTheme.Colors.SurfaceWhite,
+        DefaultBorderColor = AppTheme.Colors.BorderModal,
+        CornerRadius = AppTheme.Radii.InputLarge,
+        Dock = DockStyle.Top,
+        Height = 72,
+        Margin = new Padding(0, 2, 0, 0)
+    };
 
-        public RoundedDropdown(string[] items)
+    private static void WireBenefitToggle(CheckBox chk, AppTextBox txt, Func<decimal> defaultProvider)
+    {
+        chk.CheckedChanged += (_, _) =>
         {
-            Dock = DockStyle.Top;
-            Height = 40;
-            CornerRadius = AppTheme.Radii.InputLarge;
-            BackColor = AppTheme.Colors.SurfaceModal;
-            BorderColor = AppTheme.Colors.BorderModal;
-            BorderThickness = 1f;
-            Cursor = Cursors.Hand;
-
-            _selectedItem = items.Length > 0 ? items[0] : string.Empty;
-            _menu = new ContextMenuStrip
+            txt.Enabled = chk.Checked;
+            if (!chk.Checked)
             {
-                Renderer = new MctMenuRenderer(),
-                ShowImageMargin = false,
-                BackColor = AppTheme.Colors.SurfaceWhite,
-                Font = AppTheme.Typography.Body()
-            };
-
-            foreach (string item in items)
-            {
-                var menuItem = new ToolStripMenuItem(item);
-                menuItem.Click += (_, _) => SelectedItem = item;
-                _menu.Items.Add(menuItem);
+                txt.Text = "0";
+                txt.ErrorMessage = string.Empty;
             }
-
-            _menu.Opening += (_, _) =>
+            else if (string.IsNullOrWhiteSpace(txt.Text) || txt.Text.Trim() == "0")
             {
-                int menuWidth = Math.Max(120, Width);
-                _menu.MinimumSize = new Size(menuWidth, 0);
-                _menu.MaximumSize = new Size(menuWidth, 400);
-                foreach (ToolStripItem item in _menu.Items)
-                {
-                    item.AutoSize = false;
-                    item.Size = new Size(menuWidth - 2, 34);
-                }
-            };
-            _menu.Opened += (_, _) =>
-            {
-                BorderColor = AppTheme.Colors.PrimaryFocus;
-                BorderThickness = 2f;
-            };
-            _menu.Closed += (_, _) =>
-            {
-                BorderColor = AppTheme.Colors.BorderModal;
-                BorderThickness = 1f;
-            };
-
-            Click += (_, _) => _menu.Show(this, new Point(0, Height + 4));
-        }
-
-        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-        public string SelectedItem
-        {
-            get => _selectedItem;
-            set
-            {
-                _selectedItem = value ?? string.Empty;
-                Invalidate();
+                txt.Text = Math.Round(defaultProvider(), 2).ToString("0.##");
             }
-        }
+        };
+    }
 
-        protected override void OnPaint(PaintEventArgs e)
+    private static CheckBox CreateBenefitCheckBox(string text, bool isChecked) => new()
+    {
+        Text = text,
+        Checked = isChecked,
+        AutoSize = true,
+        Font = AppTheme.Typography.BodyMedium(),
+        ForeColor = AppTheme.Colors.TextDark,
+        Cursor = Cursors.Hand,
+        Margin = new Padding(0, 0, 0, 4),
+        UseCompatibleTextRendering = true
+    };
+
+    private Control BuildBenefitsSection()
+    {
+        var panel = new TableLayoutPanel
         {
-            base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Dock = DockStyle.Fill,
+            Height = 138,
+            ColumnCount = 1,
+            RowCount = 2,
+            Margin = new Padding(6, 6, 6, 4),
+            BackColor = Color.Transparent
+        };
+        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 22f));
+        panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-            var textRect = new Rectangle(12, 0, Math.Max(20, Width - 40), Height);
-            TextRenderer.DrawText(
-                e.Graphics,
-                _selectedItem,
-                AppTheme.Typography.Body(),
-                textRect,
-                AppTheme.Colors.TextDark,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        panel.Controls.Add(new Label
+        {
+            Text = "Statutory Benefits (Monthly PHP Amount)",
+            Font = AppTheme.Typography.Label(),
+            ForeColor = AppTheme.Colors.TextPrimary,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.BottomLeft
+        }, 0, 0);
 
-            using var pen = new Pen(AppTheme.Colors.TextSecondary, 1.5f)
-            {
-                StartCap = LineCap.Round,
-                EndCap = LineCap.Round,
-                LineJoin = LineJoin.Round
-            };
-            int cx = Width - 20;
-            int cy = Height / 2 - 2;
-            e.Graphics.DrawLines(pen, [new Point(cx - 4, cy), new Point(cx, cy + 4), new Point(cx + 4, cy)]);
-        }
+        var card = new RoundedPanel
+        {
+            Dock = DockStyle.Fill,
+            CornerRadius = AppTheme.Radii.InputLarge,
+            BackColor = AppTheme.Colors.SurfaceWhite,
+            BorderColor = AppTheme.Colors.BorderModal,
+            BorderThickness = 1f,
+            Padding = new Padding(12, 8, 12, 8),
+            Margin = new Padding(0, 4, 0, 0)
+        };
+
+        var cols = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 3,
+            RowCount = 1,
+            BackColor = Color.Transparent
+        };
+        cols.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+        cols.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+        cols.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34f));
+        cols.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
+        cols.Controls.Add(BuildBenefitColumn(_chkSss, _txtSssAmount, rightPad: 8), 0, 0);
+        cols.Controls.Add(BuildBenefitColumn(_chkPhilHealth, _txtPhilHealthAmount, rightPad: 8), 1, 0);
+        cols.Controls.Add(BuildBenefitColumn(_chkPagIbig, _txtPagIbigAmount, rightPad: 0), 2, 0);
+
+        card.Controls.Add(cols);
+        panel.Controls.Add(card, 0, 1);
+        return panel;
+    }
+
+    private static Control BuildBenefitColumn(CheckBox chk, AppTextBox txt, int rightPad)
+    {
+        var col = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.Transparent,
+            Padding = new Padding(0, 0, rightPad, 0)
+        };
+        txt.Dock = DockStyle.Top;
+        chk.Dock = DockStyle.Top;
+        col.Controls.Add(txt);
+        col.Controls.Add(chk);
+        return col;
     }
 }

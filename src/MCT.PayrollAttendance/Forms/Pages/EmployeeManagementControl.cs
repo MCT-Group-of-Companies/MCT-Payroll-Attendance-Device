@@ -13,9 +13,20 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 /// </summary>
 public class EmployeeManagementControl : UserControl
 {
-    private const int PageSize = 8;
+    private sealed class EmployeeTableRow
+    {
+        public required EmployeeRecord Source { get; init; }
+        public required string Employee { get; init; }
+        public required string Contact { get; init; }
+        public required string Company { get; init; }
+        public required string WorkingDays { get; init; }
+        public required AntdUI.CellTag Status { get; init; }
+        public required AntdUI.CellButton Action { get; init; }
+    }
 
-    private readonly List<EmployeeRecord> _allEmployees = EmployeeDirectoryService.CreateDefaultEmployees();
+    private const int PageSize = 5;
+
+    private readonly List<EmployeeRecord> _allEmployees = EmployeeDirectoryService.SharedEmployees;
 
     private readonly StatCard _cardTotal;
     private readonly StatCard _cardActive;
@@ -26,7 +37,7 @@ public class EmployeeManagementControl : UserControl
     private readonly FilterDropdown _companyFilter;
     private readonly FilterDropdown _statusFilter;
 
-    private readonly StyledDataGridView _grid;
+    private readonly AntdUI.Table _grid;
     private readonly EmptyState _emptyState;
     private readonly PaginationBar _pagination;
 
@@ -146,46 +157,42 @@ public class EmployeeManagementControl : UserControl
             Padding = new Padding(0, 6, 0, 0)
         };
 
-        _grid = new StyledDataGridView
+        _grid = MctTableHelper.CreateTable(rowHeight: 44, headerHeight: 38);
+        _grid.Columns =
+        [
+            new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Contact", "CONTACT", AntdUI.ColumnAlign.Left) { Width = "15%", Ellipsis = true },
+            new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "13%", Ellipsis = true },
+            new AntdUI.Column("WorkingDays", "WORKING DAYS", AntdUI.ColumnAlign.Center) { Width = "25%", Ellipsis = true },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "12%" },
+            new AntdUI.Column("Action", "ACTION", AntdUI.ColumnAlign.Center)
+            {
+                Width = "10%",
+                Style = new AntdUI.Table.CellStyleInfo
+                {
+                    Font = AppTheme.Typography.CreateFont(16f, FontStyle.Bold),
+                    ForeColor = AppTheme.Colors.TextSecondary
+                }
+            }
+        ];
+
+        _grid.CellButtonClick += (_, e) =>
         {
-            Dock = DockStyle.Fill,
-            HeaderBackColor = AppTheme.Colors.PrimarySolid,
-            HeaderForeColor = Color.White,
-            ColumnHeadersHeight = AppTheme.Spacing.TableHeaderCompactHeight,
-            SortIndicatorColumn = "Employee",
-            ReadOnly = true
+            if (e.Record is EmployeeTableRow row)
+            {
+                PopupMenuHelper.Show(
+                    _grid,
+                    new Point(e.Rect.Left, e.Rect.Bottom),
+                    ("Edit", () => OpenEditEmployeeModal(row.Source)),
+                    ("View", () => OpenDetailsHub(row.Source)),
+                    ("Delete", () => DeleteEmployee(row.Source)));
+            }
         };
-        _grid.DefaultCellStyle = new DataGridViewCellStyle
-        {
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            ForeColor = AppTheme.Colors.TextPrimary,
-            SelectionBackColor = AppTheme.Colors.SurfaceInput,
-            SelectionForeColor = AppTheme.Colors.TextPrimary,
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular)
-        };
-
-        var colEmployee = new DataGridViewTextBoxColumn { Name = "Employee", HeaderText = "EMPLOYEE", FillWeight = 26 };
-        var colContact = new DataGridViewTextBoxColumn { Name = "Contact", HeaderText = "CONTACT", FillWeight = 16 };
-        var colCompany = new DataGridViewTextBoxColumn { Name = "Company", HeaderText = "COMPANY", FillWeight = 14 };
-        var colWorkingDays = new DataGridViewTextBoxColumn { Name = "WorkingDays", HeaderText = "WORKING DAYS", FillWeight = 24 };
-        var colStatus = new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "STATUS", FillWeight = 12 };
-        var colAction = new DataGridViewTextBoxColumn { Name = "Action", HeaderText = "ACTION", FillWeight = 8 };
-        foreach (var col in new[] { colWorkingDays, colStatus, colAction })
-        {
-            col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
-            col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
-        }
-
-        _grid.Columns.AddRange(colEmployee, colContact, colCompany, colWorkingDays, colStatus, colAction);
-
-        _grid.CellPainting += Grid_CellPainting;
-        _grid.CellClick += Grid_CellClick;
         _grid.CellDoubleClick += (_, e) =>
         {
-            // Strict guard: only open modal on valid data rows (never header or empty background)
-            if (e.RowIndex >= 0 && e.RowIndex < _grid.Rows.Count && _grid.Rows[e.RowIndex].Tag is EmployeeRecord emp)
+            if (e.Record is EmployeeTableRow row)
             {
-                OpenDetailsHub(emp);
+                OpenDetailsHub(row.Source);
             }
         };
 
@@ -277,47 +284,32 @@ public class EmployeeManagementControl : UserControl
         _currentPage = Math.Max(1, Math.Min(_currentPage, totalPages));
         var pageRows = _lastFiltered.Skip((_currentPage - 1) * PageSize).Take(PageSize).ToList();
 
-        _grid.Rows.Clear();
-        foreach (var emp in pageRows)
+        string[] dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        _grid.DataSource = pageRows.Select(emp => new EmployeeTableRow
         {
-            int idx = _grid.Rows.Add(
-                emp.FullName,
-                emp.Phone,
-                emp.Company,
-                string.Empty,
-                emp.Status,
-                "⋮");
-            _grid.Rows[idx].Tag = emp;
-        }
+            Source = emp,
+            Employee = $"{emp.FullName} ({emp.EmployeeId})",
+            Contact = emp.Phone,
+            Company = emp.Company,
+            WorkingDays = string.Join(" · ", dayNames.Where((_, i) => i < emp.WorkingDays.Length && emp.WorkingDays[i])),
+            Status = MctTableHelper.CreateStatusTag(emp.Status),
+            Action = new AntdUI.CellButton("actions", string.Empty, AntdUI.TTypeMini.Default)
+            {
+                IconSvg = "<svg viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"5\" r=\"2.1\"/><circle cx=\"12\" cy=\"12\" r=\"2.1\"/><circle cx=\"12\" cy=\"19\" r=\"2.1\"/></svg>",
+                IconRatio = 0.9f,
+                Ghost = true,
+                BorderWidth = 0f,
+                BackHover = AppTheme.Colors.SurfaceMuted,
+                Fore = AppTheme.Colors.TextSecondary,
+                Radius = 8
+            }
+        }).ToList();
 
         bool hasRows = pageRows.Count > 0;
         _grid.Visible = hasRows;
         _emptyState.Visible = !hasRows;
 
         _pagination.SetPageInfo(pageRows.Count, _lastFiltered.Count, _currentPage, totalPages);
-    }
-
-    private void Grid_CellClick(object? sender, DataGridViewCellEventArgs e)
-    {
-        if (e.RowIndex < 0 || e.ColumnIndex < 0 || _grid.Rows[e.RowIndex].Tag is not EmployeeRecord emp)
-        {
-            return;
-        }
-
-        if (_grid.Columns[e.ColumnIndex].Name == "Action")
-        {
-            var menu = new ContextMenuStrip
-            {
-                Renderer = new MctMenuRenderer(),
-                ShowImageMargin = false,
-                BackColor = AppTheme.Colors.SurfaceWhite
-            };
-            menu.Items.Add("Edit", null, (_, _) => OpenEditEmployeeModal(emp));
-            menu.Items.Add("View", null, (_, _) => OpenDetailsHub(emp));
-            menu.Items.Add("Delete", null, (_, _) => DeleteEmployee(emp));
-            var cellRect = _grid.GetCellDisplayRectangle(e.ColumnIndex, e.RowIndex, false);
-            menu.Show(_grid, new Point(cellRect.Left, cellRect.Bottom));
-        }
     }
 
     private void OpenEditEmployeeModal(EmployeeRecord emp)
@@ -377,24 +369,11 @@ public class EmployeeManagementControl : UserControl
 
     private void ShowExportMenu(Control anchor)
     {
-        var menu = new ContextMenuStrip
-        {
-            Renderer = new MctMenuRenderer(),
-            ShowImageMargin = false,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            MinimumSize = new Size(anchor.Width, 0),
-            MaximumSize = new Size(anchor.Width, 200)
-        };
-
-        var csvItem = new ToolStripMenuItem("Export as CSV (.csv)") { AutoSize = false, Size = new Size(anchor.Width - 2, 34) };
-        csvItem.Click += (_, _) => ExportEmployeesCsv();
-
-        var pdfItem = new ToolStripMenuItem("Export as PDF (.pdf)") { AutoSize = false, Size = new Size(anchor.Width - 2, 34) };
-        pdfItem.Click += (_, _) => ExportEmployeesPdf();
-
-        menu.Items.Add(csvItem);
-        menu.Items.Add(pdfItem);
-        menu.Show(anchor, new Point(0, anchor.Height + 4));
+        PopupMenuHelper.Show(
+            anchor,
+            new Point(0, anchor.Height + 4),
+            ("Export as CSV (.csv)", ExportEmployeesCsv),
+            ("Export as PDF (.pdf)", ExportEmployeesPdf));
     }
 
     private void ExportEmployeesCsv()
@@ -517,103 +496,4 @@ public class EmployeeManagementControl : UserControl
         writer.Write($"trailer\n<< /Size {offsets.Count + 1} /Root 1 0 R >>\nstartxref\n{xrefPos}\n%%EOF");
     }
 
-    private void Grid_CellPainting(object? sender, DataGridViewCellPaintingEventArgs e)
-    {
-        if (e.RowIndex < 0 || e.RowIndex >= _grid.Rows.Count || e.Graphics is null)
-        {
-            return;
-        }
-
-        if (_grid.Rows[e.RowIndex].Tag is not EmployeeRecord emp)
-        {
-            return;
-        }
-
-        e.PaintBackground(e.CellBounds, true);
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-        using var sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
-
-        string colName = _grid.Columns[e.ColumnIndex].Name;
-        if (colName == "Employee")
-        {
-            const int avatarSize = 40;
-            var avatarRect = new Rectangle(e.CellBounds.X + 8, e.CellBounds.Y + (e.CellBounds.Height - avatarSize) / 2, avatarSize, avatarSize);
-            using var avatarBrush = new SolidBrush(AppTheme.Colors.SurfaceOffDay);
-            e.Graphics.FillEllipse(avatarBrush, avatarRect);
-
-            using var initFont = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold);
-            using var nameFont = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular);
-            using var subFont = AppTheme.Typography.CreateFont(9f, FontStyle.Regular);
-            using var primaryBrush = new SolidBrush(AppTheme.Colors.TextPrimary);
-            using var mutedBrush = new SolidBrush(AppTheme.Colors.TextMuted);
-
-            e.Graphics.DrawString(emp.Initials, initFont, primaryBrush, avatarRect, sfCenter);
-            e.Graphics.DrawString(emp.FullName, nameFont, primaryBrush, new RectangleF(avatarRect.Right + 10, e.CellBounds.Y + 12, Math.Max(40, e.CellBounds.Width - 62), 20), sfLeft);
-            e.Graphics.DrawString(emp.Email, subFont, mutedBrush, new RectangleF(avatarRect.Right + 10, e.CellBounds.Y + 34, Math.Max(40, e.CellBounds.Width - 62), 18), sfLeft);
-            e.Handled = true;
-        }
-        else if (colName == "WorkingDays")
-        {
-            string[] dayLetters = ["S", "M", "T", "W", "T", "F", "S"];
-            const int circleSize = 26;
-            const int gap = 6;
-            int totalWidth = dayLetters.Length * circleSize + (dayLetters.Length - 1) * gap;
-            int startX = e.CellBounds.X + Math.Max(6, (e.CellBounds.Width - totalWidth) / 2);
-            int y = e.CellBounds.Y + (e.CellBounds.Height - circleSize) / 2;
-
-            using var dayFont = AppTheme.Typography.CreateFont(9f, FontStyle.Bold);
-            using var activeBg = new SolidBrush(AppTheme.Colors.Primary);
-            using var activeFg = new SolidBrush(AppTheme.Colors.AccentChipText);
-            using var offBg = new SolidBrush(AppTheme.Colors.SurfaceOffDay);
-            using var offFg = new SolidBrush(AppTheme.Colors.TextMuted);
-
-            for (int i = 0; i < dayLetters.Length; i++)
-            {
-                bool active = i < emp.WorkingDays.Length && emp.WorkingDays[i];
-                var circleRect = new Rectangle(startX + i * (circleSize + gap), y, circleSize, circleSize);
-                e.Graphics.FillEllipse(active ? activeBg : offBg, circleRect);
-                e.Graphics.DrawString(dayLetters[i], dayFont, active ? activeFg : offFg, circleRect, sfCenter);
-            }
-
-            e.Handled = true;
-        }
-        else if (colName == "Status")
-        {
-            (Color bg, Color fg) = emp.Status switch
-            {
-                "Active" => (AppTheme.Colors.StatusActiveBg, AppTheme.Colors.StatusActiveFg),
-                "Inactive" => (AppTheme.Colors.SurfaceMuted, AppTheme.Colors.TextSecondary),
-                _ => (AppTheme.Colors.StatusLateBg, AppTheme.Colors.StatusLateFg)
-            };
-
-            int pillW = Math.Min(90, e.CellBounds.Width - 12);
-            var pillRect = new Rectangle(e.CellBounds.X + (e.CellBounds.Width - pillW) / 2, e.CellBounds.Y + (e.CellBounds.Height - 24) / 2, pillW, 24);
-            using var path = AppTheme.CreateRoundedRectPath(pillRect, 12);
-            using var bgBrush = new SolidBrush(bg);
-            using var fgBrush = new SolidBrush(fg);
-            using var font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold);
-            e.Graphics.FillPath(bgBrush, path);
-            e.Graphics.DrawString(emp.Status, font, fgBrush, pillRect, sfCenter);
-            e.Handled = true;
-        }
-        else if (colName == "Action")
-        {
-            using var dotBrush = new SolidBrush(AppTheme.Colors.TextSecondary);
-            int cx = e.CellBounds.X + e.CellBounds.Width / 2 - 2;
-            int cy = e.CellBounds.Y + e.CellBounds.Height / 2;
-            e.Graphics.FillEllipse(dotBrush, cx, cy - 7, 4, 4);
-            e.Graphics.FillEllipse(dotBrush, cx, cy - 2, 4, 4);
-            e.Graphics.FillEllipse(dotBrush, cx, cy + 3, 4, 4);
-            e.Handled = true;
-        }
-        else
-        {
-            string val = e.FormattedValue?.ToString() ?? string.Empty;
-            using var font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular);
-            using var brush = new SolidBrush(AppTheme.Colors.TextPrimary);
-            e.Graphics.DrawString(val, font, brush, new RectangleF(e.CellBounds.X + 8, e.CellBounds.Y, Math.Max(20, e.CellBounds.Width - 16), e.CellBounds.Height), sfLeft);
-            e.Handled = true;
-        }
-    }
 }

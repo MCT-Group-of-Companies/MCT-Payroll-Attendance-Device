@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Drawing.Drawing2D;
 using MCT.PayrollAttendance.Configuration;
 
 namespace MCT.PayrollAttendance.Controls;
@@ -13,22 +12,23 @@ public enum StatCardIcon
 }
 
 /// <summary>
-/// Dashboard KPI card displaying a metric title, primary value, subtitle/trend, and vector icon badge.
+/// Dashboard KPI card built on AntdUI.Panel displaying metric title, primary value, subtitle/trend, and SVG icon badge.
 /// </summary>
-public class StatCard : RoundedPanel
+public class StatCard : AntdUI.Panel
 {
     private readonly Label _lblTitle;
     private readonly Label _lblValue;
     private readonly Label _lblSubtext;
+    private readonly AntdUI.Button _iconBadge;
     private StatCardIcon _icon = StatCardIcon.Employees;
     private Color _accentColor = AppTheme.Colors.PrimarySolid;
 
     public StatCard()
     {
-        CornerRadius = AppTheme.Radii.Card;
+        Radius = AppTheme.Radii.Card;
         BorderColor = AppTheme.Colors.BorderDefault;
-        BorderThickness = 1f;
-        BackColor = AppTheme.Colors.SurfaceWhite;
+        BorderWidth = 1f;
+        Back = AppTheme.Colors.SurfaceWhite;
         Padding = new Padding(AppTheme.Spacing.CardPadding, 14, AppTheme.Spacing.CardPadding, 14);
         Size = new Size(260, 134);
 
@@ -40,9 +40,9 @@ public class StatCard : RoundedPanel
             BackColor = Color.Transparent
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44f));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 50f));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24f));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46f));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42f));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         _lblTitle = new Label
@@ -78,18 +78,29 @@ public class StatCard : RoundedPanel
             TextAlign = ContentAlignment.MiddleLeft
         };
 
-        var iconBox = new Panel
+        _iconBadge = new AntdUI.Button
         {
-            Dock = DockStyle.Fill,
-            BackColor = Color.Transparent
+            Size = new Size(44, 44),
+            WaveSize = 0,
+            Radius = 10,
+            IconSize = new Size(22, 22),
+            BackColor = AppTheme.Colors.SurfaceWhite,
+            DefaultBack = Color.FromArgb(24, _accentColor),
+            BackHover = Color.FromArgb(24, _accentColor),
+            BackActive = Color.FromArgb(24, _accentColor),
+            ForeColor = _accentColor,
+            BorderWidth = 0f,
+            IconSvg = ResolveIconSvg(_icon),
+            Cursor = Cursors.Default,
+            Margin = new Padding(4, 2, 0, 0)
         };
-        iconBox.Paint += IconBox_Paint;
 
         layout.Controls.Add(_lblTitle, 0, 0);
+        layout.Controls.Add(_iconBadge, 1, 0);
+        layout.SetRowSpan(_iconBadge, 2);
         layout.Controls.Add(_lblValue, 0, 1);
         layout.Controls.Add(_lblSubtext, 0, 2);
-        layout.Controls.Add(iconBox, 1, 0);
-        layout.SetRowSpan(iconBox, 2);
+        layout.SetColumnSpan(_lblSubtext, 2);
 
         Controls.Add(layout);
     }
@@ -123,7 +134,11 @@ public class StatCard : RoundedPanel
     public StatCardIcon Icon
     {
         get => _icon;
-        set { _icon = value; Invalidate(true); }
+        set
+        {
+            _icon = value;
+            _iconBadge.IconSvg = ResolveIconSvg(value);
+        }
     }
 
     [Category("Appearance")]
@@ -131,50 +146,19 @@ public class StatCard : RoundedPanel
     public Color AccentColor
     {
         get => _accentColor;
-        set { _accentColor = value; Invalidate(true); }
+        set
+        {
+            _accentColor = value;
+            _iconBadge.DefaultBack = Color.FromArgb(24, value);
+            _iconBadge.ForeColor = value;
+        }
     }
 
-    private void IconBox_Paint(object? sender, PaintEventArgs e)
+    private static string ResolveIconSvg(StatCardIcon icon) => icon switch
     {
-        if (sender is not Control box)
-        {
-            return;
-        }
-
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var badgeRect = new Rectangle(4, 4, 36, 36);
-        using var bgPath = AppTheme.CreateRoundedRectPath(badgeRect, 10);
-        using var bgBrush = new SolidBrush(Color.FromArgb(26, _accentColor));
-        e.Graphics.FillPath(bgBrush, bgPath);
-
-        using var pen = new Pen(_accentColor, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        int cx = badgeRect.X + 9;
-        int cy = badgeRect.Y + 9;
-
-        switch (_icon)
-        {
-            case StatCardIcon.Employees:
-                e.Graphics.DrawEllipse(pen, cx + 2, cy, 7, 7);
-                e.Graphics.DrawArc(pen, cx, cy + 9, 11, 8, 180, 180);
-                e.Graphics.DrawEllipse(pen, cx + 11, cy + 2, 5, 5);
-                break;
-
-            case StatCardIcon.Present:
-                e.Graphics.DrawEllipse(pen, cx + 1, cy + 1, 16, 16);
-                e.Graphics.DrawLine(pen, cx + 5, cy + 9, cx + 8, cy + 12);
-                e.Graphics.DrawLine(pen, cx + 8, cy + 12, cx + 13, cy + 6);
-                break;
-
-            case StatCardIcon.Alert:
-                e.Graphics.DrawEllipse(pen, cx + 1, cy + 1, 16, 16);
-                e.Graphics.DrawLine(pen, cx + 9, cy + 5, cx + 9, cy + 10);
-                e.Graphics.DrawLine(pen, cx + 9, cy + 13, cx + 9, cy + 13.5f);
-                break;
-
-            case StatCardIcon.Payroll:
-                e.Graphics.DrawRectangle(pen, cx + 1, cy + 3, 16, 12);
-                e.Graphics.DrawLine(pen, cx + 1, cy + 7, cx + 17, cy + 7);
-                break;
-        }
-    }
+        StatCardIcon.Employees => "<svg viewBox=\"0 0 24 24\"><path d=\"M12 12c2.7 0 4.5-1.8 4.5-4.5S14.7 3 12 3 7.5 4.8 7.5 7.5 9.3 12 12 12zm0 2c-3.5 0-8 1.8-8 5v2h16v-2c0-3.2-4.5-5-8-5z\"/></svg>",
+        StatCardIcon.Present => "<svg viewBox=\"0 0 24 24\"><path d=\"M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm-1.2 14.2L6.5 12l1.4-1.4 2.9 2.9 5.3-5.3 1.4 1.4-6.7 6.6z\"/></svg>",
+        StatCardIcon.Alert => "<svg viewBox=\"0 0 24 24\"><path d=\"M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z\"/></svg>",
+        _ => "<svg viewBox=\"0 0 24 24\"><path d=\"M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 14H4v-6h16v6zm0-10H4V6h16v2z\"/></svg>"
+    };
 }

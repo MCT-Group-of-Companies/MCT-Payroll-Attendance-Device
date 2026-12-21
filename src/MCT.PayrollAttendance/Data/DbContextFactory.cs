@@ -1,0 +1,149 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Npgsql;
+
+namespace MCT.PayrollAttendance.Data;
+
+/// <summary>
+/// Creates short-lived <see cref="PayrollDbContext"/> instances for WinForms operations.
+/// Resolves credentials from environment variables or a local .env file (never stored in appsettings.json).
+/// </summary>
+public static class DbContextFactory
+{
+    private static readonly Lazy<DbContextOptions<PayrollDbContext>> DefaultOptions = new(BuildOptions);
+
+    private static DbContextOptions<PayrollDbContext> BuildOptions()
+    {
+        LoadDotEnvIfPresent();
+
+        string connectionString = ResolveConnectionString();
+        return new DbContextOptionsBuilder<PayrollDbContext>()
+            .UseNpgsql(connectionString)
+            .Options;
+    }
+
+    public static string ResolveConnectionString(string? baseConfigConnection = null)
+    {
+        string? fullEnvConn = Environment.GetEnvironmentVariable("PAYROLL_DB_CONNECTION");
+        if (!string.IsNullOrWhiteSpace(fullEnvConn))
+        {
+            return fullEnvConn;
+        }
+
+        if (baseConfigConnection is null)
+        {
+            var config = new ConfigurationBuilder()
+                .SetBasePath(AppContext.BaseDirectory)
+                .AddJsonFile("appsettings.json", optional: true, reloadOnChange: false)
+                .Build();
+            baseConfigConnection = config.GetConnectionString("PayrollDb");
+        }
+
+        var builder = new NpgsqlConnectionStringBuilder(baseConfigConnection ?? string.Empty);
+
+        string? host = Environment.GetEnvironmentVariable("DB_HOST");
+        string? port = Environment.GetEnvironmentVariable("DB_PORT");
+        string? db = Environment.GetEnvironmentVariable("DB_NAME");
+        string? user = Environment.GetEnvironmentVariable("DB_USER");
+        string? pass = Environment.GetEnvironmentVariable("DB_PASSWORD");
+
+        if (!string.IsNullOrWhiteSpace(host)) builder.Host = host;
+        if (int.TryParse(port, out int parsedPort)) builder.Port = parsedPort;
+        if (!string.IsNullOrWhiteSpace(db)) builder.Database = db;
+        if (!string.IsNullOrWhiteSpace(user)) builder.Username = user;
+        if (!string.IsNullOrWhiteSpace(pass)) builder.Password = pass;
+
+        if (string.IsNullOrWhiteSpace(builder.Host) || string.IsNullOrWhiteSpace(builder.Database))
+        {
+            throw new InvalidOperationException(
+                "Database connection is not configured. Set DB_HOST, DB_NAME, DB_USER, DB_PASSWORD (or PAYROLL_DB_CONNECTION) in .env.");
+        }
+
+        return builder.ConnectionString;
+    }
+
+    /// <summary>
+    /// Searches from the executable directory and working directory upward for a .env file and loads unset variables.
+    /// </summary>
+    public static void LoadDotEnvIfPresent()
+    {
+        string? envPath = FindDotEnvFile(AppContext.BaseDirectory)
+            ?? FindDotEnvFile(Directory.GetCurrentDirectory());
+
+        if (envPath is null)
+        {
+            return;
+        }
+
+        foreach (string rawLine in File.ReadAllLines(envPath))
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith('#'))
+            {
+                continue;
+            }
+
+            int eqIndex = line.IndexOf('=');
+            if (eqIndex <= 0)
+            {
+                continue;
+            }
+
+            string key = line[..eqIndex].Trim();
+            string value = line[(eqIndex + 1)..].Trim();
+
+            if (value.Length >= 2 &&
+                ((value.StartsWith('"') && value.EndsWith('"')) ||
+                 (value.StartsWith('\'') && value.EndsWith('\''))))
+            {
+                value = value[1..^1];
+            }
+
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(key)))
+            {
+                Environment.SetEnvironmentVariable(key, value);
+            }
+        }
+    }
+
+    private static string? FindDotEnvFile(string startDir)
+    {
+        var dir = new DirectoryInfo(startDir);
+        while (dir is not null)
+        {
+            string candidate = Path.Combine(dir.FullName, ".env");
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+            dir = dir.Parent;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Creates a new <see cref="PayrollDbContext"/> using the configured PostgreSQL connection string.
+    /// </summary>
+    public static PayrollDbContext Create() => new(DefaultOptions.Value);
+
+    /// <summary>
+    /// Creates a new <see cref="PayrollDbContext"/> with explicit options (useful for unit/integration tests).
+    /// </summary>
+    public static PayrollDbContext Create(DbContextOptions<PayrollDbContext> options) => new(options);
+
+    /// <summary>
+    /// Verifies that the configured PostgreSQL database is reachable.
+    /// </summary>
+    public static async Task<bool> CanConnectAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            await using var db = Create();
+            return await db.Database.CanConnectAsync(ct);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+}

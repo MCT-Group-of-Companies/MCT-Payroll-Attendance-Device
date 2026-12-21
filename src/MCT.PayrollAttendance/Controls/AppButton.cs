@@ -12,6 +12,7 @@ public enum AppButtonVariant
     LoginPrimary,
     CompactAction,
     SecondaryOutline,
+    Danger,
     PaginationNav,
     IconClose
 }
@@ -90,6 +91,10 @@ public class AppButton : Button
             case AppButtonVariant.SecondaryOutline:
                 _cornerRadius = AppTheme.Radii.Button;
                 Height = 44;
+                break;
+            case AppButtonVariant.Danger:
+                _cornerRadius = AppTheme.Radii.Button;
+                Height = 42;
                 break;
             case AppButtonVariant.PaginationNav:
                 _cornerRadius = 12;
@@ -305,6 +310,11 @@ public class AppButton : Button
                 _isPressed ? AppTheme.Colors.BorderSubtle : (_isHovered ? AppTheme.Colors.SurfaceMuted : AppTheme.Colors.SurfaceModal),
                 AppTheme.Colors.BorderModal,
                 AppTheme.Colors.TextPrimary),
+
+            AppButtonVariant.Danger => (
+                _isPressed ? AppTheme.Colors.ErrorBorder : (_isHovered ? Color.FromArgb(232, 92, 92) : AppTheme.Colors.ErrorText),
+                Color.Transparent,
+                Color.White),
 
             AppButtonVariant.PaginationNav => (
                 _isPressed ? AppTheme.Colors.SurfaceMuted : (_isHovered ? AppTheme.Colors.SurfaceInput : AppTheme.Colors.SurfaceWhite),

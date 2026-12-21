@@ -113,6 +113,14 @@ public class PayrollProcessingControl : UserControl
         };
         btnCalculate.Click += (_, _) =>
         {
+            if (!ConfirmModal.Show(
+                FindForm(),
+                "Recalculate Payroll",
+                "Recalculating will reset any manual or advanced payroll edits back to current attendance and salary defaults.",
+                confirmText: "Recalculate"))
+            {
+                return;
+            }
             _items = BuildPayrollItems();
             RefreshSummaryCards();
             BindRows();
@@ -128,6 +136,20 @@ public class PayrollProcessingControl : UserControl
         };
         btnApprove.Click += (_, _) =>
         {
+            int pendingCount = _items.Count(i => i.Status == "Calculated");
+            if (pendingCount == 0)
+            {
+                MessageBox.Show(FindForm(), "All payroll records are already approved or advanced.", "Payroll Approved", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (!ConfirmModal.Show(
+                FindForm(),
+                "Approve & Process Payroll",
+                $"Approve payroll for {pendingCount} employee(s) and queue the batch for payslip generation?",
+                confirmText: "Approve & Process"))
+            {
+                return;
+            }
             foreach (var item in _items.Where(i => i.Status != "Advanced")) item.Status = "Approved";
             RefreshSummaryCards();
             BindRows();

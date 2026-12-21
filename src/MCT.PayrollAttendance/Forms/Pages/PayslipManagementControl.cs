@@ -2,6 +2,7 @@ using System.Drawing.Drawing2D;
 using System.Text;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
 
@@ -628,6 +629,15 @@ public class PayslipManagementControl : UserControl
             return;
         }
 
+        if (!ConfirmModal.Show(
+            FindForm(),
+            "Release Payslips",
+            $"Release {targets.Count} payslip(s) for {_selectedPeriod}? Employees will be able to view and download them.",
+            confirmText: "Release Payslips"))
+        {
+            return;
+        }
+
         foreach (var item in targets)
         {
             item.Status = "Released";
@@ -726,6 +736,15 @@ public class PayslipManagementControl : UserControl
 
         var sb = new StringBuilder();
         sb.AppendLine("PayslipID,EmployeeID,EmployeeName,Company,Department,Period,PayDate,BasicSemi,AllowancesSemi,GrossPay,Deductions,NetPay,Status");
+        if (!ConfirmModal.Show(
+            FindForm(),
+            "Release Payslips",
+            $"Release {targets.Count} payslip(s) for {_selectedPeriod}? Employees will be able to view and download them.",
+            confirmText: "Release Payslips"))
+        {
+            return;
+        }
+
         foreach (var item in targets)
         {
             sb.AppendLine($"\"{item.PayslipId}\",\"{item.Employee.EmployeeId}\",\"{item.Employee.FullName}\",\"{item.Employee.Company}\",\"{item.Employee.Department}\",\"{item.Period}\",\"{item.PayDate}\",{item.Breakdown.BasicSemi:F2},{item.Breakdown.AllowSemi:F2},{item.Breakdown.GrossSemi:F2},{item.Breakdown.DeductionsSemi:F2},{item.Breakdown.NetSemi:F2},\"{item.Status}\"");

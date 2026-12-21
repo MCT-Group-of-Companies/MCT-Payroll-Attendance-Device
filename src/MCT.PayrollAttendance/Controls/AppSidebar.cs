@@ -93,7 +93,7 @@ public class AppSidebar : RoundedPanel
         CornerRadius = 0;
         BorderThickness = 0f;
         UseBrandGradient = true;
-        GradientAngle = 180f;
+        GradientAngle = 90f;
         Padding = new Padding(18, 150, 14, 20);
 
         var navItems = new (string Key, string Label)[]
@@ -140,18 +140,18 @@ public class AppSidebar : RoundedPanel
 
         var btnLogout = new AppButton
         {
-            Variant = AppButtonVariant.SecondaryOutline,
+            Variant = AppButtonVariant.CompactAction,
             CornerRadius = AppTheme.Radii.InputLarge,
             Text = "Log Out",
             Dock = DockStyle.Fill,
-            ForeColor = AppTheme.Colors.PrimaryDeep,
-            CanvasBackColor = Color.FromArgb(190, 226, 245),
+            ForeColor = Color.White,
+            CanvasBackColor = AppTheme.Colors.GradientEdgeBottom,
             Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold)
         };
         btnLogout.Paint += (_, e) =>
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var pen = new Pen(AppTheme.Colors.PrimaryDeep, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            using var pen = new Pen(Color.White, 1.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
             int x = 58;
             int cy = btnLogout.Height / 2;
             e.Graphics.DrawLines(pen, [new Point(x + 4, cy - 6), new Point(x, cy - 6), new Point(x, cy + 6), new Point(x + 4, cy + 6)]);

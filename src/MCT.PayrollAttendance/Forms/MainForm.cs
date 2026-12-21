@@ -1,5 +1,6 @@
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Forms.Pages;
 using MCT.PayrollAttendance.Models;
 
@@ -27,8 +28,16 @@ public partial class MainForm : Form
         _sidebar.NavigationRequested += (_, key) => NavigateTo(key);
         _sidebar.LogoutRequested += (_, _) =>
         {
-            LoggedOut = true;
-            Close();
+            if (ConfirmModal.Show(
+                this,
+                "Log Out",
+                "Are you sure you want to log out of MCT Payroll Management System?",
+                confirmText: "Log Out",
+                isDestructive: true))
+            {
+                LoggedOut = true;
+                Close();
+            }
         };
 
         var rightArea = new Panel

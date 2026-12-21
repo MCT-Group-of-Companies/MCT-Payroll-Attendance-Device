@@ -11,8 +11,17 @@ namespace MCT.PayrollAttendance.Forms.Modals;
 /// </summary>
 public class EmployeeAttendanceModal : BaseModalForm
 {
+    private sealed class AttendanceModalRow
+    {
+        public required string Date { get; init; }
+        public required string Clock { get; init; }
+        public required string Overtime { get; init; }
+        public required string Location { get; init; }
+        public required AntdUI.CellTag Status { get; init; }
+    }
+
     private readonly IReadOnlyList<AttendanceRecord> _employeeRecords;
-    private readonly DataGridView _grid;
+    private readonly AntdUI.Table _grid;
     private string _statusFilter = "All";
 
     public EmployeeAttendanceModal(
@@ -54,6 +63,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         {
             Initials = initials,
             ShowOnlineIndicator = true,
+            BackColor = Color.Transparent,
             Size = new Size(68, 68),
             Font = AppTheme.Typography.CreateFont(18f, FontStyle.Bold),
             Location = new Point(22, 20)
@@ -63,10 +73,11 @@ public class EmployeeAttendanceModal : BaseModalForm
         {
             Variant = AppButtonVariant.CompactAction,
             CornerRadius = AppTheme.Radii.Chip,
+            CanvasBackColor = Color.FromArgb(215, 237, 250),
             Text = "View Details",
-            Size = new Size(92, 30),
+            Size = new Size(96, 30),
             Font = AppTheme.Typography.CreateFont(9f, FontStyle.Bold),
-            Location = new Point(236, 16)
+            Location = new Point(232, 16)
         };
         btnViewDetails.Click += (_, _) =>
         {
@@ -84,6 +95,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         var lblEmpId = new Label
         {
             Text = empId,
+            BackColor = Color.Transparent,
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
@@ -94,6 +106,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         var lblEmpName = new Label
         {
             Text = name,
+            BackColor = Color.Transparent,
             Font = AppTheme.Typography.CreateFont(13f, FontStyle.Bold),
             ForeColor = AppTheme.Colors.TextPrimary,
             UseCompatibleTextRendering = true,
@@ -104,6 +117,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         var activePill = new StatusPill
         {
             Kind = StatusPillKind.Active,
+            BackColor = Color.Transparent,
             Size = new Size(70, 21),
             Location = new Point(200, 135)
         };
@@ -111,6 +125,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         var lblRoleSub = new Label
         {
             Text = role,
+            BackColor = Color.Transparent,
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
@@ -184,72 +199,38 @@ public class EmployeeAttendanceModal : BaseModalForm
             Variant = AppButtonVariant.CompactAction,
             CornerRadius = 6,
             Text = "Export CSV",
-            Size = new Size(122, 36),
+            LeadingIcon = AppButtonIcon.Export,
+            Size = new Size(134, 36),
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
-            Location = new Point(538, 446)
+            Location = new Point(492, 446)
         };
         btnExport.Click += (_, _) => ExportEmployeeCsv(name);
 
-        var btnFilter = new AppButton
+        var filterDropdown = new FilterDropdown
         {
-            Variant = AppButtonVariant.SecondaryOutline,
-            CornerRadius = 6,
-            Text = "Filter: All",
-            Size = new Size(100, 36),
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
-            Location = new Point(652, 446)
+            Size = new Size(146, 40),
+            Location = new Point(606, 444)
         };
-        btnExport.Location = new Point(520, 446);
-        btnFilter.Click += (_, _) =>
+        filterDropdown.SetItems(["All", "Early", "Late", "Absent"], "All");
+        filterDropdown.SelectedItemChanged += (_, val) =>
         {
-            _statusFilter = _statusFilter switch
-            {
-                "All" => "Late",
-                "Late" => "Early",
-                "Early" => "Absent",
-                _ => "All"
-            };
-            btnFilter.Text = $"Filter: {_statusFilter}";
+            _statusFilter = val;
             BindGridRows();
         };
+        btnExport.Location = new Point(458, 446);
 
-        _grid = new DataGridView
-        {
-            Location = new Point(22, 496),
-            Size = new Size(730, 165),
-            BackgroundColor = AppTheme.Colors.SurfaceWhite,
-            BorderStyle = BorderStyle.None,
-            CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
-            GridColor = AppTheme.Colors.Divider,
-            ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
-            EnableHeadersVisualStyles = false,
-            AllowUserToAddRows = false,
-            RowHeadersVisible = false,
-            ReadOnly = true,
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-            ColumnHeadersHeight = 40,
-            RowTemplate = { Height = 50 }
-        };
-        _grid.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
-        {
-            BackColor = AppTheme.Colors.PrimarySolid,
-            SelectionBackColor = AppTheme.Colors.PrimarySolid,
-            ForeColor = Color.White,
-            Font = AppTheme.Typography.CreateFont(9f, FontStyle.Bold)
-        };
-        _grid.DefaultCellStyle = new DataGridViewCellStyle
-        {
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            ForeColor = AppTheme.Colors.TextPrimary,
-            SelectionBackColor = AppTheme.Colors.SurfaceInput,
-            SelectionForeColor = AppTheme.Colors.TextPrimary,
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular)
-        };
-        _grid.Columns.Add("Date", "Start Date");
-        _grid.Columns.Add("Clock", "Clock in - Clock Out");
-        _grid.Columns.Add("Overtime", "Overtime");
-        _grid.Columns.Add("Location", "Location");
-        _grid.Columns.Add("Status", "Status");
+        _grid = MctTableHelper.CreateTable(rowHeight: 40, headerHeight: 38);
+        _grid.Dock = DockStyle.None;
+        _grid.Location = new Point(22, 496);
+        _grid.Size = new Size(730, 165);
+        _grid.Columns =
+        [
+            new AntdUI.Column("Date", "Start Date", AntdUI.ColumnAlign.Left) { Width = "22%", Ellipsis = true },
+            new AntdUI.Column("Clock", "Clock in - Clock Out", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Overtime", "Overtime", AntdUI.ColumnAlign.Left) { Width = "16%", Ellipsis = true },
+            new AntdUI.Column("Location", "Location", AntdUI.ColumnAlign.Left) { Width = "18%", Ellipsis = true },
+            new AntdUI.Column("Status", "Status", AntdUI.ColumnAlign.Center) { Width = "16%" }
+        ];
 
         BindGridRows();
 
@@ -259,21 +240,24 @@ public class EmployeeAttendanceModal : BaseModalForm
         Controls.Add(summaryBox);
         Controls.Add(lblMonth);
         Controls.Add(btnExport);
-        Controls.Add(btnFilter);
+        Controls.Add(filterDropdown);
         Controls.Add(_grid);
     }
 
     private void BindGridRows()
     {
-        _grid.Rows.Clear();
         var rows = _statusFilter == "All"
             ? _employeeRecords
             : _employeeRecords.Where(r => r.Status.Equals(_statusFilter, StringComparison.OrdinalIgnoreCase)).ToList();
 
-        foreach (var rec in rows)
+        _grid.DataSource = rows.Select(rec => new AttendanceModalRow
         {
-            _grid.Rows.Add(rec.FormattedDate, rec.ClockWindowCombined, rec.OvertimeDisplay, rec.Location, rec.Status);
-        }
+            Date = rec.FormattedDate,
+            Clock = rec.ClockWindowCombined,
+            Overtime = rec.OvertimeDisplay,
+            Location = rec.Location,
+            Status = MctTableHelper.CreateStatusTag(rec.Status)
+        }).ToList();
     }
 
     private void ExportEmployeeCsv(string employeeName)

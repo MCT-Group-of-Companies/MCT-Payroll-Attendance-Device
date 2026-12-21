@@ -12,6 +12,14 @@ public class DashboardControl : UserControl
     private sealed record CompanyMetric(string Company, int StaffCount, int TotalStaff, Color BarColor);
     private sealed record RecentScan(string Initials, string Name, string Company, string Time, string Status);
 
+    private sealed class ScanTableRow
+    {
+        public required string Employee { get; init; }
+        public required string Company { get; init; }
+        public required string Time { get; init; }
+        public required AntdUI.CellTag Status { get; init; }
+    }
+
     private readonly List<CompanyMetric> _companyMetrics =
     [
         new("MCT Hotel", 48, 128, AppTheme.Colors.PrimarySolid),
@@ -265,21 +273,14 @@ public class DashboardControl : UserControl
         btnViewAll.Click += (_, _) => NavigateRequested?.Invoke(this, "Attendance");
         card.SetHeaderAction(btnViewAll);
 
-        var grid = new StyledDataGridView
-        {
-            Dock = DockStyle.Fill,
-            HeaderBackColor = AppTheme.Colors.PrimarySolid,
-            HeaderForeColor = Color.White,
-            ColumnHeadersHeight = 44,
-            ScrollBars = ScrollBars.None,
-            ReadOnly = true
-        };
-        grid.RowTemplate.Height = 48;
-
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Employee", HeaderText = "EMPLOYEE", FillWeight = 34 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Company", HeaderText = "COMPANY", FillWeight = 24 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Time", HeaderText = "CLOCK IN", FillWeight = 22 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "STATUS", FillWeight = 20 });
+        var table = MctTableHelper.CreateTable(rowHeight: 42, headerHeight: 38);
+        table.Columns =
+        [
+            new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "22%", Ellipsis = true },
+            new AntdUI.Column("Time", "CLOCK IN", AntdUI.ColumnAlign.Left) { Width = "20%", Ellipsis = true },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "18%" }
+        ];
 
         const int pageSize = 5;
         int currentPage = 1;
@@ -296,13 +297,13 @@ public class DashboardControl : UserControl
         void BindScans()
         {
             var pageRows = _recentScans.Skip((currentPage - 1) * pageSize).Take(pageSize).ToList();
-            grid.Rows.Clear();
-            foreach (var scan in pageRows)
+            table.DataSource = pageRows.Select(s => new ScanTableRow
             {
-                int idx = grid.Rows.Add(scan.Name, scan.Company, scan.Time, scan.Status);
-                grid.Rows[idx].Tag = scan;
-            }
-            grid.ClearSelection();
+                Employee = s.Name,
+                Company = s.Company,
+                Time = s.Time,
+                Status = MctTableHelper.CreateStatusTag(s.Status)
+            }).ToList();
             pagination.SetPageInfo(pageRows.Count, _recentScans.Count, currentPage, totalPages, "recent scans");
         }
 
@@ -313,62 +314,8 @@ public class DashboardControl : UserControl
         };
 
         BindScans();
-        grid.HandleCreated += (_, _) => grid.ClearSelection();
 
-        grid.CellPainting += (_, e) =>
-        {
-            if (e.RowIndex < 0 || e.Graphics is null || grid.Rows[e.RowIndex].Tag is not RecentScan scan)
-            {
-                return;
-            }
-
-            using var cellBgBrush = new SolidBrush(AppTheme.Colors.SurfaceWhite);
-            e.Graphics.FillRectangle(cellBgBrush, e.CellBounds);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-            using var sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
-
-            string col = grid.Columns[e.ColumnIndex].Name;
-            if (col == "Employee")
-            {
-                const int avatarSize = 32;
-                var avatarRect = new Rectangle(e.CellBounds.X + 8, e.CellBounds.Y + (e.CellBounds.Height - avatarSize) / 2, avatarSize, avatarSize);
-                using var avatarBrush = new SolidBrush(AppTheme.Colors.SurfaceOffDay);
-                e.Graphics.FillEllipse(avatarBrush, avatarRect);
-
-                using var initFont = AppTheme.Typography.CreateFont(9f, FontStyle.Bold);
-                using var nameFont = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular);
-                using var primaryBrush = new SolidBrush(AppTheme.Colors.TextPrimary);
-
-                e.Graphics.DrawString(scan.Initials, initFont, primaryBrush, avatarRect, sfCenter);
-                e.Graphics.DrawString(scan.Name, nameFont, primaryBrush, new RectangleF(avatarRect.Right + 10, e.CellBounds.Y, Math.Max(40, e.CellBounds.Width - 56), e.CellBounds.Height), sfLeft);
-                e.Handled = true;
-            }
-            else if (col == "Status")
-            {
-                bool isLate = scan.Status.Equals("Late", StringComparison.OrdinalIgnoreCase);
-                Color bg = isLate ? AppTheme.Colors.StatusLateBg : AppTheme.Colors.StatusEarlyBg;
-                Color fg = isLate ? AppTheme.Colors.StatusLateFg : AppTheme.Colors.StatusEarlyFg;
-                var pillRect = new Rectangle(e.CellBounds.X + 8, e.CellBounds.Y + (e.CellBounds.Height - 24) / 2, 76, 24);
-                using var path = AppTheme.CreateRoundedRectPath(pillRect, 12);
-                using var brush = new SolidBrush(bg);
-                using var fgBrush = new SolidBrush(fg);
-                using var font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold);
-                e.Graphics.FillPath(brush, path);
-                e.Graphics.DrawString(scan.Status, font, fgBrush, pillRect, sfCenter);
-                e.Handled = true;
-            }
-            else
-            {
-                string val = e.FormattedValue?.ToString() ?? string.Empty;
-                using var font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular);
-                using var brush = new SolidBrush(AppTheme.Colors.TextPrimary);
-                e.Graphics.DrawString(val, font, brush, new RectangleF(e.CellBounds.X + 8, e.CellBounds.Y, Math.Max(20, e.CellBounds.Width - 16), e.CellBounds.Height), sfLeft);
-                e.Handled = true;
-            }
-        };
-
-        card.BodyHost.Controls.Add(grid);
+        card.BodyHost.Controls.Add(table);
         card.BodyHost.Controls.Add(pagination);
         return card;
     }

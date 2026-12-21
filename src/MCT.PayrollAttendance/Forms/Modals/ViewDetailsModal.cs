@@ -17,7 +17,7 @@ public class ViewDetailsModal : BaseModalForm
         string salary = "₱20,000",
         bool[]? workingDays = null)
     {
-        Size = new Size(640, 620);
+        Size = new Size(640, 656);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var header = BuildUnifiedHeader("Employee Information");
@@ -41,7 +41,7 @@ public class ViewDetailsModal : BaseModalForm
         var profileRow = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 78,
+            Height = 88,
             ColumnCount = 2,
             RowCount = 1,
             BackColor = Color.Transparent,
@@ -91,7 +91,7 @@ public class ViewDetailsModal : BaseModalForm
         var infoCard = new RoundedPanel
         {
             Dock = DockStyle.Top,
-            Height = 136,
+            Height = 148,
             CornerRadius = AppTheme.Radii.InputLarge,
             BackColor = AppTheme.Colors.SurfaceWhite,
             BorderColor = AppTheme.Colors.BorderModal,
@@ -167,12 +167,12 @@ public class ViewDetailsModal : BaseModalForm
         var attendanceCard = new RoundedPanel
         {
             Dock = DockStyle.Top,
-            Height = 72,
+            Height = 84,
             CornerRadius = AppTheme.Radii.InputLarge,
             BackColor = AppTheme.Colors.SurfaceWhite,
             BorderColor = AppTheme.Colors.BorderModal,
             BorderThickness = 1f,
-            Padding = new Padding(20, 14, 20, 14),
+            Padding = new Padding(20, 12, 20, 12),
             Margin = new Padding(0)
         };
 

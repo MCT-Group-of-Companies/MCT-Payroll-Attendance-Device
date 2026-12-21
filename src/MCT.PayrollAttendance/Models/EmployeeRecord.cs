@@ -17,7 +17,13 @@ public sealed record EmployeeRecord(
     string Phone,
     decimal BasicSalary,
     decimal Allowances,
-    bool[] WorkingDays);
+    bool[] WorkingDays,
+    bool HasSss = true,
+    bool HasPhilHealth = true,
+    bool HasPagIbig = true,
+    decimal? SssAmount = null,
+    decimal? PhilHealthAmount = null,
+    decimal? PagIbigAmount = null);
 
 public sealed record EmployeeFilterCriteria(
     string Query = "",
@@ -37,6 +43,15 @@ public sealed record EmployeeSummaryStats(
 
 public static class EmployeeDirectoryService
 {
+    private static List<EmployeeRecord>? _sharedEmployees;
+
+    public static List<EmployeeRecord> SharedEmployees => _sharedEmployees ??= CreateDefaultEmployees();
+
+    public static void ReplaceSharedEmployees(IEnumerable<EmployeeRecord> employees)
+    {
+        _sharedEmployees = employees.ToList();
+    }
+
     public static List<EmployeeRecord> CreateDefaultEmployees() =>
     [
         new("EMP-2026-001", "BB", "Bernadette Balagot", "MCT Hotel", "Operations", "Supervisor", "Regular", "Active", new DateTime(2023, 3, 15), "balagotbernadette@gmail.com", "209 555-0104", 28000m, 4000m, [false, true, true, true, true, true, false]),
@@ -89,6 +104,15 @@ public static class EmployeeDirectoryService
 
         return new EmployeeSummaryStats(total, active, inactive, recent);
     }
+
+    public static decimal GetSssContribution(EmployeeRecord employee) =>
+        !employee.HasSss ? 0m : (employee.SssAmount ?? Math.Round(employee.BasicSalary * 0.045m, 2));
+
+    public static decimal GetPhilHealthContribution(EmployeeRecord employee) =>
+        !employee.HasPhilHealth ? 0m : (employee.PhilHealthAmount ?? Math.Round(employee.BasicSalary * 0.025m, 2));
+
+    public static decimal GetPagIbigContribution(EmployeeRecord employee) =>
+        !employee.HasPagIbig ? 0m : (employee.PagIbigAmount ?? 200m);
 
     public static string ComputeInitials(string fullName)
     {

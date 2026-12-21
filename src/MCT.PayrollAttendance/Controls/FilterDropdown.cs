@@ -50,14 +50,14 @@ public sealed class MctMenuRenderer : ToolStripProfessionalRenderer
 }
 
 /// <summary>
-/// Reusable primary-tinted dropdown filter button with custom-styled popup menu.
+/// Reusable dropdown filter powered by AntdUI.Select with MCT brand styling.
 /// </summary>
 public class FilterDropdown : UserControl
 {
-    private readonly AppButton _button;
-    private readonly ContextMenuStrip _menu;
+    private readonly AntdUI.Select _select;
     private string _selectedItem = "All Companies";
     private string[] _items = [];
+    private bool _suppressEvent;
 
     public event EventHandler<string>? SelectedItemChanged;
 
@@ -65,42 +65,44 @@ public class FilterDropdown : UserControl
     {
         DoubleBuffered = true;
         BackColor = Color.Transparent;
-        Size = new Size(164, 40);
+        Size = new Size(172, 40);
+        MinimumSize = new Size(132, 40);
+        MaximumSize = new Size(320, 40);
 
-        _menu = new ContextMenuStrip
+        _select = new AntdUI.Select
         {
-            Renderer = new MctMenuRenderer(),
-            ShowImageMargin = false,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            Font = AppTheme.Typography.Body()
-        };
-
-        _button = new AppButton
-        {
-            Variant = AppButtonVariant.CompactAction,
-            CornerRadius = AppTheme.Radii.InputLarge,
             Dock = DockStyle.Fill,
+            Radius = AppTheme.Radii.InputLarge,
+            BorderWidth = 1f,
+            BorderColor = AppTheme.Colors.BorderInput,
+            BorderHover = AppTheme.Colors.PrimarySolid,
+            BorderActive = AppTheme.Colors.PrimaryFocus,
+            BackColor = AppTheme.Colors.SurfaceWhite,
+            ForeColor = AppTheme.Colors.TextDark,
             Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
-            Text = $"{_selectedItem} ▾"
+            WaveSize = 0,
+            ListAutoWidth = true,
+            DropDownRadius = 10
         };
 
-        _menu.Opening += (_, _) =>
+        _select.SelectedValueChanged += (_, e) =>
         {
-            int menuWidth = Math.Max(120, _button.Width);
-            _menu.MinimumSize = new Size(menuWidth, 0);
-            _menu.MaximumSize = new Size(menuWidth, 400);
-            foreach (ToolStripItem item in _menu.Items)
+            if (_suppressEvent)
             {
-                item.AutoSize = false;
-                item.Size = new Size(menuWidth - 2, 34);
+                return;
+            }
+
+            if (e.Value?.ToString() is { } val && !string.IsNullOrEmpty(val))
+            {
+                _selectedItem = val;
+                SelectedItemChanged?.Invoke(this, val);
             }
         };
 
-        _button.Click += (_, _) => _menu.Show(_button, new Point(0, _button.Height + 4));
-        Controls.Add(_button);
+        Controls.Add(_select);
     }
 
-    [Browsable(false)]
+    [Category("Data")]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string SelectedItem
     {
@@ -108,57 +110,28 @@ public class FilterDropdown : UserControl
         set
         {
             _selectedItem = value;
-            _button.Text = $"{_selectedItem} ▾";
-            RefreshMenuChecks();
+            _suppressEvent = true;
+            _select.SelectedValue = value;
+            _suppressEvent = false;
         }
     }
 
-    public void SetItems(IEnumerable<string> items, string? defaultItem = null)
+    public void SetItems(IEnumerable<string> items, string? defaultSelection = null)
     {
         _items = items.ToArray();
-        _menu.Items.Clear();
-
+        _suppressEvent = true;
+        _select.Items.Clear();
         foreach (string item in _items)
         {
-            var menuItem = new ToolStripMenuItem(item)
-            {
-                Checked = string.Equals(item, defaultItem ?? _selectedItem, StringComparison.Ordinal)
-            };
-            menuItem.Click += (_, _) =>
-            {
-                SelectedItem = item;
-                SelectedItemChanged?.Invoke(this, item);
-            };
-            _menu.Items.Add(menuItem);
+            _select.Items.Add(item);
         }
 
-        if (defaultItem is not null)
+        string initial = defaultSelection ?? (_items.Length > 0 ? _items[0] : string.Empty);
+        _selectedItem = initial;
+        if (!string.IsNullOrEmpty(initial))
         {
-            SelectedItem = defaultItem;
+            _select.SelectedValue = initial;
         }
-        else if (_items.Length > 0 && !_items.Contains(_selectedItem))
-        {
-            SelectedItem = _items[0];
-        }
-    }
-
-    private void RefreshMenuChecks()
-    {
-        foreach (ToolStripItem item in _menu.Items)
-        {
-            if (item is ToolStripMenuItem mi)
-            {
-                mi.Checked = string.Equals(mi.Text, _selectedItem, StringComparison.Ordinal);
-            }
-        }
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            _menu.Dispose();
-        }
-        base.Dispose(disposing);
+        _suppressEvent = false;
     }
 }

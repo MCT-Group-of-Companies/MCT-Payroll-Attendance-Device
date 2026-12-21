@@ -13,12 +13,24 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 /// </summary>
 public class AttendanceTimekeepingControl : UserControl
 {
-    private const int PageSize = 10;
+    private sealed class AttendanceTableRow
+    {
+        public required AttendanceRecord Source { get; init; }
+        public required string Name { get; init; }
+        public required string StartDate { get; init; }
+        public required string ClockWindowAm { get; init; }
+        public required string ClockWindowPm { get; init; }
+        public required string Overtime { get; init; }
+        public required string Location { get; init; }
+        public required AntdUI.CellTag Status { get; init; }
+    }
+
+    private const int PageSize = 7;
 
     private readonly Label _shiftSummaryLabel;
     private readonly SearchInput _searchInput;
     private readonly FilterDropdown _companyFilter;
-    private readonly StyledDataGridView _grid;
+    private readonly AntdUI.Table _grid;
     private readonly EmptyState _emptyState;
     private readonly PaginationBar _pagination;
     private string _selectedCompany = "All Companies";
@@ -57,7 +69,7 @@ public class AttendanceTimekeepingControl : UserControl
             AutoSize = true,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
-            BackColor = Color.Transparent
+            BackColor = AppTheme.Colors.SurfaceWhite
         };
 
         var btnTemplate = new AppButton
@@ -75,7 +87,8 @@ public class AttendanceTimekeepingControl : UserControl
             Variant = AppButtonVariant.CompactAction,
             CornerRadius = AppTheme.Radii.Button,
             Text = "Import Biometrics CSV",
-            Size = new Size(184, 36),
+            LeadingIcon = AppButtonIcon.Import,
+            Size = new Size(204, 36),
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold)
         };
         btnImportCsv.Click += (_, _) => ImportBiometricsCsv();
@@ -130,50 +143,27 @@ public class AttendanceTimekeepingControl : UserControl
         var gridHost = new Panel
         {
             Dock = DockStyle.Fill,
-            BackColor = AppTheme.Colors.SurfaceWhite
-        };
-
-        // StyledDataGridView (#4DA2FF 56px header per Figma 445:2072)
-        _grid = new StyledDataGridView
-        {
-            Dock = DockStyle.Fill,
-            HeaderBackColor = AppTheme.Colors.PrimarySolid,
-            HeaderForeColor = Color.White,
-            ColumnHeadersHeight = AppTheme.Spacing.TableHeaderCompactHeight,
-            ReadOnly = true
-        };
-
-        _grid.DefaultCellStyle = new DataGridViewCellStyle
-        {
             BackColor = AppTheme.Colors.SurfaceWhite,
-            ForeColor = AppTheme.Colors.TextPrimary,
-            SelectionBackColor = AppTheme.Colors.SurfaceInput,
-            SelectionForeColor = AppTheme.Colors.TextPrimary,
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular)
+            Padding = new Padding(AppTheme.Spacing.PagePadding, 0, AppTheme.Spacing.PagePadding, 0)
         };
 
-        var colName = new DataGridViewTextBoxColumn { Name = "Name", HeaderText = "NAME", FillWeight = 21 };
-        var colDate = new DataGridViewTextBoxColumn { Name = "StartDate", HeaderText = "START DATE", FillWeight = 12 };
-        var colClockAm = new DataGridViewTextBoxColumn { Name = "ClockWindowAm", HeaderText = "CLOCK IN - CLOCK OUT (AM)", FillWeight = 17 };
-        var colClockPm = new DataGridViewTextBoxColumn { Name = "ClockWindowPm", HeaderText = "CLOCK IN - CLOCK OUT (PM)", FillWeight = 17 };
-        var colOvertime = new DataGridViewTextBoxColumn { Name = "Overtime", HeaderText = "OVERTIME", FillWeight = 10 };
-        var colLocation = new DataGridViewTextBoxColumn { Name = "Location", HeaderText = "LOCATION", FillWeight = 14 };
-        var colStatus = new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "STATUS", FillWeight = 9 };
-        foreach (var col in new[] { colDate, colClockAm, colClockPm, colOvertime, colLocation, colStatus })
-        {
-            col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
-            col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
-        }
-        _grid.HandleCreated += (_, _) => _grid.ClearSelection();
+        _grid = MctTableHelper.CreateTable(rowHeight: 42, headerHeight: 38);
+        _grid.Columns =
+        [
+            new AntdUI.Column("Name", "NAME", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("StartDate", "DATE", AntdUI.ColumnAlign.Center) { Width = "11%", Ellipsis = true },
+            new AntdUI.Column("ClockWindowAm", "AM IN / OUT", AntdUI.ColumnAlign.Center) { Width = "15%", Ellipsis = true },
+            new AntdUI.Column("ClockWindowPm", "PM IN / OUT", AntdUI.ColumnAlign.Center) { Width = "15%", Ellipsis = true },
+            new AntdUI.Column("Overtime", "OVERTIME", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Location", "LOCATION", AntdUI.ColumnAlign.Center) { Width = "15%", Ellipsis = true },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "10%" }
+        ];
 
-        _grid.Columns.AddRange(colName, colDate, colClockAm, colClockPm, colOvertime, colLocation, colStatus);
-        _grid.CellPainting += Grid_CellPainting;
-        _grid.CellClick += Grid_CellClick;
-        _grid.CellDoubleClick += (_, e) =>
+        _grid.CellClick += (_, e) =>
         {
-            if (e.RowIndex >= 0 && _grid.Rows[e.RowIndex].Tag is AttendanceRecord rec)
+            if (e.Record is AttendanceTableRow row)
             {
-                OpenAttendanceDetails(rec);
+                OpenAttendanceDetails(row.Source);
             }
         };
 
@@ -232,79 +222,35 @@ public class AttendanceTimekeepingControl : UserControl
 
     private void ImportBiometricsCsv()
     {
-        using var dialog = new OpenFileDialog
-        {
-            Title = "Import Biometrics Attendance CSV",
-            Filter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*",
-            CheckFileExists = true
-        };
-
-        if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
+        using var modal = new ImportAttendanceModal();
+        if (modal.ShowDialog(FindForm()) != DialogResult.OK || modal.ImportResult is null)
         {
             return;
         }
 
-        try
+        var result = modal.ImportResult;
+        if (modal.ReplaceExisting)
         {
-            var result = AttendanceCsvImportService.ImportFromFile(dialog.FileName, ShiftScheduleConfig.Standard);
-            if (result.ImportedCount == 0)
-            {
-                string warningMsg = result.Warnings.Count > 0
-                    ? string.Join(Environment.NewLine, result.Warnings.Take(5))
-                    : "No valid attendance rows were found in the selected CSV file.";
-                MessageBox.Show(FindForm(), warningMsg, "CSV Import Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            var existingCount = AttendanceStore.Shared.GetAll().Count;
-            if (existingCount > 0)
-            {
-                var choice = MessageBox.Show(
-                    FindForm(),
-                    $"Parsed {result.ImportedCount} attendance record(s) from '{Path.GetFileName(dialog.FileName)}'.\n\n" +
-                    "Yes = Replace existing attendance records\n" +
-                    "No = Merge / update with existing records\n" +
-                    "Cancel = Abort import",
-                    "Import Mode",
-                    MessageBoxButtons.YesNoCancel,
-                    MessageBoxIcon.Question);
-
-                if (choice == DialogResult.Cancel)
-                {
-                    return;
-                }
-                if (choice == DialogResult.Yes)
-                {
-                    AttendanceStore.Shared.ReplaceAll(result.Records);
-                }
-                else
-                {
-                    AttendanceStore.Shared.Merge(result.Records);
-                }
-            }
-            else
-            {
-                AttendanceStore.Shared.ReplaceAll(result.Records);
-            }
-
-            _currentPage = 1;
-            BindRows();
-
-            string summary = $"Successfully imported {result.ImportedCount} attendance record(s).";
-            if (result.SkippedCount > 0)
-            {
-                summary += $"\nSkipped {result.SkippedCount} row(s).";
-            }
-            if (result.Warnings.Count > 0)
-            {
-                summary += $"\n\nNotes:\n{string.Join(Environment.NewLine, result.Warnings.Take(5))}";
-            }
-            MessageBox.Show(FindForm(), summary, "Biometrics CSV Imported", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            AttendanceStore.Shared.ReplaceAll(result.Records);
         }
-        catch (Exception ex)
+        else
         {
-            MessageBox.Show(FindForm(), $"Could not import CSV:\n{ex.Message}", "Import Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            AttendanceStore.Shared.Merge(result.Records);
         }
+
+        _currentPage = 1;
+        BindRows();
+
+        string summary = $"Successfully imported {result.ImportedCount} attendance record(s).";
+        if (result.SkippedCount > 0)
+        {
+            summary += $"\nSkipped {result.SkippedCount} row(s).";
+        }
+        if (result.Warnings.Count > 0)
+        {
+            summary += $"\n\nNotes:\n{string.Join(Environment.NewLine, result.Warnings.Take(5))}";
+        }
+        MessageBox.Show(FindForm(), summary, "Biometrics CSV Imported", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private void DownloadCsvTemplate()
@@ -328,16 +274,6 @@ public class AttendanceTimekeepingControl : UserControl
             "Template Saved",
             MessageBoxButtons.OK,
             MessageBoxIcon.Information);
-    }
-
-    private void Grid_CellClick(object? sender, DataGridViewCellEventArgs e)
-    {
-        if (e.RowIndex < 0 || e.ColumnIndex < 0 || _grid.Rows[e.RowIndex].Tag is not AttendanceRecord rec)
-        {
-            return;
-        }
-
-        OpenAttendanceDetails(rec);
     }
 
     private void OpenAttendanceDetails(AttendanceRecord rec)
@@ -374,108 +310,22 @@ public class AttendanceTimekeepingControl : UserControl
 
         var pageRows = filtered.Skip((_currentPage - 1) * PageSize).Take(PageSize).ToList();
 
-        _grid.Rows.Clear();
-        foreach (var rec in pageRows)
+        _grid.DataSource = pageRows.Select(rec => new AttendanceTableRow
         {
-            int idx = _grid.Rows.Add(
-                rec.EmployeeName,
-                rec.FormattedDate,
-                rec.ClockWindowAm,
-                rec.ClockWindowPm,
-                rec.OvertimeDisplay,
-                rec.Location,
-                rec.Status);
-            _grid.Rows[idx].Tag = rec;
-        }
+            Source = rec,
+            Name = $"{rec.EmployeeName} ({rec.EmployeeId})",
+            StartDate = rec.FormattedDate,
+            ClockWindowAm = rec.ClockWindowAm,
+            ClockWindowPm = rec.ClockWindowPm,
+            Overtime = rec.OvertimeDisplay,
+            Location = rec.Location,
+            Status = MctTableHelper.CreateStatusTag(rec.Status)
+        }).ToList();
 
         bool hasRows = pageRows.Count > 0;
         _grid.Visible = hasRows;
         _emptyState.Visible = !hasRows;
 
         _pagination.SetPageInfo(pageRows.Count, filtered.Count, _currentPage, totalPages);
-    }
-
-    private void Grid_CellPainting(object? sender, DataGridViewCellPaintingEventArgs e)
-    {
-        if (e.RowIndex < 0 || e.RowIndex >= _grid.Rows.Count || e.Graphics is null)
-        {
-            return;
-        }
-
-        if (_grid.Rows[e.RowIndex].Tag is not AttendanceRecord rec)
-        {
-            return;
-        }
-
-        using var cellBgBrush = new SolidBrush(AppTheme.Colors.SurfaceWhite);
-        e.Graphics.FillRectangle(cellBgBrush, e.CellBounds);
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-        using var sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
-
-        string colName = _grid.Columns[e.ColumnIndex].Name;
-        if (colName == "Name")
-        {
-            const int avatarSize = 44;
-            var avatarRect = new Rectangle(e.CellBounds.X + 8, e.CellBounds.Y + (e.CellBounds.Height - avatarSize) / 2, avatarSize, avatarSize);
-            using var avatarBrush = new SolidBrush(AppTheme.Colors.SurfaceOffDay);
-            e.Graphics.FillEllipse(avatarBrush, avatarRect);
-
-            using var initFont = AppTheme.Typography.CreateFont(10f, FontStyle.Bold);
-            using var nameFont = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular);
-            using var roleFont = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular);
-            using var primaryBrush = new SolidBrush(AppTheme.Colors.TextPrimary);
-            using var mutedBrush = new SolidBrush(AppTheme.Colors.TextMuted);
-
-            e.Graphics.DrawString(rec.Initials, initFont, primaryBrush, avatarRect, sfCenter);
-            e.Graphics.DrawString(rec.EmployeeName, nameFont, primaryBrush, new RectangleF(avatarRect.Right + 10, e.CellBounds.Y + 12, Math.Max(40, e.CellBounds.Width - 68), 22), sfLeft);
-            e.Graphics.DrawString(rec.Role, roleFont, mutedBrush, new RectangleF(avatarRect.Right + 10, e.CellBounds.Y + 34, Math.Max(40, e.CellBounds.Width - 68), 18), sfLeft);
-            e.Handled = true;
-        }
-        else if (colName == "Overtime" && rec.OvertimeDisplay != "-")
-        {
-            int chipW = Math.Min(96, e.CellBounds.Width - 12);
-            var chipRect = new Rectangle(e.CellBounds.X + (e.CellBounds.Width - chipW) / 2, e.CellBounds.Y + (e.CellBounds.Height - 24) / 2, chipW, 24);
-            using var path = AppTheme.CreateRoundedRectPath(chipRect, AppTheme.Radii.Chip);
-            using var brush = new SolidBrush(AppTheme.Colors.SurfaceMuted);
-            using var fgBrush = new SolidBrush(AppTheme.Colors.TextPrimary);
-            using var font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular);
-            e.Graphics.FillPath(brush, path);
-            e.Graphics.DrawString(rec.OvertimeDisplay, font, fgBrush, chipRect, sfCenter);
-            e.Handled = true;
-        }
-        else if (colName == "Status")
-        {
-            bool isLateOrAbsent = rec.Status.Equals("Late", StringComparison.OrdinalIgnoreCase)
-                || rec.Status.Equals("Absent", StringComparison.OrdinalIgnoreCase);
-            bool isLeave = rec.Status.Equals("On Leave", StringComparison.OrdinalIgnoreCase)
-                || rec.Status.Equals("Leave", StringComparison.OrdinalIgnoreCase);
-
-            Color bg = isLateOrAbsent
-                ? AppTheme.Colors.StatusLateBg
-                : isLeave ? AppTheme.Colors.SurfaceMuted : AppTheme.Colors.StatusEarlyBg;
-            Color fg = isLateOrAbsent
-                ? AppTheme.Colors.StatusLateFg
-                : isLeave ? AppTheme.Colors.TextSecondary : AppTheme.Colors.StatusEarlyFg;
-
-            int pillW = Math.Min(88, e.CellBounds.Width - 12);
-            var pillRect = new Rectangle(e.CellBounds.X + (e.CellBounds.Width - pillW) / 2, e.CellBounds.Y + (e.CellBounds.Height - 24) / 2, pillW, 24);
-            using var path = AppTheme.CreateRoundedRectPath(pillRect, 12);
-            using var brush = new SolidBrush(bg);
-            using var fgBrush = new SolidBrush(fg);
-            using var font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold);
-            e.Graphics.FillPath(brush, path);
-            e.Graphics.DrawString(rec.Status, font, fgBrush, pillRect, sfCenter);
-            e.Handled = true;
-        }
-        else
-        {
-            string val = e.FormattedValue?.ToString() ?? string.Empty;
-            using var font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular);
-            using var brush = new SolidBrush(AppTheme.Colors.TextPrimary);
-            StringFormat fmt = colName == "Location" ? sfLeft : sfCenter;
-            e.Graphics.DrawString(val, font, brush, new RectangleF(e.CellBounds.X + 8, e.CellBounds.Y, Math.Max(20, e.CellBounds.Width - 16), e.CellBounds.Height), fmt);
-            e.Handled = true;
-        }
     }
 }

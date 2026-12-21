@@ -1,3 +1,5 @@
+using MCT.PayrollAttendance.Configuration;
+
 namespace MCT.PayrollAttendance;
 
 static class Program
@@ -9,6 +11,11 @@ static class Program
     static void Main()
     {
         ApplicationConfiguration.Initialize();
+        AntdUI.Localization.DefaultLanguage = "en-US";
+        AntdUI.Localization.SetLanguage("en-US");
+        AntdUI.Config.Mode = AntdUI.TMode.Light;
+        AntdUI.Config.TextRenderingHighQuality = true;
+        AntdUI.Style.Db.SetPrimary(AppTheme.Colors.PrimarySolid);
 
         while (true)
         {

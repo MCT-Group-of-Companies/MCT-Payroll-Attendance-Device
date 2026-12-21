@@ -89,6 +89,11 @@ public partial class MainForm : Form
                 _contentHost.Controls.Add(new DeductionsControl());
                 break;
 
+            case "Payslips":
+                _header.SetHeader("Payslip Management", "Generate, preview, release, and export employee payslips.");
+                _contentHost.Controls.Add(new PayslipManagementControl());
+                break;
+
             default:
                 _header.SetHeader(pageKey, $"{pageKey} module is coming soon.");
                 var placeholder = new Label

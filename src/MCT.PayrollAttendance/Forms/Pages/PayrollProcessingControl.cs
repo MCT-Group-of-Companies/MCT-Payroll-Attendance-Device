@@ -2,6 +2,7 @@ using System.Drawing.Drawing2D;
 using System.Text;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
 
@@ -12,7 +13,7 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 /// </summary>
 public class PayrollProcessingControl : UserControl
 {
-    private const int PageSize = 8;
+    private const int PageSize = 5;
 
     private sealed class PayrollItem
     {
@@ -22,14 +23,37 @@ public class PayrollProcessingControl : UserControl
         public decimal NetPay { get; set; }
         public decimal OvertimePay { get; set; }
         public decimal AttendanceDeduction { get; set; }
+        public decimal StatutoryDeductions { get; set; }
+        public int AdvanceDays { get; set; }
+        public decimal AdvancePay { get; set; }
+        public decimal BonusPay { get; set; }
+        public string Remarks { get; set; } = string.Empty;
         public string Status { get; set; } = "Calculated";
         public bool IsSelected { get; set; }
+    }
+
+    private sealed class PayrollTableRow
+    {
+        public required PayrollItem Source { get; init; }
+        public bool Select
+        {
+            get => Source.IsSelected;
+            set => Source.IsSelected = value;
+        }
+        public required string Employee { get; init; }
+        public required string Company { get; init; }
+        public required string Basic { get; init; }
+        public required string Gross { get; init; }
+        public required string Deductions { get; init; }
+        public required AntdUI.CellText Net { get; init; }
+        public required AntdUI.CellTag Status { get; init; }
+        public required AntdUI.CellLink Action { get; init; }
     }
 
     private List<PayrollItem> _items;
     private readonly SearchInput _searchInput;
     private readonly FilterDropdown _companyFilter;
-    private readonly StyledDataGridView _grid;
+    private readonly AntdUI.Table _grid;
     private readonly EmptyState _emptyState;
     private readonly PaginationBar _pagination;
     private readonly StatCard _cardGross;
@@ -70,8 +94,10 @@ public class PayrollProcessingControl : UserControl
         var btnExport = new AppButton
         {
             Variant = AppButtonVariant.SecondaryOutline,
-            Text = "Export Payroll ▾",
-            Size = new Size(156, 36),
+            Text = "Export Payroll",
+            LeadingIcon = AppButtonIcon.Export,
+            ShowDropdownChevron = true,
+            Size = new Size(174, 36),
             Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold),
             Margin = new Padding(0, 0, 10, 0)
         };
@@ -102,7 +128,7 @@ public class PayrollProcessingControl : UserControl
         };
         btnApprove.Click += (_, _) =>
         {
-            foreach (var item in _items) item.Status = "Approved";
+            foreach (var item in _items.Where(i => i.Status != "Advanced")) item.Status = "Approved";
             RefreshSummaryCards();
             BindRows();
             MessageBox.Show(FindForm(), "Payroll batch has been approved and queued for payslip generation.", "Payroll Approved", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -117,11 +143,11 @@ public class PayrollProcessingControl : UserControl
         var kpiRow = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 132,
+            Height = 138,
             ColumnCount = 4,
             RowCount = 1,
             BackColor = AppTheme.Colors.SurfaceWhite,
-            Padding = new Padding(AppTheme.Spacing.PagePadding, 0, AppTheme.Spacing.PagePadding, 12)
+            Padding = new Padding(AppTheme.Spacing.PagePadding, 0, AppTheme.Spacing.PagePadding, 10)
         };
         for (int i = 0; i < 4; i++) kpiRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
         kpiRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
@@ -165,46 +191,43 @@ public class PayrollProcessingControl : UserControl
         toolbar.Controls.Add(_companyFilter, 1, 0);
 
         // Grid
-        var gridHost = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };
-        _grid = new StyledDataGridView
-        {
-            Dock = DockStyle.Fill,
-            HeaderBackColor = AppTheme.Colors.PrimarySolid,
-            HeaderForeColor = Color.White,
-            ColumnHeadersHeight = AppTheme.Spacing.TableHeaderCompactHeight,
-            ReadOnly = true
-        };
-        _grid.HandleCreated += (_, _) => _grid.ClearSelection();
+        var gridHost = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite, Padding = new Padding(AppTheme.Spacing.PagePadding, 0, AppTheme.Spacing.PagePadding, 0) };
+        _grid = MctTableHelper.CreateTable(rowHeight: 42, headerHeight: 38);
+        _grid.Columns =
+        [
+            new AntdUI.ColumnCheck("Select") { Width = "5%" },
+            new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Basic", "BASIC", AntdUI.ColumnAlign.Left) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Gross", "GROSS", AntdUI.ColumnAlign.Left) { Width = "11%", Ellipsis = true },
+            new AntdUI.Column("Deductions", "DEDUCT.", AntdUI.ColumnAlign.Left) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Net", "NET PAY", AntdUI.ColumnAlign.Left) { Width = "11%", Ellipsis = true },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "11%" },
+            new AntdUI.Column("Action", "EDIT", AntdUI.ColumnAlign.Center) { Width = "7%" }
+        ];
 
-        _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "Select", HeaderText = string.Empty, FillWeight = 5 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Employee", HeaderText = "EMPLOYEE", FillWeight = 22 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Company", HeaderText = "COMPANY", FillWeight = 13 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Basic", HeaderText = "BASIC + ALLOW.", FillWeight = 16 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Gross", HeaderText = "GROSS PAY", FillWeight = 13 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Deductions", HeaderText = "DEDUCTIONS", FillWeight = 13 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Net", HeaderText = "NET PAY", FillWeight = 13 });
-        var colStatus = new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "STATUS", FillWeight = 11 };
-        colStatus.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
-        _grid.Columns.Add(colStatus);
-
-        _grid.HeaderCheckboxChanged += (_, checkedAll) =>
+        _grid.CheckedOverallChanged += (_, e) =>
         {
             foreach (var item in GetFiltered())
             {
-                item.IsSelected = checkedAll;
+                item.IsSelected = e.Value == CheckState.Checked;
             }
             BindRows();
         };
-        _grid.CellClick += (_, e) =>
+        _grid.CellButtonClick += (_, e) =>
         {
-            if (e.RowIndex >= 0 && e.ColumnIndex >= 0 && _grid.Columns[e.ColumnIndex].Name == "Select" && _grid.Rows[e.RowIndex].Tag is PayrollItem item)
+            if (e.Record is PayrollTableRow row)
             {
-                item.IsSelected = !item.IsSelected;
-                _grid.Rows[e.RowIndex].Cells[e.ColumnIndex].Value = item.IsSelected;
-                _grid.InvalidateCell(e.ColumnIndex, e.RowIndex);
+                OpenEditPayrollModal(row.Source);
             }
         };
-        _grid.CellPainting += Grid_CellPainting;
+        _grid.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is PayrollTableRow row)
+            {
+                OpenEditPayrollModal(row.Source);
+            }
+        };
 
         _emptyState = new EmptyState
         {
@@ -250,8 +273,9 @@ public class PayrollProcessingControl : UserControl
         _cardDeductions.Subtext = "SSS, PhilHealth, Pag-IBIG, Tax";
         _cardNet.Value = $"₱{_items.Sum(i => i.NetPay):N0}";
         _cardNet.Subtext = "May 1 – May 15, 2025";
-        bool allApproved = _items.All(i => i.Status == "Approved");
-        _cardStatus.Value = allApproved ? "Approved" : "Review";
+        bool allApproved = _items.All(i => i.Status is "Approved" or "Advanced");
+        int advancedCount = _items.Count(i => i.Status == "Advanced");
+        _cardStatus.Value = allApproved ? "Approved" : (advancedCount > 0 ? $"{advancedCount} Advanced" : "Review");
         _cardStatus.Subtext = allApproved ? "Ready for payslips" : "Awaiting final approval";
     }
 
@@ -272,73 +296,25 @@ public class PayrollProcessingControl : UserControl
         _currentPage = Math.Max(1, Math.Min(_currentPage, totalPages));
         var pageRows = filtered.Skip((_currentPage - 1) * PageSize).Take(PageSize).ToList();
 
-        _grid.Rows.Clear();
-        foreach (var item in pageRows)
+        _grid.DataSource = pageRows.Select(item => new PayrollTableRow
         {
-            int idx = _grid.Rows.Add(
-                item.IsSelected,
-                item.Employee.FullName,
-                item.Employee.Company,
-                $"₱{item.Employee.BasicSalary:N0} + ₱{item.Employee.Allowances:N0}",
-                $"₱{item.GrossPay:N2}",
-                $"₱{item.Deductions:N2}",
-                $"₱{item.NetPay:N2}",
-                item.Status);
-            _grid.Rows[idx].Tag = item;
-        }
-        _grid.ClearSelection();
+            Source = item,
+            Employee = $"{item.Employee.FullName} ({item.Employee.EmployeeId})",
+            Company = item.Employee.Company,
+            Basic = $"₱{item.Employee.BasicSalary:N0}",
+            Gross = item.AdvanceDays > 0 ? $"₱{item.GrossPay:N2} (+{item.AdvanceDays}d adv)" : $"₱{item.GrossPay:N2}",
+            Deductions = $"₱{item.Deductions:N2}",
+            Net = new AntdUI.CellText($"₱{item.NetPay:N2}")
+            {
+                Fore = AppTheme.Colors.TextDark,
+                Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold)
+            },
+            Status = MctTableHelper.CreateStatusTag(item.Status),
+            Action = new AntdUI.CellLink("edit", "Edit")
+        }).ToList();
         _grid.Visible = pageRows.Count > 0;
         _emptyState.Visible = pageRows.Count == 0;
         _pagination.SetPageInfo(pageRows.Count, filtered.Count, _currentPage, totalPages, "payroll records");
-    }
-
-    private void Grid_CellPainting(object? sender, DataGridViewCellPaintingEventArgs e)
-    {
-        if (e.RowIndex < 0 || e.Graphics is null || _grid.Rows[e.RowIndex].Tag is not PayrollItem item)
-        {
-            return;
-        }
-
-        using var bgBrush = new SolidBrush(AppTheme.Colors.SurfaceWhite);
-        e.Graphics.FillRectangle(bgBrush, e.CellBounds);
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-        using var sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
-
-        string col = _grid.Columns[e.ColumnIndex].Name;
-        if (col == "Employee")
-        {
-            using var nameFont = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular);
-            using var idFont = AppTheme.Typography.CreateFont(9f, FontStyle.Regular);
-            using var primaryBrush = new SolidBrush(AppTheme.Colors.TextPrimary);
-            using var mutedBrush = new SolidBrush(AppTheme.Colors.TextMuted);
-            e.Graphics.DrawString(item.Employee.FullName, nameFont, primaryBrush, new RectangleF(e.CellBounds.X + 12, e.CellBounds.Y + 12, e.CellBounds.Width - 20, 22), sfLeft);
-            e.Graphics.DrawString($"{item.Employee.EmployeeId} · {item.Employee.Position}", idFont, mutedBrush, new RectangleF(e.CellBounds.X + 12, e.CellBounds.Y + 34, e.CellBounds.Width - 20, 18), sfLeft);
-            e.Handled = true;
-        }
-        else if (col == "Status")
-        {
-            bool approved = item.Status == "Approved";
-            Color bg = approved ? AppTheme.Colors.StatusActiveBg : AppTheme.Colors.SurfaceInput;
-            Color fg = approved ? AppTheme.Colors.StatusActiveFg : AppTheme.Colors.PrimaryDeep;
-            int pillW = Math.Min(96, e.CellBounds.Width - 12);
-            var pillRect = new Rectangle(e.CellBounds.X + (e.CellBounds.Width - pillW) / 2, e.CellBounds.Y + (e.CellBounds.Height - 24) / 2, pillW, 24);
-            using var path = AppTheme.CreateRoundedRectPath(pillRect, 12);
-            using var pBrush = new SolidBrush(bg);
-            using var fBrush = new SolidBrush(fg);
-            using var font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold);
-            e.Graphics.FillPath(pBrush, path);
-            e.Graphics.DrawString(item.Status, font, fBrush, pillRect, sfCenter);
-            e.Handled = true;
-        }
-        else
-        {
-            string val = e.FormattedValue?.ToString() ?? string.Empty;
-            using var font = AppTheme.Typography.CreateFont(10.5f, col == "Net" ? FontStyle.Bold : FontStyle.Regular);
-            using var brush = new SolidBrush(col == "Net" ? AppTheme.Colors.TextDark : AppTheme.Colors.TextPrimary);
-            e.Graphics.DrawString(val, font, brush, new RectangleF(e.CellBounds.X + 10, e.CellBounds.Y, Math.Max(20, e.CellBounds.Width - 20), e.CellBounds.Height), sfLeft);
-            e.Handled = true;
-        }
     }
 
     private List<PayrollItem> GetExportTargets()
@@ -350,24 +326,11 @@ public class PayrollProcessingControl : UserControl
 
     private void ShowExportMenu(Control anchor)
     {
-        var menu = new ContextMenuStrip
-        {
-            Renderer = new MctMenuRenderer(),
-            ShowImageMargin = false,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            MinimumSize = new Size(anchor.Width, 0),
-            MaximumSize = new Size(anchor.Width, 200)
-        };
-
-        var csvItem = new ToolStripMenuItem("Export as CSV (.csv)") { AutoSize = false, Size = new Size(anchor.Width - 2, 34) };
-        csvItem.Click += (_, _) => ExportCsv();
-
-        var pdfItem = new ToolStripMenuItem("Export as PDF (.pdf)") { AutoSize = false, Size = new Size(anchor.Width - 2, 34) };
-        pdfItem.Click += (_, _) => ExportPdf();
-
-        menu.Items.Add(csvItem);
-        menu.Items.Add(pdfItem);
-        menu.Show(anchor, new Point(0, anchor.Height + 4));
+        PopupMenuHelper.Show(
+            anchor,
+            new Point(0, anchor.Height + 4),
+            ("Export as CSV (.csv)", ExportCsv),
+            ("Export as PDF (.pdf)", ExportPdf));
     }
 
     private void ExportCsv()
@@ -487,9 +450,39 @@ public class PayrollProcessingControl : UserControl
         writer.Write($"trailer\n<< /Size {offsets.Count + 1} /Root 1 0 R >>\nstartxref\n{xrefPos}\n%%EOF");
     }
 
+    private void OpenEditPayrollModal(PayrollItem item)
+    {
+        using var modal = new EditPayrollModal(
+            item.Employee,
+            item.StatutoryDeductions,
+            item.AdvanceDays,
+            item.OvertimePay,
+            item.BonusPay,
+            item.AttendanceDeduction,
+            item.Status == "Advanced",
+            item.Remarks);
+
+        if (modal.ShowDialog(FindForm()) == DialogResult.OK && modal.Result is { } res)
+        {
+            item.AdvanceDays = res.AdvanceDays;
+            item.AdvancePay = res.AdvancePay;
+            item.OvertimePay = res.OvertimePay;
+            item.BonusPay = res.BonusPay;
+            item.AttendanceDeduction = res.OtherDeductions;
+            item.GrossPay = res.GrossPay;
+            item.Deductions = res.Deductions;
+            item.NetPay = res.NetPay;
+            item.Remarks = res.Remarks;
+            item.Status = res.IsAdvanced ? "Advanced" : "Calculated";
+
+            RefreshSummaryCards();
+            BindRows();
+        }
+    }
+
     private static List<PayrollItem> BuildPayrollItems()
     {
-        return EmployeeDirectoryService.CreateDefaultEmployees()
+        return EmployeeDirectoryService.SharedEmployees
             .Where(e => e.Status == "Active")
             .Select(e =>
             {
@@ -497,11 +490,12 @@ public class PayrollProcessingControl : UserControl
                 var (overtimePay, attendanceDeduction) = ComputeAttendancePayAdjustments(e.BasicSalary, attendance);
 
                 decimal gross = e.BasicSalary + e.Allowances + overtimePay;
-                decimal sss = Math.Round(e.BasicSalary * 0.045m, 2);
-                decimal ph = Math.Round(e.BasicSalary * 0.025m, 2);
-                decimal pi = 200m;
+                decimal sss = EmployeeDirectoryService.GetSssContribution(e);
+                decimal ph = EmployeeDirectoryService.GetPhilHealthContribution(e);
+                decimal pi = EmployeeDirectoryService.GetPagIbigContribution(e);
+                decimal statutory = sss + ph + pi;
                 decimal tax = Math.Max(0m, Math.Round((gross - 20833m) * 0.15m, 2));
-                decimal ded = sss + ph + pi + tax + attendanceDeduction;
+                decimal ded = statutory + tax + attendanceDeduction;
                 return new PayrollItem
                 {
                     Employee = e,
@@ -510,6 +504,7 @@ public class PayrollProcessingControl : UserControl
                     NetPay = Math.Max(0m, gross - ded),
                     OvertimePay = overtimePay,
                     AttendanceDeduction = attendanceDeduction,
+                    StatutoryDeductions = statutory,
                     Status = "Calculated"
                 };
             }).ToList();

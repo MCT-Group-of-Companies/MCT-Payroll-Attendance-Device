@@ -17,7 +17,7 @@ public class AvatarBadge : Control
         DoubleBuffered = true;
         Size = new Size(44, 44);
         Font = AppTheme.Typography.SubHeading();
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
     }
 
     [Category("Appearance")]
@@ -39,7 +39,10 @@ public class AvatarBadge : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        e.Graphics.Clear(ResolveOpaqueParentColor());
+        if (BackColor != Color.Transparent)
+        {
+            e.Graphics.Clear(ResolveOpaqueParentColor());
+        }
 
         int size = Math.Min(Width, Height) - 2;
         if (size <= 0)

@@ -16,6 +16,13 @@ public enum AppButtonVariant
     IconClose
 }
 
+public enum AppButtonIcon
+{
+    None,
+    Import,
+    Export
+}
+
 /// <summary>
 /// Custom-painted rounded button implementing all MCT Payroll Attendance button variants.
 /// </summary>
@@ -34,7 +41,7 @@ public class AppButton : Button
         DoubleBuffered = true;
         Size = new Size(140, 44);
         Font = AppTheme.Typography.SubHeading();
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
     }
 
     protected override bool ShowFocusCues => false;
@@ -132,10 +139,21 @@ public class AppButton : Button
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
     public Color? CanvasBackColor { get; set; }
 
+    [Category("Appearance")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public bool ShowDropdownChevron { get; set; }
+
+    [Category("Appearance")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public AppButtonIcon LeadingIcon { get; set; } = AppButtonIcon.None;
+
     protected override void OnPaint(PaintEventArgs pevent)
     {
         pevent.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        pevent.Graphics.Clear(ResolveOpaqueParentColor());
+        if (CanvasBackColor.HasValue || BackColor != Color.Transparent || Parent is not RoundedPanel { UseBrandGradient: true })
+        {
+            pevent.Graphics.Clear(ResolveOpaqueParentColor());
+        }
 
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
         if (rect.Width <= 0 || rect.Height <= 0)
@@ -169,7 +187,58 @@ public class AppButton : Button
             HotkeyPrefix = HotkeyPrefix.None
         };
         pevent.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-        pevent.Graphics.DrawString(Text, Font, textBrush, rect, sf);
+        var contentRect = ShowDropdownChevron
+            ? new Rectangle(rect.X + 8, rect.Y, Math.Max(20, rect.Width - 28), rect.Height)
+            : rect;
+
+        if (LeadingIcon != AppButtonIcon.None)
+        {
+            const int iconSize = 14;
+            const int iconGap = 7;
+            var measured = pevent.Graphics.MeasureString(Text, Font, contentRect.Width, sf);
+            int textW = (int)Math.Ceiling(measured.Width);
+            int totalW = Math.Min(contentRect.Width - 8, iconSize + iconGap + textW);
+            int startX = Math.Max(contentRect.X + 10, contentRect.X + (contentRect.Width - totalW) / 2);
+            int iconY = contentRect.Y + (contentRect.Height - iconSize) / 2;
+
+            DrawLeadingIcon(pevent.Graphics, LeadingIcon, startX, iconY, fg);
+
+            var textRect = new Rectangle(
+                startX + iconSize + iconGap,
+                contentRect.Y,
+                Math.Max(20, contentRect.Right - (startX + iconSize + iconGap) - 4),
+                contentRect.Height);
+            using var leftSf = new StringFormat
+            {
+                Alignment = StringAlignment.Near,
+                LineAlignment = StringAlignment.Center,
+                Trimming = StringTrimming.EllipsisCharacter,
+                HotkeyPrefix = HotkeyPrefix.None
+            };
+            pevent.Graphics.DrawString(Text, Font, textBrush, textRect, leftSf);
+        }
+        else
+        {
+            pevent.Graphics.DrawString(Text, Font, textBrush, contentRect, sf);
+        }
+
+        if (ShowDropdownChevron)
+        {
+            int cx = rect.Right - 15;
+            int cy = rect.Y + rect.Height / 2;
+            using var chevronPen = new Pen(fg, 1.75f)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round
+            };
+            pevent.Graphics.DrawLines(chevronPen,
+            [
+                new Point(cx - 4, cy - 2),
+                new Point(cx, cy + 2),
+                new Point(cx + 4, cy - 2)
+            ]);
+        }
     }
 
     private Color ResolveOpaqueParentColor()
@@ -249,5 +318,47 @@ public class AppButton : Button
 
             _ => (AppTheme.Colors.Primary, Color.Transparent, Color.White)
         };
+    }
+
+    private static void DrawLeadingIcon(Graphics g, AppButtonIcon icon, int x, int y, Color color)
+    {
+        using var pen = new Pen(color, 1.65f)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round
+        };
+
+        // Shared bottom tray
+        g.DrawLines(pen,
+        [
+            new Point(x + 2, y + 9),
+            new Point(x + 2, y + 12),
+            new Point(x + 12, y + 12),
+            new Point(x + 12, y + 9)
+        ]);
+
+        if (icon == AppButtonIcon.Import)
+        {
+            // Arrow pointing down into tray
+            g.DrawLine(pen, x + 7, y + 1, x + 7, y + 8);
+            g.DrawLines(pen,
+            [
+                new Point(x + 4, y + 5),
+                new Point(x + 7, y + 8),
+                new Point(x + 10, y + 5)
+            ]);
+        }
+        else if (icon == AppButtonIcon.Export)
+        {
+            // Arrow pointing up out of tray
+            g.DrawLine(pen, x + 7, y + 8, x + 7, y + 1);
+            g.DrawLines(pen,
+            [
+                new Point(x + 4, y + 4),
+                new Point(x + 7, y + 1),
+                new Point(x + 10, y + 4)
+            ]);
+        }
     }
 }

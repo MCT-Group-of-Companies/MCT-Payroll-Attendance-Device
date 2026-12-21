@@ -11,7 +11,7 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 /// </summary>
 public class DeductionsControl : UserControl
 {
-    private const int PageSize = 8;
+    private const int PageSize = 5;
 
     private sealed record DeductionRow(
         EmployeeRecord Employee,
@@ -22,10 +22,21 @@ public class DeductionsControl : UserControl
         decimal Loans,
         decimal Total);
 
+    private sealed class DeductionTableRow
+    {
+        public required string Employee { get; init; }
+        public required string Sss { get; init; }
+        public required string PhilHealth { get; init; }
+        public required string PagIbig { get; init; }
+        public required string Tax { get; init; }
+        public required string Loans { get; init; }
+        public required AntdUI.CellText Total { get; init; }
+    }
+
     private readonly List<DeductionRow> _rows;
     private readonly SearchInput _searchInput;
     private readonly FilterDropdown _companyFilter;
-    private readonly StyledDataGridView _grid;
+    private readonly AntdUI.Table _grid;
     private readonly EmptyState _emptyState;
     private readonly PaginationBar _pagination;
 
@@ -39,13 +50,13 @@ public class DeductionsControl : UserControl
         Dock = DockStyle.Fill;
         Padding = new Padding(0, 8, 0, 12);
 
-        _rows = EmployeeDirectoryService.CreateDefaultEmployees()
+        _rows = EmployeeDirectoryService.SharedEmployees
             .Where(e => e.Status == "Active")
             .Select(e =>
             {
-                decimal sss = Math.Round(e.BasicSalary * 0.045m, 2);
-                decimal ph = Math.Round(e.BasicSalary * 0.025m, 2);
-                decimal pi = 200m;
+                decimal sss = EmployeeDirectoryService.GetSssContribution(e);
+                decimal ph = EmployeeDirectoryService.GetPhilHealthContribution(e);
+                decimal pi = EmployeeDirectoryService.GetPagIbigContribution(e);
                 decimal tax = Math.Max(0m, Math.Round((e.BasicSalary + e.Allowances - 20833m) * 0.15m, 2));
                 decimal loans = e.BasicSalary > 30000m ? 1000m : 0m;
                 return new DeductionRow(e, sss, ph, pi, tax, loans, sss + ph + pi + tax + loans);
@@ -65,7 +76,8 @@ public class DeductionsControl : UserControl
             Variant = AppButtonVariant.CompactAction,
             CornerRadius = AppTheme.Radii.InputLarge,
             Text = "Export Remittances",
-            Size = new Size(164, 36),
+            LeadingIcon = AppButtonIcon.Export,
+            Size = new Size(184, 36),
             Dock = DockStyle.Right,
             Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold)
         };
@@ -76,11 +88,11 @@ public class DeductionsControl : UserControl
         var kpiRow = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 132,
+            Height = 138,
             ColumnCount = 4,
             RowCount = 1,
             BackColor = AppTheme.Colors.SurfaceWhite,
-            Padding = new Padding(AppTheme.Spacing.PagePadding, 0, AppTheme.Spacing.PagePadding, 12)
+            Padding = new Padding(AppTheme.Spacing.PagePadding, 0, AppTheme.Spacing.PagePadding, 10)
         };
         for (int i = 0; i < 4; i++) kpiRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
         kpiRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
@@ -119,26 +131,18 @@ public class DeductionsControl : UserControl
         toolbar.Controls.Add(_companyFilter, 1, 0);
 
         // Grid
-        var gridHost = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };
-        _grid = new StyledDataGridView
-        {
-            Dock = DockStyle.Fill,
-            HeaderBackColor = AppTheme.Colors.PrimarySolid,
-            HeaderForeColor = Color.White,
-            ColumnHeadersHeight = AppTheme.Spacing.TableHeaderCompactHeight,
-            ReadOnly = true
-        };
-        _grid.HandleCreated += (_, _) => _grid.ClearSelection();
-
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Employee", HeaderText = "EMPLOYEE", FillWeight = 24 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Sss", HeaderText = "SSS", FillWeight = 12 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "PhilHealth", HeaderText = "PHILHEALTH", FillWeight = 13 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "PagIbig", HeaderText = "PAG-IBIG", FillWeight = 12 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Tax", HeaderText = "TAX", FillWeight = 13 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Loans", HeaderText = "LOANS", FillWeight = 12 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Total", HeaderText = "TOTAL", FillWeight = 14 });
-
-        _grid.CellPainting += Grid_CellPainting;
+        var gridHost = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite, Padding = new Padding(AppTheme.Spacing.PagePadding, 0, AppTheme.Spacing.PagePadding, 0) };
+        _grid = MctTableHelper.CreateTable(rowHeight: 42, headerHeight: 38);
+        _grid.Columns =
+        [
+            new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Sss", "SSS", AntdUI.ColumnAlign.Left) { Width = "12%", Ellipsis = true },
+            new AntdUI.Column("PhilHealth", "PHILHEALTH", AntdUI.ColumnAlign.Left) { Width = "13%", Ellipsis = true },
+            new AntdUI.Column("PagIbig", "PAG-IBIG", AntdUI.ColumnAlign.Left) { Width = "12%", Ellipsis = true },
+            new AntdUI.Column("Tax", "TAX", AntdUI.ColumnAlign.Left) { Width = "12%", Ellipsis = true },
+            new AntdUI.Column("Loans", "LOANS", AntdUI.ColumnAlign.Left) { Width = "11%", Ellipsis = true },
+            new AntdUI.Column("Total", "TOTAL", AntdUI.ColumnAlign.Left) { Width = "14%", Ellipsis = true }
+        ];
 
         _emptyState = new EmptyState
         {
@@ -192,56 +196,23 @@ public class DeductionsControl : UserControl
         _currentPage = Math.Max(1, Math.Min(_currentPage, totalPages));
         var pageRows = filtered.Skip((_currentPage - 1) * PageSize).Take(PageSize).ToList();
 
-        _grid.Rows.Clear();
-        foreach (var r in pageRows)
+        _grid.DataSource = pageRows.Select(r => new DeductionTableRow
         {
-            int idx = _grid.Rows.Add(
-                r.Employee.FullName,
-                $"₱{r.Sss:N2}",
-                $"₱{r.PhilHealth:N2}",
-                $"₱{r.PagIbig:N2}",
-                $"₱{r.Tax:N2}",
-                $"₱{r.Loans:N2}",
-                $"₱{r.Total:N2}");
-            _grid.Rows[idx].Tag = r;
-        }
-        _grid.ClearSelection();
+            Employee = $"{r.Employee.FullName} ({r.Employee.EmployeeId})",
+            Sss = $"₱{r.Sss:N2}",
+            PhilHealth = $"₱{r.PhilHealth:N2}",
+            PagIbig = $"₱{r.PagIbig:N2}",
+            Tax = $"₱{r.Tax:N2}",
+            Loans = $"₱{r.Loans:N2}",
+            Total = new AntdUI.CellText($"₱{r.Total:N2}")
+            {
+                Fore = AppTheme.Colors.ErrorText,
+                Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold)
+            }
+        }).ToList();
         _grid.Visible = pageRows.Count > 0;
         _emptyState.Visible = pageRows.Count == 0;
         _pagination.SetPageInfo(pageRows.Count, filtered.Count, _currentPage, totalPages, "deduction records");
-    }
-
-    private void Grid_CellPainting(object? sender, DataGridViewCellPaintingEventArgs e)
-    {
-        if (e.RowIndex < 0 || e.Graphics is null || _grid.Rows[e.RowIndex].Tag is not DeductionRow row)
-        {
-            return;
-        }
-
-        using var bgBrush = new SolidBrush(AppTheme.Colors.SurfaceWhite);
-        e.Graphics.FillRectangle(bgBrush, e.CellBounds);
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var sfLeft = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-
-        string col = _grid.Columns[e.ColumnIndex].Name;
-        if (col == "Employee")
-        {
-            using var nameFont = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular);
-            using var idFont = AppTheme.Typography.CreateFont(9f, FontStyle.Regular);
-            using var primaryBrush = new SolidBrush(AppTheme.Colors.TextPrimary);
-            using var mutedBrush = new SolidBrush(AppTheme.Colors.TextMuted);
-            e.Graphics.DrawString(row.Employee.FullName, nameFont, primaryBrush, new RectangleF(e.CellBounds.X + 12, e.CellBounds.Y + 12, e.CellBounds.Width - 20, 22), sfLeft);
-            e.Graphics.DrawString($"{row.Employee.EmployeeId} · {row.Employee.Company}", idFont, mutedBrush, new RectangleF(e.CellBounds.X + 12, e.CellBounds.Y + 34, e.CellBounds.Width - 20, 18), sfLeft);
-            e.Handled = true;
-        }
-        else
-        {
-            string val = e.FormattedValue?.ToString() ?? string.Empty;
-            using var font = AppTheme.Typography.CreateFont(10.5f, col == "Total" ? FontStyle.Bold : FontStyle.Regular);
-            using var brush = new SolidBrush(col == "Total" ? AppTheme.Colors.ErrorText : AppTheme.Colors.TextPrimary);
-            e.Graphics.DrawString(val, font, brush, new RectangleF(e.CellBounds.X + 10, e.CellBounds.Y, Math.Max(20, e.CellBounds.Width - 20), e.CellBounds.Height), sfLeft);
-            e.Handled = true;
-        }
     }
 
     private void ExportCsv()

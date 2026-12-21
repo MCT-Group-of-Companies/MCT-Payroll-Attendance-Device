@@ -12,4 +12,8 @@
     <EmbeddedResource Include="Resources\Fonts\Afacad.ttf" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="AntdUI" Version="2.4.24" />
+  </ItemGroup>
+
 </Project>  

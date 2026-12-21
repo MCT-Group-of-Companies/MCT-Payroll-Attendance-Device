@@ -4,9 +4,9 @@ using MCT.PayrollAttendance.Configuration;
 namespace MCT.PayrollAttendance.Controls;
 
 /// <summary>
-/// Reusable titled content card container with optional header action control.
+/// Reusable titled content card container built on AntdUI.Panel with optional header action control.
 /// </summary>
-public class SectionCard : RoundedPanel
+public class SectionCard : AntdUI.Panel
 {
     private readonly TableLayoutPanel _headerPanel;
     private readonly Label _lblTitle;
@@ -16,10 +16,10 @@ public class SectionCard : RoundedPanel
 
     public SectionCard()
     {
-        CornerRadius = AppTheme.Radii.Card;
+        Radius = AppTheme.Radii.Card;
         BorderColor = AppTheme.Colors.BorderDefault;
-        BorderThickness = 1f;
-        BackColor = AppTheme.Colors.SurfaceWhite;
+        BorderWidth = 1f;
+        Back = AppTheme.Colors.SurfaceWhite;
         Padding = new Padding(AppTheme.Spacing.CardPadding, 14, AppTheme.Spacing.CardPadding, 14);
 
         _headerPanel = new TableLayoutPanel
@@ -90,6 +90,22 @@ public class SectionCard : RoundedPanel
 
         Controls.Add(_bodyHost);
         Controls.Add(_headerPanel);
+    }
+
+    [Category("Appearance")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public float BorderThickness
+    {
+        get => BorderWidth;
+        set => BorderWidth = Math.Max(0f, value);
+    }
+
+    [Category("Appearance")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public int CornerRadius
+    {
+        get => Radius;
+        set => Radius = Math.Max(0, value);
     }
 
     [Category("Appearance")]

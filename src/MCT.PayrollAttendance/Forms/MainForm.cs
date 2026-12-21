@@ -3,6 +3,7 @@ using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Forms.Pages;
 using MCT.PayrollAttendance.Models;
+using MCT.PayrollAttendance.Services;
 
 namespace MCT.PayrollAttendance.Forms;
 
@@ -25,6 +26,7 @@ public partial class MainForm : Form
         DoubleBuffered = true;
 
         _sidebar = new AppSidebar();
+        _sidebar.ApplyModuleAccess(SessionContext.CanAccessModule);
         _sidebar.NavigationRequested += (_, key) => NavigateTo(key);
         _sidebar.LogoutRequested += (_, _) =>
         {
@@ -47,6 +49,7 @@ public partial class MainForm : Form
         };
 
         _header = new AppHeader();
+        _header.SetSessionUser(SessionContext.CurrentUser);
 
         _contentHost = new Panel
         {
@@ -60,47 +63,69 @@ public partial class MainForm : Form
         Controls.Add(rightArea);
         Controls.Add(_sidebar);
 
-        NavigateTo("Dashboard");
+        NavigateTo(SessionContext.GetDefaultAllowedModule());
     }
 
     public void NavigateTo(string pageKey)
     {
+        if (!SessionContext.CanAccessModule(pageKey))
+        {
+            MessageBox.Show(
+                this,
+                pageKey == "Admin"
+                    ? "Access denied. Only a System Administrator can access System Admin."
+                    : $"Access denied. You do not have permission to access {pageKey}.",
+                "Restricted Area",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+            pageKey = SessionContext.GetDefaultAllowedModule();
+        }
+
         _sidebar.SetActivePage(pageKey);
         ClearContentHost();
+
+        string deptSuffix = SessionContext.IsSupervisor && !string.IsNullOrWhiteSpace(SessionContext.AssignedDepartmentsDisplay)
+            ? $" ({SessionContext.AssignedDepartmentsDisplay} only)"
+            : string.Empty;
 
         switch (pageKey)
         {
             case "Dashboard":
-                _header.SetHeader("Dashboard", "Workforce overview, attendance pulse, and payroll status.");
+                _header.SetHeader("Dashboard", $"Workforce overview, attendance pulse, and payroll status.{deptSuffix}");
                 var dashboard = new DashboardControl();
                 dashboard.NavigateRequested += (_, target) => NavigateTo(target);
                 _contentHost.Controls.Add(dashboard);
                 break;
 
             case "Employees":
-                _header.SetHeader("MCT Staff", "Manage employee profiles, attendance, and salary information.");
+                _header.SetHeader("MCT Staff", $"Manage employee profiles, attendance, and salary information.{deptSuffix}");
                 _employeesControl ??= CreateEmployeesControl();
                 _contentHost.Controls.Add(_employeesControl);
                 break;
 
             case "Attendance":
-                _header.SetHeader("Attendance", "Manage employees attendance.");
+                _header.SetHeader("Attendance", $"Manage employees attendance.{deptSuffix}");
                 _contentHost.Controls.Add(new AttendanceTimekeepingControl());
                 break;
 
             case "Payroll":
-                _header.SetHeader("Payroll Processing", "Calculate, review, and approve company payroll batches.");
+                _header.SetHeader("Payroll Processing", $"Calculate, review, and approve company payroll batches.{deptSuffix}");
                 _contentHost.Controls.Add(new PayrollProcessingControl());
                 break;
 
             case "Deductions":
-                _header.SetHeader("Deductions", "Statutory contributions, withholding tax, and employee loans.");
+                _header.SetHeader("Deductions", $"Statutory contributions, withholding tax, and employee loans.{deptSuffix}");
                 _contentHost.Controls.Add(new DeductionsControl());
                 break;
 
             case "Payslips":
-                _header.SetHeader("Payslip Management", "Generate, preview, release, and export employee payslips.");
+                _header.SetHeader("Payslip Management", $"Generate, preview, release, and export employee payslips.{deptSuffix}");
                 _contentHost.Controls.Add(new PayslipManagementControl());
+                break;
+
+            case "Admin":
+                _header.SetHeader("System Admin", "Create departments and manage department supervisor accounts.");
+                _contentHost.Controls.Add(new SystemAdminControl());
                 break;
 
             default:

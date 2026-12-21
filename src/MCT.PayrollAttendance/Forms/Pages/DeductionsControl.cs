@@ -3,6 +3,7 @@ using System.Text;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
+using MCT.PayrollAttendance.Services;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -50,7 +51,7 @@ public class DeductionsControl : UserControl
         Dock = DockStyle.Fill;
         Padding = new Padding(0, 8, 0, 12);
 
-        _rows = EmployeeDirectoryService.SharedEmployees
+        _rows = SessionContext.FilterEmployeesForCurrentUser(EmployeeDirectoryService.SharedEmployees)
             .Where(e => e.Status == "Active")
             .Select(e =>
             {

@@ -504,7 +504,7 @@ public class PayrollProcessingControl : UserControl
 
     private static List<PayrollItem> BuildPayrollItems()
     {
-        return EmployeeDirectoryService.SharedEmployees
+        return SessionContext.FilterEmployeesForCurrentUser(EmployeeDirectoryService.SharedEmployees)
             .Where(e => e.Status == "Active")
             .Select(e =>
             {

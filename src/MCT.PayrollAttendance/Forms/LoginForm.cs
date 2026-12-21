@@ -312,6 +312,22 @@ public class LoginForm : Form
         cardLayout.Controls.Add(forgotPanel, 0, 4);
         cardLayout.Controls.Add(btnSignIn, 0, 5);
 
+        var lblDefaultHint = new Label
+        {
+            Text = "Default Admin: admin@mct.com  /  admin123",
+            Font = AppTheme.Typography.CreateFont(9f, FontStyle.Regular),
+            ForeColor = AppTheme.Colors.TextMuted,
+            UseCompatibleTextRendering = true,
+            TextAlign = ContentAlignment.MiddleCenter,
+            AutoSize = false,
+            Height = 22,
+            Dock = DockStyle.Top,
+            Margin = new Padding(0, 14, 0, 0)
+        };
+        cardLayout.RowCount = 7;
+        cardLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        cardLayout.Controls.Add(lblDefaultHint, 0, 6);
+
         cardCenterHost.Controls.Add(cardLayout, 0, 1);
         card.Controls.Add(cardCenterHost);
         shadowHost.Controls.Add(card);
@@ -356,6 +372,7 @@ public class LoginForm : Form
             return;
         }
 
+        bool authenticatedViaDb = false;
         try
         {
             if (await DbContextFactory.CanConnectAsync())
@@ -370,11 +387,25 @@ public class LoginForm : Form
                 }
 
                 AppSession.SetUser(user);
+                authenticatedViaDb = true;
             }
         }
         catch
         {
-            // Database not configured yet; allow offline/demo login until appsettings.json is updated.
+            // Database not configured yet; fall back to local AdminStore authentication.
+        }
+
+        if (!authenticatedViaDb)
+        {
+            var account = AdminStore.Shared.Authenticate(_txtEmail.Text, _txtPassword.Text);
+            if (account is null)
+            {
+                _txtPassword.ErrorMessage = "Invalid email or password, or account is inactive.";
+                _txtPassword.Height = 76;
+                return;
+            }
+
+            SessionContext.SetCurrentUser(account);
         }
 
         DialogResult = DialogResult.OK;

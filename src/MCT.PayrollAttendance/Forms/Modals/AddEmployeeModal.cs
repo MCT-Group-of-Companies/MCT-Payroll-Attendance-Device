@@ -3,6 +3,7 @@ using System.Drawing.Drawing2D;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
+using MCT.PayrollAttendance.Services;
 
 namespace MCT.PayrollAttendance.Forms.Modals;
 
@@ -96,7 +97,7 @@ public class AddEmployeeModal : BaseModalForm
         _txtSalary = CreateField("Basic Salary (PHP)", "25000");
 
         _cmbCompany = CreateDropdown(["MCT Hotel", "MCT Corp", "MCT Tech", "MCT Logistics"]);
-        _cmbDepartment = CreateDropdown(["Operations", "HR", "IT", "Finance"]);
+        _cmbDepartment = CreateDropdown(AdminStore.Shared.GetDepartmentNames());
         _cmbEmploymentType = CreateDropdown(["Regular", "Probationary", "Contractual"]);
         _cmbStatus = CreateDropdown(["Active", "Inactive"]);
 
@@ -191,6 +192,13 @@ public class AddEmployeeModal : BaseModalForm
             _txtSssAmount.Text = Math.Round(25000m * 0.045m, 2).ToString("0.##");
             _txtPhilHealthAmount.Text = Math.Round(25000m * 0.025m, 2).ToString("0.##");
             _txtPagIbigAmount.Text = "200";
+        }
+
+        if (SessionContext.IsSupervisor && SessionContext.AssignedDepartments.Count > 0)
+        {
+            var assigned = SessionContext.AssignedDepartments.ToArray();
+            _cmbDepartment.SetItems(assigned, existingEmployee?.Department ?? assigned[0]);
+            _cmbDepartment.Enabled = assigned.Length > 1;
         }
     }
 

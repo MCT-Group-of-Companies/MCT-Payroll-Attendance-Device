@@ -289,7 +289,9 @@ public class AttendanceTimekeepingControl : UserControl
 
     private void BindRows()
     {
-        var allRecords = AttendanceStore.Shared.GetAll();
+        var allRecords = SessionContext.FilterAttendanceForCurrentUser(
+            AttendanceStore.Shared.GetAll(),
+            EmployeeDirectoryService.SharedEmployees);
         int csvCount = allRecords.Count(r => r.Source == "Biometrics CSV");
         _shiftSummaryLabel.Text = csvCount > 0
             ? $"Shift: 8:00 AM–5:00 PM (5m grace)  ·  {csvCount} imported CSV record(s)"

@@ -185,4 +185,55 @@ public sealed class AttendanceStore
             new("EMP-2026-010", "EV", "Elena Villanueva", "Fleet Coordinator", "MCT Logistics", d, new(7, 50, 0), new(12, 0, 0), new(13, 0, 0), new(18, 0, 0), 60, 0, 9.17, "Dispatch Bay 1", "Early", "Default Seed")
         ];
     }
+
+    /// <summary>
+    /// Loads attendance records from PostgreSQL when reachable and replaces the in-memory cache.
+    /// </summary>
+    public async Task<bool> SyncFromDatabaseAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            if (!await Data.DbContextFactory.CanConnectAsync(ct))
+            {
+                return false;
+            }
+
+            var repo = new Data.Repositories.AttendanceRepository();
+            var dbRecords = await repo.GetAllAsync(ct);
+            if (dbRecords.Count > 0)
+            {
+                ReplaceAll(dbRecords);
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Persists the provided attendance records to PostgreSQL when reachable.
+    /// </summary>
+    public async Task<bool> PersistToDatabaseAsync(
+        IEnumerable<AttendanceRecord> records,
+        long recordedByUserId,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            if (!await Data.DbContextFactory.CanConnectAsync(ct))
+            {
+                return false;
+            }
+
+            var repo = new Data.Repositories.AttendanceRepository();
+            await repo.UpsertBatchAsync(records, recordedByUserId, ct);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 }

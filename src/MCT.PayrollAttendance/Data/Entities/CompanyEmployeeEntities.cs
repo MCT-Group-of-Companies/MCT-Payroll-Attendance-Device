@@ -1,0 +1,113 @@
+using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
+
+namespace MCT.PayrollAttendance.Data.Entities;
+
+[Table("companies")]
+public class CompanyEntity
+{
+    [Key]
+    [Column("company_id")]
+    public long CompanyId { get; set; }
+
+    [Required, MaxLength(50)]
+    [Column("company_name")]
+    public string CompanyName { get; set; } = string.Empty;
+
+    [Column("is_active")]
+    public bool IsActive { get; set; } = true;
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; }
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public ICollection<UserCompanyEntity> UserCompanies { get; set; } = new List<UserCompanyEntity>();
+    public ICollection<EmployeeEntity> Employees { get; set; } = new List<EmployeeEntity>();
+}
+
+[Table("user_companies")]
+public class UserCompanyEntity
+{
+    [Column("user_id")]
+    public long UserId { get; set; }
+
+    [Column("company_id")]
+    public long CompanyId { get; set; }
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public UserEntity User { get; set; } = null!;
+    public CompanyEntity Company { get; set; } = null!;
+}
+
+[Table("employees")]
+public class EmployeeEntity
+{
+    [Key]
+    [Column("employee_id")]
+    public long EmployeeId { get; set; }
+
+    [Column("company_id")]
+    public long CompanyId { get; set; }
+
+    [Required, MaxLength(50)]
+    [Column("employee_code")]
+    public string EmployeeCode { get; set; } = string.Empty;
+
+    [Required, MaxLength(100)]
+    [Column("employee_name")]
+    public string EmployeeName { get; set; } = string.Empty;
+
+    [MaxLength(100)]
+    [Column("employee_email")]
+    public string? EmployeeEmail { get; set; }
+
+    [MaxLength(50)]
+    [Column("department")]
+    public string? Department { get; set; }
+
+    [Required, MaxLength(50)]
+    [Column("status")]
+    public string Status { get; set; } = "ACTIVE";
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; }
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public CompanyEntity Company { get; set; } = null!;
+    public EmployeeSalaryEntity? Salary { get; set; }
+    public ICollection<EmployeeAllowanceEntity> Allowances { get; set; } = new List<EmployeeAllowanceEntity>();
+    public ICollection<EmployeeDeductionEntity> Deductions { get; set; } = new List<EmployeeDeductionEntity>();
+    public ICollection<AttendanceEntity> AttendanceRecords { get; set; } = new List<AttendanceEntity>();
+}
+
+[Table("employee_salaries")]
+public class EmployeeSalaryEntity
+{
+    [Key]
+    [Column("salary_info_id")]
+    public long SalaryInfoId { get; set; }
+
+    [Column("employee_id")]
+    public long EmployeeId { get; set; }
+
+    [Required, MaxLength(50)]
+    [Column("salary_type")]
+    public string SalaryType { get; set; } = "MONTHLY";
+
+    [Column("basic_salary", TypeName = "numeric(15,2)")]
+    public decimal BasicSalary { get; set; }
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; }
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public EmployeeEntity Employee { get; set; } = null!;
+}

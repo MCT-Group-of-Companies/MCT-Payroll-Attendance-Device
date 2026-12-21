@@ -105,4 +105,29 @@ public static class EmployeeDirectoryService
 
         return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[^1][0])}";
     }
+
+    /// <summary>
+    /// Loads employees from PostgreSQL when configured and reachable; otherwise falls back to the built-in seed list.
+    /// </summary>
+    public static async Task<List<EmployeeRecord>> LoadEmployeesAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            if (await Data.DbContextFactory.CanConnectAsync(ct))
+            {
+                var repo = new Data.Repositories.EmployeeRepository();
+                var dbEmployees = await repo.GetAllAsync(ct);
+                if (dbEmployees.Count > 0)
+                {
+                    return dbEmployees.ToList();
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to default seed data when the database is not yet configured.
+        }
+
+        return CreateDefaultEmployees();
+    }
 }

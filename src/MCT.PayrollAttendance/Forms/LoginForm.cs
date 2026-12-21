@@ -1,6 +1,9 @@
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Data;
+using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Forms.Modals;
+using MCT.PayrollAttendance.Services;
 
 namespace MCT.PayrollAttendance.Forms;
 
@@ -321,7 +324,7 @@ public class LoginForm : Form
         AcceptButton = btnSignIn;
     }
 
-    private void HandleSignIn()
+    private async void HandleSignIn()
     {
         bool valid = true;
         if (string.IsNullOrWhiteSpace(_txtEmail.Text))
@@ -351,6 +354,27 @@ public class LoginForm : Form
         if (!valid)
         {
             return;
+        }
+
+        try
+        {
+            if (await DbContextFactory.CanConnectAsync())
+            {
+                var authRepo = new AuthRepository();
+                var user = await authRepo.AuthenticateAsync(_txtEmail.Text, _txtPassword.Text);
+                if (user is null)
+                {
+                    _txtPassword.ErrorMessage = "Invalid email/username or password.";
+                    _txtPassword.Height = 76;
+                    return;
+                }
+
+                AppSession.SetUser(user);
+            }
+        }
+        catch
+        {
+            // Database not configured yet; allow offline/demo login until appsettings.json is updated.
         }
 
         DialogResult = DialogResult.OK;

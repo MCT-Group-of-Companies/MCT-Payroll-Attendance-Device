@@ -233,3 +233,6 @@ TestResults/
 *.VisualState.xml
 *.nupkg
 *.snupkg
+
+# Local environment config (may contain database credentials)
+appsettings.Development.json

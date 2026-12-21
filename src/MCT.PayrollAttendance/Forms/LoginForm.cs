@@ -1,5 +1,7 @@
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Data;
+using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Services;
 
@@ -338,7 +340,7 @@ public class LoginForm : Form
         AcceptButton = btnSignIn;
     }
 
-    private void HandleSignIn()
+    private async void HandleSignIn()
     {
         bool valid = true;
         if (string.IsNullOrWhiteSpace(_txtEmail.Text))
@@ -370,15 +372,42 @@ public class LoginForm : Form
             return;
         }
 
-        var account = AdminStore.Shared.Authenticate(_txtEmail.Text, _txtPassword.Text);
-        if (account is null)
+        bool authenticatedViaDb = false;
+        try
         {
-            _txtPassword.ErrorMessage = "Invalid email or password, or account is inactive.";
-            _txtPassword.Height = 76;
-            return;
+            if (await DbContextFactory.CanConnectAsync())
+            {
+                var authRepo = new AuthRepository();
+                var user = await authRepo.AuthenticateAsync(_txtEmail.Text, _txtPassword.Text);
+                if (user is null)
+                {
+                    _txtPassword.ErrorMessage = "Invalid email/username or password.";
+                    _txtPassword.Height = 76;
+                    return;
+                }
+
+                AppSession.SetUser(user);
+                authenticatedViaDb = true;
+            }
+        }
+        catch
+        {
+            // Database not configured yet; fall back to local AdminStore authentication.
         }
 
-        SessionContext.SetCurrentUser(account);
+        if (!authenticatedViaDb)
+        {
+            var account = AdminStore.Shared.Authenticate(_txtEmail.Text, _txtPassword.Text);
+            if (account is null)
+            {
+                _txtPassword.ErrorMessage = "Invalid email or password, or account is inactive.";
+                _txtPassword.Height = 76;
+                return;
+            }
+
+            SessionContext.SetCurrentUser(account);
+        }
+
         DialogResult = DialogResult.OK;
         Close();
     }

@@ -166,6 +166,8 @@ public sealed class AuthenticationService : IAuthenticationService
             string tokenHash = TokenGenerator.ComputeSha256Hex(rawToken);
             string? sanitizedMachine = NormalizeMachineName(machineName);
 
+            await TryCleanupStaleTokensAsync(now, ct);
+
             AuthSessionEntity session = await _sessionRepository.CreateAsync(new AuthSessionEntity
             {
                 EmployeeId = employee.EmployeeId,
@@ -177,7 +179,7 @@ public sealed class AuthenticationService : IAuthenticationService
                 RevokedAt = null
             }, ct);
 
-            // Mandatory audit for LOGIN_SUCCESS: fail closed and revoke session if audit write fails.
+            // Mandatory audit for LOGIN_SUCCESS: fail closed and delete session if audit write fails.
             try
             {
                 await _auditLogRepository.WriteAsync(new AuditLogEntity
@@ -194,7 +196,7 @@ public sealed class AuthenticationService : IAuthenticationService
             }
             catch
             {
-                await TryRevokeSessionSilentlyAsync(tokenHash, now, ct);
+                await TryDeleteSessionSilentlyAsync(tokenHash, ct);
                 return AuthResult.DatabaseUnavailable(
                     "Unable to record the sign in audit log. Please check the database connection and try again.");
             }
@@ -232,7 +234,13 @@ public sealed class AuthenticationService : IAuthenticationService
         AuthSessionEntity? session = await _sessionRepository.GetByTokenHashAsync(tokenHash, ct);
         DateTimeOffset now = _timeProvider.GetUtcNow();
 
-        return EvaluateSessionStatus(session, now);
+        SessionStatusResult status = EvaluateSessionStatus(session, now);
+        if (!status.IsActive && session is not null)
+        {
+            await TryDeleteSessionSilentlyAsync(tokenHash, ct);
+        }
+
+        return status;
     }
 
     public async Task<SessionStatusResult> RefreshSessionAsync(string rawSessionToken, CancellationToken ct = default)
@@ -249,6 +257,10 @@ public sealed class AuthenticationService : IAuthenticationService
         SessionStatusResult currentStatus = EvaluateSessionStatus(session, now);
         if (!currentStatus.IsActive || session is null)
         {
+            if (session is not null)
+            {
+                await TryDeleteSessionSilentlyAsync(tokenHash, ct);
+            }
             return currentStatus;
         }
 
@@ -260,7 +272,13 @@ public sealed class AuthenticationService : IAuthenticationService
         }
 
         AuthSessionEntity? latest = await _sessionRepository.GetByTokenHashAsync(tokenHash, ct);
-        return EvaluateSessionStatus(latest, now);
+        SessionStatusResult latestStatus = EvaluateSessionStatus(latest, now);
+        if (!latestStatus.IsActive && latest is not null)
+        {
+            await TryDeleteSessionSilentlyAsync(tokenHash, ct);
+        }
+
+        return latestStatus;
     }
 
     public async Task LogoutAsync(
@@ -277,31 +295,35 @@ public sealed class AuthenticationService : IAuthenticationService
         DateTimeOffset now = _timeProvider.GetUtcNow();
 
         AuthSessionEntity? session = await _sessionRepository.GetByTokenHashAsync(tokenHash, ct);
-        bool revoked = await _sessionRepository.RevokeByTokenHashAsync(tokenHash, now, ct);
-
-        if (session is not null)
+        if (session is null)
         {
-            await _sessionRepository.RevokeAllForEmployeeAsync(session.EmployeeId, now, ct);
-
-            if (_passwordResetTokenRepository is not null)
-            {
-                await _passwordResetTokenRepository.InvalidateActiveForEmployeeAsync(session.EmployeeId, now, ct);
-            }
+            return;
         }
 
-        if (!revoked)
+        bool wasNotRevoked = !session.RevokedAt.HasValue;
+
+        await _sessionRepository.DeleteAllForEmployeeAsync(session.EmployeeId, ct);
+
+        if (_passwordResetTokenRepository is not null)
+        {
+            await _passwordResetTokenRepository.DeleteAllForEmployeeAsync(session.EmployeeId, ct);
+        }
+
+        await TryCleanupStaleTokensAsync(now, ct);
+
+        if (!wasNotRevoked)
         {
             return;
         }
 
         await TryWriteAuditAsync(new AuditLogEntity
         {
-            EmployeeId = session?.EmployeeId,
-            CompanyId = session?.Employee?.CompanyId,
+            EmployeeId = session.EmployeeId,
+            CompanyId = session.Employee?.CompanyId,
             Module = AuditModuleAuth,
             Action = isInactivityTimeout ? "SESSION_EXPIRED" : "LOGOUT",
             TableName = "auth_sessions",
-            RecordId = session?.SessionId,
+            RecordId = session.SessionId,
             NewValues = isInactivityTimeout
                 ? "{\"reason\":\"inactivity_timeout\"}"
                 : "{\"reason\":\"user_logout\"}",
@@ -361,15 +383,31 @@ public sealed class AuthenticationService : IAuthenticationService
         }
     }
 
-    private async Task TryRevokeSessionSilentlyAsync(string tokenHash, DateTimeOffset now, CancellationToken ct)
+    private async Task TryDeleteSessionSilentlyAsync(string tokenHash, CancellationToken ct)
     {
         try
         {
-            await _sessionRepository.RevokeByTokenHashAsync(tokenHash, now, ct);
+            await _sessionRepository.DeleteByTokenHashAsync(tokenHash, ct);
         }
         catch
         {
-            // Best-effort rollback when audit write failed.
+            // Best-effort cleanup.
+        }
+    }
+
+    private async Task TryCleanupStaleTokensAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        try
+        {
+            await _sessionRepository.DeleteExpiredOrRevokedAsync(now, ct);
+            if (_passwordResetTokenRepository is not null)
+            {
+                await _passwordResetTokenRepository.DeleteExpiredOrRevokedAsync(now, ct);
+            }
+        }
+        catch
+        {
+            // Non-blocking background cleanup.
         }
     }
 

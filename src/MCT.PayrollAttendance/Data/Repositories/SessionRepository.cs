@@ -16,6 +16,12 @@ public interface ISessionRepository
     Task<bool> RevokeByTokenHashAsync(string tokenHash, DateTimeOffset revokedAt, CancellationToken ct = default);
 
     Task<int> RevokeAllForEmployeeAsync(long employeeId, DateTimeOffset revokedAt, CancellationToken ct = default);
+
+    Task<bool> DeleteByTokenHashAsync(string tokenHash, CancellationToken ct = default);
+
+    Task<int> DeleteAllForEmployeeAsync(long employeeId, CancellationToken ct = default);
+
+    Task<int> DeleteExpiredOrRevokedAsync(DateTimeOffset now, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -155,5 +161,84 @@ public sealed class SessionRepository : ISessionRepository
 
         await db.SaveChangesAsync(ct);
         return activeSessions.Count;
+    }
+
+    public async Task<bool> DeleteByTokenHashAsync(string tokenHash, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(tokenHash))
+        {
+            return false;
+        }
+
+        await using var db = _contextFactory();
+
+        if (db.Database.IsNpgsql())
+        {
+            int affected = await db.AuthSessions
+                .Where(s => s.TokenHash == tokenHash)
+                .ExecuteDeleteAsync(ct);
+            return affected > 0;
+        }
+
+        var session = await db.AuthSessions.FirstOrDefaultAsync(s => s.TokenHash == tokenHash, ct);
+        if (session is null)
+        {
+            return false;
+        }
+
+        db.AuthSessions.Remove(session);
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    public async Task<int> DeleteAllForEmployeeAsync(long employeeId, CancellationToken ct = default)
+    {
+        await using var db = _contextFactory();
+
+        if (db.Database.IsNpgsql())
+        {
+            return await db.AuthSessions
+                .Where(s => s.EmployeeId == employeeId)
+                .ExecuteDeleteAsync(ct);
+        }
+
+        List<AuthSessionEntity> sessions = await db.AuthSessions
+            .Where(s => s.EmployeeId == employeeId)
+            .ToListAsync(ct);
+
+        if (sessions.Count == 0)
+        {
+            return 0;
+        }
+
+        db.AuthSessions.RemoveRange(sessions);
+        await db.SaveChangesAsync(ct);
+        return sessions.Count;
+    }
+
+    public async Task<int> DeleteExpiredOrRevokedAsync(DateTimeOffset now, CancellationToken ct = default)
+    {
+        await using var db = _contextFactory();
+
+        if (db.Database.IsNpgsql())
+        {
+            return await db.AuthSessions
+                .Where(s => s.RevokedAt != null || s.ExpiresAt <= now)
+                .ExecuteDeleteAsync(ct);
+        }
+
+        List<AuthSessionEntity> allSessions = await db.AuthSessions.ToListAsync(ct);
+        List<AuthSessionEntity> stale = allSessions
+            .Where(s => s.RevokedAt.HasValue || s.ExpiresAt <= now)
+            .ToList();
+
+        if (stale.Count == 0)
+        {
+            return 0;
+        }
+
+        db.AuthSessions.RemoveRange(stale);
+        await db.SaveChangesAsync(ct);
+        return stale.Count;
     }
 }

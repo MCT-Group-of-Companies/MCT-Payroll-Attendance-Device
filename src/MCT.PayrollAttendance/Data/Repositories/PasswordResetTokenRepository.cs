@@ -12,6 +12,10 @@ public interface IPasswordResetTokenRepository
     Task<bool> MarkUsedAsync(long tokenId, DateTimeOffset usedAt, CancellationToken ct = default);
 
     Task<int> InvalidateActiveForEmployeeAsync(long employeeId, DateTimeOffset now, CancellationToken ct = default);
+
+    Task<int> DeleteAllForEmployeeAsync(long employeeId, CancellationToken ct = default);
+
+    Task<int> DeleteExpiredOrRevokedAsync(DateTimeOffset now, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -118,5 +122,56 @@ public sealed class PasswordResetTokenRepository : IPasswordResetTokenRepository
         }
 
         return count;
+    }
+
+    public async Task<int> DeleteAllForEmployeeAsync(long employeeId, CancellationToken ct = default)
+    {
+        await using var db = _contextFactory();
+
+        if (db.Database.IsNpgsql())
+        {
+            return await db.PasswordResetTokens
+                .Where(t => t.EmployeeId == employeeId)
+                .ExecuteDeleteAsync(ct);
+        }
+
+        List<PasswordResetTokenEntity> tokens = await db.PasswordResetTokens
+            .Where(t => t.EmployeeId == employeeId)
+            .ToListAsync(ct);
+
+        if (tokens.Count == 0)
+        {
+            return 0;
+        }
+
+        db.PasswordResetTokens.RemoveRange(tokens);
+        await db.SaveChangesAsync(ct);
+        return tokens.Count;
+    }
+
+    public async Task<int> DeleteExpiredOrRevokedAsync(DateTimeOffset now, CancellationToken ct = default)
+    {
+        await using var db = _contextFactory();
+
+        if (db.Database.IsNpgsql())
+        {
+            return await db.PasswordResetTokens
+                .Where(t => t.RevokedAt != null || t.UsedAt != null || t.ExpiresAt <= now)
+                .ExecuteDeleteAsync(ct);
+        }
+
+        List<PasswordResetTokenEntity> allTokens = await db.PasswordResetTokens.ToListAsync(ct);
+        List<PasswordResetTokenEntity> stale = allTokens
+            .Where(t => t.RevokedAt.HasValue || t.UsedAt.HasValue || t.ExpiresAt <= now)
+            .ToList();
+
+        if (stale.Count == 0)
+        {
+            return 0;
+        }
+
+        db.PasswordResetTokens.RemoveRange(stale);
+        await db.SaveChangesAsync(ct);
+        return stale.Count;
     }
 }

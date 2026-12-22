@@ -250,8 +250,7 @@ public sealed class AuthenticationServiceTests : IDisposable
         Assert.Equal(AuthFailureReason.DatabaseUnavailable, auditFail.FailureReason);
 
         await using var db = CreateContext();
-        var session = await db.AuthSessions.SingleAsync();
-        Assert.NotNull(session.RevokedAt);
+        Assert.Equal(0, await db.AuthSessions.CountAsync());
     }
 
     [Fact]
@@ -298,11 +297,12 @@ public sealed class AuthenticationServiceTests : IDisposable
 
         SessionStatusResult afterExpiry = await _service.ValidateSessionAsync(token);
         Assert.False(afterExpiry.IsActive);
-        Assert.Equal(SessionStatusReason.Revoked, afterExpiry.Reason);
+        Assert.Equal(SessionStatusReason.NotFound, afterExpiry.Reason);
 
         // Duplicate logout must not create duplicate SESSION_EXPIRED audit rows
         await _service.LogoutAsync(token, isInactivityTimeout: true);
         await using var db = CreateContext();
+        Assert.Equal(0, await db.AuthSessions.CountAsync());
         Assert.Equal(1, await db.AuditLogs.CountAsync(a => a.Action == "SESSION_EXPIRED"));
     }
 
@@ -327,12 +327,14 @@ public sealed class AuthenticationServiceTests : IDisposable
 
         await _service.LogoutAsync(login1.SessionToken!, isInactivityTimeout: false);
 
-        // Both concurrent sessions and the active reset token must now be revoked.
-        Assert.Equal(SessionStatusReason.Revoked, (await _service.ValidateSessionAsync(login1.SessionToken!)).Reason);
-        Assert.Equal(SessionStatusReason.Revoked, (await _service.ValidateSessionAsync(login2.SessionToken!)).Reason);
+        // Both concurrent sessions and the active reset token must be deleted from the database.
+        Assert.Equal(SessionStatusReason.NotFound, (await _service.ValidateSessionAsync(login1.SessionToken!)).Reason);
+        Assert.Equal(SessionStatusReason.NotFound, (await _service.ValidateSessionAsync(login2.SessionToken!)).Reason);
         Assert.Null(await _resetTokenRepo.GetValidByTokenHashAsync(resetHash, _clock.GetUtcNow().AddMinutes(1)));
 
         await using var db = CreateContext();
+        Assert.Equal(0, await db.AuthSessions.CountAsync());
+        Assert.Equal(0, await db.PasswordResetTokens.CountAsync());
         Assert.Equal(2, await db.AuditLogs.CountAsync(a => a.Action == "LOGIN_SUCCESS"));
         var logoutAudit = await db.AuditLogs.SingleAsync(a => a.Action == "LOGOUT");
         Assert.Equal("AUTH", logoutAudit.Module);

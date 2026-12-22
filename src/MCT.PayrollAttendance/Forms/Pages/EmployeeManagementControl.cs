@@ -4,6 +4,7 @@ using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
+using MCT.PayrollAttendance.Services;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -259,7 +260,8 @@ public class EmployeeManagementControl : UserControl
 
     private void RefreshSummaryCards()
     {
-        var stats = EmployeeDirectoryService.ComputeSummary(_allEmployees);
+        var scoped = SessionContext.FilterEmployeesForCurrentUser(_allEmployees);
+        var stats = EmployeeDirectoryService.ComputeSummary(scoped);
         _cardTotal.Value = stats.TotalEmployees.ToString();
         _cardActive.Value = stats.ActiveEmployees.ToString();
         _cardInactive.Value = stats.InactiveEmployees.ToString();
@@ -268,6 +270,7 @@ public class EmployeeManagementControl : UserControl
 
     private void BindRows()
     {
+        var scoped = SessionContext.FilterEmployeesForCurrentUser(_allEmployees);
         var criteria = new EmployeeFilterCriteria(
             Query: _searchInput.Text,
             Company: _companyFilter.SelectedItem,
@@ -278,7 +281,7 @@ public class EmployeeManagementControl : UserControl
             HiredFrom: null,
             HiredTo: null);
 
-        _lastFiltered = EmployeeDirectoryService.Filter(_allEmployees, criteria);
+        _lastFiltered = EmployeeDirectoryService.Filter(scoped, criteria);
 
         int totalPages = Math.Max(1, (int)Math.Ceiling(_lastFiltered.Count / (double)PageSize));
         _currentPage = Math.Max(1, Math.Min(_currentPage, totalPages));

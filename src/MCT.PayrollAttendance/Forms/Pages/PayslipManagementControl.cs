@@ -310,7 +310,7 @@ public class PayslipManagementControl : UserControl
 
     private void InitializePayslipData()
     {
-        var activeEmployees = EmployeeDirectoryService.SharedEmployees
+        var activeEmployees = SessionContext.FilterEmployeesForCurrentUser(EmployeeDirectoryService.SharedEmployees)
             .Where(e => e.Status == "Active")
             .ToList();
 

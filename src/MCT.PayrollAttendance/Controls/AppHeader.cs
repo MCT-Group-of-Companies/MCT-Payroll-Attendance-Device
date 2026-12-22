@@ -1,4 +1,5 @@
 using MCT.PayrollAttendance.Configuration;
+using MCT.PayrollAttendance.Models;
 
 namespace MCT.PayrollAttendance.Controls;
 
@@ -11,6 +12,7 @@ public class AppHeader : UserControl
     private readonly Label _lblPageSubtitle;
     private readonly Label _lblClock;
     private readonly Label _lblDate;
+    private readonly Label _lblSystem;
     private readonly System.Windows.Forms.Timer _clockTimer;
 
     public AppHeader()
@@ -100,7 +102,7 @@ public class AppHeader : UserControl
             TextAlign = ContentAlignment.MiddleRight
         };
 
-        var lblSystem = new Label
+        _lblSystem = new Label
         {
             Text = "MCT Payroll Management System",
             Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
@@ -112,7 +114,7 @@ public class AppHeader : UserControl
 
         rightPanel.Controls.Add(_lblClock, 0, 0);
         rightPanel.Controls.Add(_lblDate, 0, 1);
-        rightPanel.Controls.Add(lblSystem, 0, 2);
+        rightPanel.Controls.Add(_lblSystem, 0, 2);
 
         layout.Controls.Add(leftPanel, 0, 0);
         layout.Controls.Add(rightPanel, 1, 0);
@@ -133,6 +135,19 @@ public class AppHeader : UserControl
     {
         _lblPageTitle.Text = title;
         _lblPageSubtitle.Text = subtitle;
+    }
+
+    public void SetSessionUser(UserAccountRecord? user)
+    {
+        if (user is null)
+        {
+            _lblSystem.Text = "MCT Payroll Management System";
+            return;
+        }
+
+        _lblSystem.Text = user.Role == UserRole.Admin
+            ? $"{user.FullName} · System Admin"
+            : $"{user.FullName} · {user.DepartmentDisplay} Supervisor";
     }
 
     protected override void Dispose(bool disposing)

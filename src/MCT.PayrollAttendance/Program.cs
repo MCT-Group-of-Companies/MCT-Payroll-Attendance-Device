@@ -34,6 +34,7 @@ static class Program
         while (true)
         {
             AppSession.Clear();
+            SessionContext.Clear();
 
             using var loginForm = new Forms.LoginForm(authService);
             if (loginForm.ShowDialog() != DialogResult.OK || !AppSession.IsAuthenticated)

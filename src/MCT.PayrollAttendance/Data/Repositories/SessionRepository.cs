@@ -14,6 +14,8 @@ public interface ISessionRepository
     Task<bool> RefreshActivityAsync(long sessionId, DateTimeOffset lastActivityAt, DateTimeOffset expiresAt, CancellationToken ct = default);
 
     Task<bool> RevokeByTokenHashAsync(string tokenHash, DateTimeOffset revokedAt, CancellationToken ct = default);
+
+    Task<int> RevokeAllForEmployeeAsync(long employeeId, DateTimeOffset revokedAt, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -122,5 +124,36 @@ public sealed class SessionRepository : ISessionRepository
         session.RevokedAt = revokedAt;
         await db.SaveChangesAsync(ct);
         return true;
+    }
+
+    public async Task<int> RevokeAllForEmployeeAsync(long employeeId, DateTimeOffset revokedAt, CancellationToken ct = default)
+    {
+        await using var db = _contextFactory();
+
+        if (db.Database.IsNpgsql())
+        {
+            return await db.AuthSessions
+                .Where(s => s.EmployeeId == employeeId && s.RevokedAt == null)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(s => s.RevokedAt, revokedAt),
+                    ct);
+        }
+
+        List<AuthSessionEntity> activeSessions = await db.AuthSessions
+            .Where(s => s.EmployeeId == employeeId && s.RevokedAt == null)
+            .ToListAsync(ct);
+
+        if (activeSessions.Count == 0)
+        {
+            return 0;
+        }
+
+        foreach (var session in activeSessions)
+        {
+            session.RevokedAt = revokedAt;
+        }
+
+        await db.SaveChangesAsync(ct);
+        return activeSessions.Count;
     }
 }

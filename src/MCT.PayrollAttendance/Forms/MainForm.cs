@@ -46,6 +46,11 @@ public partial class MainForm : Form
         _sidebar.NavigationRequested += (_, key) => NavigateTo(key);
         _sidebar.LogoutRequested += async (_, _) =>
         {
+            if (_sessionRevoked)
+            {
+                return;
+            }
+
             if (ConfirmModal.Show(
                 this,
                 "Log Out",
@@ -53,6 +58,7 @@ public partial class MainForm : Form
                 confirmText: "Log Out",
                 isDestructive: true))
             {
+                _inactivityMonitor.Stop();
                 await RevokeActiveSessionAsync(isInactivityTimeout: false);
                 LoggedOut = true;
                 Close();

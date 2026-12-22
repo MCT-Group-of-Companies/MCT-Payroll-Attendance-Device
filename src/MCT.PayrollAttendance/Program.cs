@@ -13,7 +13,8 @@ static class Program
             new SessionRepository(),
             new AuditLogRepository(),
             TimeProvider.System,
-            new AuthSecurityOptions());
+            new AuthSecurityOptions(),
+            new PasswordResetTokenRepository());
 
     /// <summary>
     ///  The main entry point for the application.

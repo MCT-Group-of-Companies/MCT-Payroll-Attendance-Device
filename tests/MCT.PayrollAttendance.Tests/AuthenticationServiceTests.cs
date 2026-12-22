@@ -39,7 +39,7 @@ public sealed class AuthenticationServiceTests : IDisposable
         _sessionRepo = new SessionRepository(CreateContext);
         _resetTokenRepo = new PasswordResetTokenRepository(CreateContext);
         _auditRepo = new AuditLogRepository(CreateContext);
-        _service = new AuthenticationService(_authRepo, _sessionRepo, _auditRepo, _clock, new AuthSecurityOptions());
+        _service = new AuthenticationService(_authRepo, _sessionRepo, _auditRepo, _clock, new AuthSecurityOptions(), _resetTokenRepo);
     }
 
     private PayrollDbContext CreateContext() => DbContextFactory.Create(_dbOptions);
@@ -304,6 +304,41 @@ public sealed class AuthenticationServiceTests : IDisposable
         await _service.LogoutAsync(token, isInactivityTimeout: true);
         await using var db = CreateContext();
         Assert.Equal(1, await db.AuditLogs.CountAsync(a => a.Action == "SESSION_EXPIRED"));
+    }
+
+    [Fact]
+    public async Task LogoutAsync_RevokesAllEmployeeSessionsAndResetTokensAndWritesLogoutAudit()
+    {
+        var admin = await SeedEmployeeAsync("admin@mct.local", PasswordHasher.HashPassword("ValidPass123!"));
+
+        AuthResult login1 = await _service.LoginAsync(new LoginRequest("admin@mct.local", "ValidPass123!"), "PC-1");
+        AuthResult login2 = await _service.LoginAsync(new LoginRequest("admin@mct.local", "ValidPass123!"), "PC-2");
+        Assert.True(login1.Succeeded);
+        Assert.True(login2.Succeeded);
+
+        string resetHash = TokenGenerator.ComputeSha256Hex(TokenGenerator.GenerateToken());
+        await _resetTokenRepo.CreateAsync(new PasswordResetTokenEntity
+        {
+            EmployeeId = admin.EmployeeId,
+            TokenHash = resetHash,
+            CreatedAt = _clock.GetUtcNow(),
+            ExpiresAt = _clock.GetUtcNow().AddMinutes(30)
+        });
+
+        await _service.LogoutAsync(login1.SessionToken!, isInactivityTimeout: false);
+
+        // Both concurrent sessions and the active reset token must now be revoked.
+        Assert.Equal(SessionStatusReason.Revoked, (await _service.ValidateSessionAsync(login1.SessionToken!)).Reason);
+        Assert.Equal(SessionStatusReason.Revoked, (await _service.ValidateSessionAsync(login2.SessionToken!)).Reason);
+        Assert.Null(await _resetTokenRepo.GetValidByTokenHashAsync(resetHash, _clock.GetUtcNow().AddMinutes(1)));
+
+        await using var db = CreateContext();
+        Assert.Equal(2, await db.AuditLogs.CountAsync(a => a.Action == "LOGIN_SUCCESS"));
+        var logoutAudit = await db.AuditLogs.SingleAsync(a => a.Action == "LOGOUT");
+        Assert.Equal("AUTH", logoutAudit.Module);
+        Assert.Equal("auth_sessions", logoutAudit.TableName);
+        Assert.Equal(admin.EmployeeId, logoutAudit.EmployeeId);
+        Assert.Equal(admin.CompanyId, logoutAudit.CompanyId);
     }
 
     [Fact]

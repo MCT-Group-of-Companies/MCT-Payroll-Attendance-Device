@@ -30,6 +30,7 @@ public sealed class AuthenticationService : IAuthenticationService
     private readonly IAuthRepository _authRepository;
     private readonly ISessionRepository _sessionRepository;
     private readonly IAuditLogRepository _auditLogRepository;
+    private readonly IPasswordResetTokenRepository? _passwordResetTokenRepository;
     private readonly TimeProvider _timeProvider;
     private readonly AuthSecurityOptions _options;
 
@@ -38,11 +39,13 @@ public sealed class AuthenticationService : IAuthenticationService
         ISessionRepository sessionRepository,
         IAuditLogRepository auditLogRepository,
         TimeProvider? timeProvider = null,
-        AuthSecurityOptions? options = null)
+        AuthSecurityOptions? options = null,
+        IPasswordResetTokenRepository? passwordResetTokenRepository = null)
     {
         _authRepository = authRepository ?? throw new ArgumentNullException(nameof(authRepository));
         _sessionRepository = sessionRepository ?? throw new ArgumentNullException(nameof(sessionRepository));
         _auditLogRepository = auditLogRepository ?? throw new ArgumentNullException(nameof(auditLogRepository));
+        _passwordResetTokenRepository = passwordResetTokenRepository;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _options = options ?? new AuthSecurityOptions();
     }
@@ -275,6 +278,16 @@ public sealed class AuthenticationService : IAuthenticationService
 
         AuthSessionEntity? session = await _sessionRepository.GetByTokenHashAsync(tokenHash, ct);
         bool revoked = await _sessionRepository.RevokeByTokenHashAsync(tokenHash, now, ct);
+
+        if (session is not null)
+        {
+            await _sessionRepository.RevokeAllForEmployeeAsync(session.EmployeeId, now, ct);
+
+            if (_passwordResetTokenRepository is not null)
+            {
+                await _passwordResetTokenRepository.InvalidateActiveForEmployeeAsync(session.EmployeeId, now, ct);
+            }
+        }
 
         if (!revoked)
         {

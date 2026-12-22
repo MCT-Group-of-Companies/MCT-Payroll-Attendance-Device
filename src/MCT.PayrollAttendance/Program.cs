@@ -30,11 +30,11 @@ static class Program
         AntdUI.Style.Db.SetPrimary(AppTheme.Colors.PrimarySolid);
 
         IAuthenticationService authService = CreateAuthenticationService();
+        AppServices.InitializeDefaults();
 
         while (true)
         {
             AppSession.Clear();
-            SessionContext.Clear();
 
             using var loginForm = new Forms.LoginForm(authService);
             if (loginForm.ShowDialog() != DialogResult.OK || !AppSession.IsAuthenticated)
@@ -42,7 +42,7 @@ static class Program
                 break;
             }
 
-            using var mainForm = new Forms.MainForm(authService);
+            using var mainForm = new Forms.MainForm(authService, AppServices.Authorization);
             Application.Run(mainForm);
 
             if (!mainForm.LoggedOut)

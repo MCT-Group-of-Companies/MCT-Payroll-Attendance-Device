@@ -5,15 +5,20 @@ using MCT.PayrollAttendance.Data.Entities;
 
 namespace MCT.PayrollAttendance.Data.Repositories;
 
+public sealed record AssignedCompanyInfo(long CompanyId, string CompanyName);
+
 public sealed record AuthenticatedUser(
     long EmployeeId,
     string FullName,
     string Email,
     string Role,
-    long HomeCompanyId,
-    IReadOnlyList<long> AssignedCompanyIds)
+    long? HomeCompanyId,
+    IReadOnlyList<long> AssignedCompanyIds,
+    IReadOnlyList<AssignedCompanyInfo>? AssignedCompanies = null)
 {
     public bool IsAdmin => string.Equals(Role, AuthRepository.RoleAdmin, StringComparison.OrdinalIgnoreCase);
+
+    public bool IsSupervisor => string.Equals(Role, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed record FailedAttemptUpdateResult(
@@ -68,6 +73,7 @@ public sealed class AuthRepository : IAuthRepository
         return await db.Employees
             .AsNoTracking()
             .Include(e => e.EmployeeCompanies)
+                .ThenInclude(ec => ec.Company)
             .FirstOrDefaultAsync(
                 e => (e.Role == RoleAdmin || e.Role == RoleSupervisor)
                      && e.EmployeeEmail != null
@@ -255,12 +261,24 @@ public sealed class AuthRepository : IAuthRepository
         }
 
         bool isActive = string.Equals(employee.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase);
-        bool hasLoginRole = string.Equals(employee.Role, RoleAdmin, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(employee.Role, RoleSupervisor, StringComparison.OrdinalIgnoreCase);
+        bool isAdmin = string.Equals(employee.Role, RoleAdmin, StringComparison.OrdinalIgnoreCase);
+        bool isSupervisor = string.Equals(employee.Role, RoleSupervisor, StringComparison.OrdinalIgnoreCase);
         bool hasCredentials = !string.IsNullOrWhiteSpace(employee.EmployeeEmail)
             && !string.IsNullOrWhiteSpace(employee.PasswordHash);
 
-        return isActive && hasLoginRole && hasCredentials;
+        if (!isActive || (!isAdmin && !isSupervisor) || !hasCredentials)
+        {
+            return false;
+        }
+
+        if (isSupervisor)
+        {
+            bool hasActiveAssignedCompany = employee.EmployeeCompanies
+                .Any(ec => ec.Company is not null && ec.Company.IsActive);
+            return hasActiveAssignedCompany;
+        }
+
+        return true;
     }
 
     private static void AddParameter(DbCommand cmd, string name, object value)

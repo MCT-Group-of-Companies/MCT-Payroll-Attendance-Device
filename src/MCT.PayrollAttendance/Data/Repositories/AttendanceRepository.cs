@@ -76,10 +76,15 @@ public sealed class AttendanceRepository
 
             if (existing is null)
             {
+                if (!emp.CompanyId.HasValue)
+                {
+                    continue;
+                }
+
                 db.AttendanceRecords.Add(new AttendanceEntity
                 {
                     EmployeeId = emp.EmployeeId,
-                    CompanyId = emp.CompanyId,
+                    CompanyId = emp.CompanyId.Value,
                     AttendanceDate = date,
                     AttendanceStatus = dbStatus,
                     IsProjected = false,

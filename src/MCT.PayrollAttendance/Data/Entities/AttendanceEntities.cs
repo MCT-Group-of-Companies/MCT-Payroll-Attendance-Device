@@ -25,14 +25,14 @@ public class AttendanceFileEntity
     public string Status { get; set; } = "UPLOADED";
 
     [Column("uploaded_by")]
-    public long UploadedBy { get; set; }
+    public long? UploadedBy { get; set; }
 
     [Column("uploaded_at")]
     public DateTimeOffset UploadedAt { get; set; }
 
     public CompanyEntity Company { get; set; } = null!;
     public PayrollPeriodEntity PayrollPeriod { get; set; } = null!;
-    public EmployeeEntity UploadedByEmployee { get; set; } = null!;
+    public EmployeeEntity? UploadedByEmployee { get; set; }
     public ICollection<AttendanceImportEntity> Imports { get; set; } = new List<AttendanceImportEntity>();
 }
 
@@ -123,7 +123,7 @@ public class AttendanceEntity
     public string? Remarks { get; set; }
 
     [Column("recorded_by")]
-    public long RecordedBy { get; set; }
+    public long? RecordedBy { get; set; }
 
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }
@@ -134,5 +134,5 @@ public class AttendanceEntity
     public EmployeeEntity Employee { get; set; } = null!;
     public CompanyEntity Company { get; set; } = null!;
     public AttendanceImportEntity? Import { get; set; }
-    public EmployeeEntity RecordedByEmployee { get; set; } = null!;
+    public EmployeeEntity? RecordedByEmployee { get; set; }
 }

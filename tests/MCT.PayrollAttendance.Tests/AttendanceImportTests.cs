@@ -43,37 +43,19 @@ public class AttendanceImportTests
     }
 
     [Fact]
-    public void AttendanceStore_PersistsAndMergesAcrossInstances()
+    public void CompanyScopeLoader_ComputeAttendanceSummary_ComputesCountsAndOvertime()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"mct_att_test_{Guid.NewGuid():N}");
-        string path = Path.Combine(tempDir, "attendance.json");
+        var sample = AttendanceCsvImportService.ImportFromCsvContent(
+            AttendanceCsvImportService.GenerateSampleCsvTemplate());
 
-        try
-        {
-            var store1 = new AttendanceStore(path);
-            var sample = AttendanceCsvImportService.ImportFromCsvContent(
-                AttendanceCsvImportService.GenerateSampleCsvTemplate());
-            store1.ReplaceAll(sample.Records);
+        var bernaSummary = Services.Operations.CompanyScopeLoader.ComputeAttendanceSummary(
+            sample.Records.Where(r => r.EmployeeId == "EMP-2026-001"));
+        Assert.Equal(1, bernaSummary.PresentDays);
+        Assert.Equal(90, bernaSummary.TotalOvertimeMinutes);
 
-            // Reload from disk in a new store instance
-            var store2 = new AttendanceStore(path);
-            var all = store2.GetAll();
-            Assert.Equal(sample.ImportedCount, all.Count);
-
-            var summary = store2.ComputeEmployeeSummary("EMP-2026-001", "Bernadette Balagot");
-            Assert.Equal(1, summary.PresentDays);
-            Assert.Equal(90, summary.TotalOvertimeMinutes);
-
-            var lizaSummary = store2.ComputeEmployeeSummary("EMP-2026-005", "Liza Cruz");
-            Assert.Equal(1, lizaSummary.AbsentDays);
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir))
-            {
-                Directory.Delete(tempDir, recursive: true);
-            }
-        }
+        var lizaSummary = Services.Operations.CompanyScopeLoader.ComputeAttendanceSummary(
+            sample.Records.Where(r => r.EmployeeId == "EMP-2026-005"));
+        Assert.Equal(1, lizaSummary.AbsentDays);
     }
 
     [Fact]

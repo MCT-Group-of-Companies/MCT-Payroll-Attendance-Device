@@ -3,6 +3,7 @@ using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Operations;
 
 namespace MCT.PayrollAttendance.Forms.Modals;
 
@@ -34,8 +35,12 @@ public class EmployeeAttendanceModal : BaseModalForm
         Size = new Size(774, 683);
         BackColor = AppTheme.Colors.SurfaceModal;
 
-        _employeeRecords = AttendanceStore.Shared.GetForEmployee(empId, name);
-        var summary = AttendanceStore.Shared.ComputeEmployeeSummary(empId, name);
+        var companyRecords = CompanyScopeLoader.LoadActiveCompanyAttendanceSync();
+        _employeeRecords = companyRecords
+            .Where(r => r.EmployeeId.Equals(empId, StringComparison.OrdinalIgnoreCase)
+                        || r.EmployeeName.Equals(name, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var summary = CompanyScopeLoader.ComputeAttendanceSummary(_employeeRecords);
 
         var header = BuildUnifiedHeader("Employee Attendance Details", asBadge: true);
 

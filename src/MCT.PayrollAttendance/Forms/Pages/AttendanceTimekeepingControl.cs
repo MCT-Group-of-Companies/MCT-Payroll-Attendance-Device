@@ -4,6 +4,7 @@ using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Operations;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -86,12 +87,12 @@ public class AttendanceTimekeepingControl : UserControl
         {
             Variant = AppButtonVariant.CompactAction,
             CornerRadius = AppTheme.Radii.Button,
-            Text = "Import Biometrics CSV",
+            Text = "Import Excel / CSV",
             LeadingIcon = AppButtonIcon.Import,
             Size = new Size(204, 36),
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold)
         };
-        btnImportCsv.Click += (_, _) => ImportBiometricsCsv();
+        btnImportCsv.Click += async (_, _) => await ImportAttendanceFileAsync();
 
         actionFlow.Controls.Add(btnTemplate);
         actionFlow.Controls.Add(btnImportCsv);
@@ -128,7 +129,8 @@ public class AttendanceTimekeepingControl : UserControl
             Dock = DockStyle.Fill,
             Margin = new Padding(0)
         };
-        _companyFilter.SetItems(["All Companies", "MCT Hotel", "MCT Corp", "MCT Tech", "MCT Logistics"], "All Companies");
+        _companyFilter.SetItems([AppSession.ActiveCompanyName ?? "Active Company"], AppSession.ActiveCompanyName ?? "Active Company");
+        _companyFilter.Visible = false;
         _companyFilter.SelectedItemChanged += (_, company) =>
         {
             _selectedCompany = company;
@@ -204,53 +206,52 @@ public class AttendanceTimekeepingControl : UserControl
         Controls.Add(actionBar);
         Controls.Add(_pagination);
 
-        AttendanceStore.Shared.AttendanceChanged += OnStoreChanged;
-        Disposed += (_, _) => AttendanceStore.Shared.AttendanceChanged -= OnStoreChanged;
-
         BindRows();
     }
 
-    private void OnStoreChanged(object? sender, EventArgs e)
+    private async Task ImportAttendanceFileAsync()
     {
-        if (InvokeRequired)
+        if (!AppSession.ActiveCompanyId.HasValue)
         {
-            BeginInvoke(BindRows);
-            return;
-        }
-        BindRows();
-    }
-
-    private void ImportBiometricsCsv()
-    {
-        using var modal = new ImportAttendanceModal();
-        if (modal.ShowDialog(FindForm()) != DialogResult.OK || modal.ImportResult is null)
-        {
+            MessageBox.Show(FindForm(), "No active company selected.", "Access Denied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
-        var result = modal.ImportResult;
-        if (modal.ReplaceExisting)
+        using var ofd = new OpenFileDialog
         {
-            AttendanceStore.Shared.ReplaceAll(result.Records);
+            Title = "Import Attendance File (Excel or CSV)",
+            Filter = "Attendance Files (*.xlsx;*.csv)|*.xlsx;*.csv|Excel Workbook (*.xlsx)|*.xlsx|CSV Files (*.csv)|*.csv"
+        };
+
+        if (ofd.ShowDialog(FindForm()) != DialogResult.OK)
+        {
+            return;
         }
-        else
+
+        var result = await AppServices.Attendance.ImportAsync(
+            AppSession.SessionToken,
+            AppSession.ActiveCompanyId.Value,
+            payrollPeriodId: null,
+            ofd.FileName);
+
+        if (AppServices.HandleAuthorizationFailure(result, FindForm()) || result.Data is null)
         {
-            AttendanceStore.Shared.Merge(result.Records);
+            return;
         }
 
         _currentPage = 1;
         BindRows();
 
-        string summary = $"Successfully imported {result.ImportedCount} attendance record(s).";
-        if (result.SkippedCount > 0)
+        string summary = $"Imported {result.Data.ImportedCount} attendance row(s) for {AppSession.ActiveCompanyName}.";
+        if (result.Data.FailedCount > 0)
         {
-            summary += $"\nSkipped {result.SkippedCount} row(s).";
+            summary += $"\nRecorded {result.Data.FailedCount} error row(s) in attendance_imports:";
+            summary += "\n" + string.Join(
+                Environment.NewLine,
+                result.Data.RowErrors.Take(6).Select(e => $"• Row {e.RowNumber} ({e.EmployeeCode}): {e.Reason}"));
         }
-        if (result.Warnings.Count > 0)
-        {
-            summary += $"\n\nNotes:\n{string.Join(Environment.NewLine, result.Warnings.Take(5))}";
-        }
-        MessageBox.Show(FindForm(), summary, "Biometrics CSV Imported", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+        MessageBox.Show(FindForm(), summary, "Attendance Import Summary", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private void DownloadCsvTemplate()
@@ -289,13 +290,9 @@ public class AttendanceTimekeepingControl : UserControl
 
     private void BindRows()
     {
-        var allRecords = SessionContext.FilterAttendanceForCurrentUser(
-            AttendanceStore.Shared.GetAll(),
-            EmployeeDirectoryService.SharedEmployees);
-        int csvCount = allRecords.Count(r => r.Source == "Biometrics CSV");
-        _shiftSummaryLabel.Text = csvCount > 0
-            ? $"Shift: 8:00 AM–5:00 PM (5m grace)  ·  {csvCount} imported CSV record(s)"
-            : $"Shift: 8:00 AM–5:00 PM (5m grace)  ·  Showing {allRecords.Count} default record(s)";
+        var allRecords = CompanyScopeLoader.LoadActiveCompanyAttendanceSync(FindForm());
+        _shiftSummaryLabel.Text =
+            $"Active Company: {AppSession.ActiveCompanyName ?? "None"}  ·  Showing {allRecords.Count} attendance record(s)";
 
         string query = _searchInput.Text.Trim();
 

@@ -51,7 +51,7 @@ public class EmployeeEntity
     public long EmployeeId { get; set; }
 
     [Column("company_id")]
-    public long CompanyId { get; set; }
+    public long? CompanyId { get; set; }
 
     [Required, MaxLength(50)]
     [Column("employee_code")]
@@ -96,7 +96,7 @@ public class EmployeeEntity
     [Column("updated_at")]
     public DateTimeOffset UpdatedAt { get; set; }
 
-    public CompanyEntity Company { get; set; } = null!;
+    public CompanyEntity? Company { get; set; }
     public EmployeeSalaryEntity? Salary { get; set; }
     public ICollection<EmployeeCompanyEntity> EmployeeCompanies { get; set; } = new List<EmployeeCompanyEntity>();
     public ICollection<AuthSessionEntity> AuthSessions { get; set; } = new List<AuthSessionEntity>();

@@ -3,6 +3,8 @@ using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Auth;
+using MCT.PayrollAttendance.Services.Operations;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -31,10 +33,8 @@ public class DashboardControl : UserControl
 
     public DashboardControl()
     {
-        _scopedEmployees = SessionContext.FilterEmployeesForCurrentUser(EmployeeDirectoryService.SharedEmployees);
-        _scopedAttendance = SessionContext.FilterAttendanceForCurrentUser(
-            AttendanceStore.Shared.GetAll(),
-            EmployeeDirectoryService.SharedEmployees);
+        _scopedEmployees = CompanyScopeLoader.LoadActiveCompanyEmployeesSync(Permission.ViewDashboard);
+        _scopedAttendance = CompanyScopeLoader.LoadActiveCompanyAttendanceSync();
 
         int totalStaff = Math.Max(1, _scopedEmployees.Count);
         Color[] palette =
@@ -44,12 +44,11 @@ public class DashboardControl : UserControl
             AppTheme.Colors.PrimaryDeep,
             AppTheme.Colors.PrimarySoft
         ];
-        string[] companies = ["MCT Hotel", "MCT Corp", "MCT Tech", "MCT Logistics"];
-        _companyMetrics = companies.Select((c, idx) =>
-        {
-            int count = _scopedEmployees.Count(e => e.Company.Equals(c, StringComparison.OrdinalIgnoreCase));
-            return new CompanyMetric(c, count, totalStaff, palette[idx % palette.Length]);
-        }).ToList();
+        string activeCompanyName = AppSession.ActiveCompanyName ?? "Active Company";
+        _companyMetrics =
+        [
+            new CompanyMetric(activeCompanyName, _scopedEmployees.Count, totalStaff, palette[0])
+        ];
 
         _recentScans = _scopedAttendance
             .Take(10)
@@ -122,9 +121,9 @@ public class DashboardControl : UserControl
         decimal estGross = _scopedEmployees
             .Where(e => e.Status.Equals("Active", StringComparison.OrdinalIgnoreCase))
             .Sum(e => e.BasicSalary + e.Allowances);
-        string scopeLabel = SessionContext.IsSupervisor && !string.IsNullOrWhiteSpace(SessionContext.AssignedDepartmentsDisplay)
-            ? SessionContext.AssignedDepartmentsDisplay
-            : "Across 4 MCT companies";
+        string scopeLabel = AppSession.IsSupervisor && !string.IsNullOrWhiteSpace(AppSession.ActiveCompanyName)
+            ? $"{AppSession.ActiveCompanyName} only"
+            : "Active company scope";
 
         kpiGrid.Controls.Add(new StatCard
         {

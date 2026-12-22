@@ -112,7 +112,7 @@ public sealed class AuthenticationServiceTests : IDisposable
         Assert.Equal(admin.EmployeeId, result.User!.EmployeeId);
         Assert.Equal("admin@mct.local", result.User.Email);
         Assert.True(result.User.IsAdmin);
-        Assert.Contains(admin.CompanyId, result.User.AssignedCompanyIds);
+        Assert.Contains(admin.CompanyId!.Value, result.User.AssignedCompanyIds);
 
         await using var db = CreateContext();
         var session = await db.AuthSessions.SingleAsync();

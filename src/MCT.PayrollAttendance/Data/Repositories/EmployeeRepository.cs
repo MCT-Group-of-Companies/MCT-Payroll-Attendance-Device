@@ -16,14 +16,25 @@ public sealed class EmployeeRepository
         _contextFactory = contextFactory ?? DbContextFactory.Create;
     }
 
-    public async Task<IReadOnlyList<EmployeeRecord>> GetAllAsync(CancellationToken ct = default)
+    public Task<IReadOnlyList<EmployeeRecord>> GetAllAsync(CancellationToken ct = default) =>
+        GetAllAsync(null, ct);
+
+    public async Task<IReadOnlyList<EmployeeRecord>> GetAllAsync(long? companyId, CancellationToken ct = default)
     {
         await using var db = _contextFactory();
-        var entities = await db.Employees
+        var query = db.Employees
             .AsNoTracking()
             .Include(e => e.Company)
             .Include(e => e.Salary)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
+            .Where(e => e.Role == AuthRepository.RoleEmployee);
+
+        if (companyId.HasValue)
+        {
+            query = query.Where(e => e.CompanyId == companyId.Value);
+        }
+
+        var entities = await query
             .OrderBy(e => e.EmployeeCode)
             .ToListAsync(ct);
 
@@ -38,7 +49,7 @@ public sealed class EmployeeRepository
             .Include(e => e.Company)
             .Include(e => e.Salary)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
-            .FirstOrDefaultAsync(e => e.EmployeeCode == employeeCode, ct);
+            .FirstOrDefaultAsync(e => e.Role == AuthRepository.RoleEmployee && e.EmployeeCode == employeeCode, ct);
 
         return entity is null ? null : MapToRecord(entity);
     }
@@ -136,7 +147,7 @@ public sealed class EmployeeRepository
             EmployeeId: e.EmployeeCode,
             Initials: initials,
             FullName: e.EmployeeName,
-            Company: e.Company.CompanyName,
+            Company: e.Company?.CompanyName ?? "Unassigned",
             Department: e.Department ?? "General",
             Position: e.Salary?.SalaryType == "DAILY" ? "Daily Staff" : "Staff",
             EmploymentType: "Regular",

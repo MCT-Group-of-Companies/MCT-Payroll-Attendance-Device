@@ -41,4 +41,5 @@ public class AuditLogEntity
     public DateTimeOffset CreatedAt { get; set; }
 
     public EmployeeEntity? Employee { get; set; }
+    public CompanyEntity? Company { get; set; }
 }

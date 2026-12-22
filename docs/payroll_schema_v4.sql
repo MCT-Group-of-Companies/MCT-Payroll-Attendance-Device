@@ -22,7 +22,7 @@ CREATE TABLE companies (
 -- Transfer history is kept in audit_logs.
 CREATE TABLE employees (
     employee_id     BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    company_id      BIGINT       NOT NULL REFERENCES companies(company_id),
+    company_id      BIGINT       REFERENCES companies(company_id) ON DELETE SET NULL,
     employee_code   VARCHAR(50)  NOT NULL UNIQUE,   -- matched against the Excel import
     employee_name   VARCHAR(100) NOT NULL,
     employee_email  VARCHAR(100),
@@ -55,7 +55,7 @@ CREATE UNIQUE INDEX ux_employees_email
 -- Multi-company management access for ADMIN and SUPERVISOR employees.
 CREATE TABLE employee_companies (
     employee_id  BIGINT      NOT NULL REFERENCES employees(employee_id) ON DELETE CASCADE,
-    company_id   BIGINT      NOT NULL REFERENCES companies(company_id),
+    company_id   BIGINT      NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (employee_id, company_id)
 );
@@ -95,7 +95,7 @@ CREATE INDEX ix_password_reset_tokens_employee_expires
 -- basic_salary = monthly salary if MONTHLY, daily rate if DAILY.
 CREATE TABLE employee_salaries (
     salary_info_id  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    employee_id     BIGINT        NOT NULL UNIQUE REFERENCES employees(employee_id),
+    employee_id     BIGINT        NOT NULL UNIQUE REFERENCES employees(employee_id) ON DELETE CASCADE,
     salary_type     VARCHAR(50)   NOT NULL DEFAULT 'MONTHLY'
                     CHECK (salary_type IN ('MONTHLY','DAILY')),
     basic_salary    NUMERIC(15,2) NOT NULL CHECK (basic_salary >= 0),
@@ -193,7 +193,7 @@ CREATE TABLE payroll_settings (
 -- ---------------------------------------------------------------------
 CREATE TABLE employee_allowances (
     allowance_id    BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    employee_id     BIGINT        NOT NULL REFERENCES employees(employee_id),
+    employee_id     BIGINT        NOT NULL REFERENCES employees(employee_id) ON DELETE CASCADE,
     item_type_id    BIGINT        NOT NULL REFERENCES payroll_item_types(item_type_id),
     amount          NUMERIC(15,2) NOT NULL CHECK (amount >= 0),
     effective_date  DATE          NOT NULL,
@@ -208,7 +208,7 @@ CREATE INDEX ix_employee_allowances_employee ON employee_allowances (employee_id
 -- Loans, cash advances and other company deductions (item_type_id says which).
 CREATE TABLE employee_deductions (
     deduction_id               BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    employee_id                BIGINT        NOT NULL REFERENCES employees(employee_id),
+    employee_id                BIGINT        NOT NULL REFERENCES employees(employee_id) ON DELETE CASCADE,
     item_type_id               BIGINT        NOT NULL REFERENCES payroll_item_types(item_type_id),
     total_amount               NUMERIC(15,2) NOT NULL CHECK (total_amount > 0),
     installment_amount         NUMERIC(15,2) NOT NULL CHECK (installment_amount > 0),
@@ -220,7 +220,7 @@ CREATE TABLE employee_deductions (
     status                     VARCHAR(50)   NOT NULL DEFAULT 'ACTIVE'
                                CHECK (status IN ('ACTIVE','SUSPENDED','PAID','CANCELLED')),
     remarks                    VARCHAR(250),
-    created_by                 BIGINT        NOT NULL REFERENCES employees(employee_id),
+    created_by                 BIGINT        REFERENCES employees(employee_id) ON DELETE SET NULL,
     created_at                 TIMESTAMPTZ   NOT NULL DEFAULT now(),
     updated_at                 TIMESTAMPTZ   NOT NULL DEFAULT now()
 );
@@ -229,7 +229,7 @@ CREATE INDEX ix_employee_deductions_employee ON employee_deductions (employee_id
 -- One row per installment per period; payroll reads the SCHEDULED rows of a period.
 CREATE TABLE deduction_schedules (
     schedule_id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    deduction_id       BIGINT        NOT NULL REFERENCES employee_deductions(deduction_id),
+    deduction_id       BIGINT        NOT NULL REFERENCES employee_deductions(deduction_id) ON DELETE CASCADE,
     payroll_period_id  BIGINT        NOT NULL REFERENCES payroll_periods(payroll_period_id),
     amount             NUMERIC(15,2) NOT NULL CHECK (amount > 0),
     status             VARCHAR(50)   NOT NULL DEFAULT 'SCHEDULED'
@@ -246,12 +246,12 @@ CREATE INDEX ix_deduction_schedules_pending
 -- ---------------------------------------------------------------------
 CREATE TABLE attendance_files (
     attendance_file_id  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    company_id          BIGINT       NOT NULL REFERENCES companies(company_id),
+    company_id          BIGINT       NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
     payroll_period_id   BIGINT       NOT NULL REFERENCES payroll_periods(payroll_period_id),
     file_name           VARCHAR(250) NOT NULL,
     status              VARCHAR(50)  NOT NULL DEFAULT 'UPLOADED'
                         CHECK (status IN ('UPLOADED','COMMITTED','CANCELLED')),
-    uploaded_by         BIGINT       NOT NULL REFERENCES employees(employee_id),
+    uploaded_by         BIGINT       REFERENCES employees(employee_id) ON DELETE SET NULL,
     uploaded_at         TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
 CREATE INDEX ix_attendance_files_company_period ON attendance_files (company_id, payroll_period_id);
@@ -266,7 +266,7 @@ CREATE TABLE attendance_imports (
     days_worked          NUMERIC(3,2),
     overtime_hours       NUMERIC(7,2),
     undertime_hours      NUMERIC(7,2),
-    matched_employee_id  BIGINT        REFERENCES employees(employee_id),   -- NULL = unmatched
+    matched_employee_id  BIGINT        REFERENCES employees(employee_id) ON DELETE SET NULL,   -- NULL = unmatched
     status               VARCHAR(50)   NOT NULL DEFAULT 'PENDING'
                          CHECK (status IN ('PENDING','VALID','ERROR','COMMITTED')),
     error_message        VARCHAR(250)
@@ -279,8 +279,8 @@ CREATE INDEX ix_attendance_imports_file ON attendance_imports (attendance_file_i
 --   import_id IS NULL    -> entered or corrected manually
 CREATE TABLE attendance (
     attendance_id      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    employee_id        BIGINT        NOT NULL REFERENCES employees(employee_id),
-    company_id         BIGINT        NOT NULL REFERENCES companies(company_id),
+    employee_id        BIGINT        NOT NULL REFERENCES employees(employee_id) ON DELETE CASCADE,
+    company_id         BIGINT        NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
     attendance_date    DATE          NOT NULL,
     attendance_status  VARCHAR(50)   NOT NULL
                        CHECK (attendance_status IN ('PRESENT','ABSENT','HALF_DAY','UNCONFIRMED')),
@@ -291,7 +291,7 @@ CREATE TABLE attendance (
     late_minutes       INTEGER       NOT NULL DEFAULT 0 CHECK (late_minutes >= 0),
     import_id          BIGINT        REFERENCES attendance_imports(import_id) ON DELETE SET NULL,
     remarks            VARCHAR(250),
-    recorded_by        BIGINT        NOT NULL REFERENCES employees(employee_id),
+    recorded_by        BIGINT        REFERENCES employees(employee_id) ON DELETE SET NULL,
     created_at         TIMESTAMPTZ   NOT NULL DEFAULT now(),
     updated_at         TIMESTAMPTZ   NOT NULL DEFAULT now(),
     UNIQUE (employee_id, attendance_date)
@@ -304,7 +304,7 @@ CREATE INDEX ix_attendance_company_date ON attendance (company_id, attendance_da
 -- ---------------------------------------------------------------------
 CREATE TABLE payrolls (
     payroll_id                  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    company_id                  BIGINT        NOT NULL REFERENCES companies(company_id),
+    company_id                  BIGINT        NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
     payroll_period_id           BIGINT        NOT NULL REFERENCES payroll_periods(payroll_period_id),
     status                      VARCHAR(50)   NOT NULL DEFAULT 'DRAFT'
                                 CHECK (status IN ('DRAFT','FOR_REVIEW','APPROVED','DISTRIBUTED')),
@@ -313,24 +313,23 @@ CREATE TABLE payrolls (
     total_deductions            NUMERIC(15,2) NOT NULL DEFAULT 0,
     total_net_salary            NUMERIC(15,2) NOT NULL DEFAULT 0,
     total_employer_contribution NUMERIC(15,2) NOT NULL DEFAULT 0,
-    created_by                  BIGINT        NOT NULL REFERENCES employees(employee_id),
+    created_by                  BIGINT        REFERENCES employees(employee_id) ON DELETE SET NULL,
     created_at                  TIMESTAMPTZ   NOT NULL DEFAULT now(),
     submitted_at                TIMESTAMPTZ,
-    approved_by                 BIGINT        REFERENCES employees(employee_id),  -- cleared if edited after approval
+    approved_by                 BIGINT        REFERENCES employees(employee_id) ON DELETE SET NULL,  -- cleared if edited after approval
     approved_at                 TIMESTAMPTZ,
-    distributed_by              BIGINT        REFERENCES employees(employee_id),
+    distributed_by              BIGINT        REFERENCES employees(employee_id) ON DELETE SET NULL,
     distributed_at              TIMESTAMPTZ,
     updated_at                  TIMESTAMPTZ   NOT NULL DEFAULT now(),
     UNIQUE (company_id, payroll_period_id),
-    CHECK (status <> 'APPROVED'    OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)),
-    CHECK (status <> 'DISTRIBUTED' OR (approved_by IS NOT NULL AND distributed_by IS NOT NULL
-                                       AND distributed_at IS NOT NULL))
+    CONSTRAINT ck_payrolls_approved_at CHECK (status <> 'APPROVED' OR approved_at IS NOT NULL),
+    CONSTRAINT ck_payrolls_distributed_at CHECK (status <> 'DISTRIBUTED' OR (approved_at IS NOT NULL AND distributed_at IS NOT NULL))
 );
 
 CREATE TABLE payroll_details (
     payroll_detail_id  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    payroll_id         BIGINT        NOT NULL REFERENCES payrolls(payroll_id),
-    employee_id        BIGINT        NOT NULL REFERENCES employees(employee_id),
+    payroll_id         BIGINT        NOT NULL REFERENCES payrolls(payroll_id) ON DELETE CASCADE,
+    employee_id        BIGINT        NOT NULL REFERENCES employees(employee_id) ON DELETE CASCADE,
     basic_salary       NUMERIC(15,2) NOT NULL DEFAULT 0,
     total_allowances   NUMERIC(15,2) NOT NULL DEFAULT 0,
     total_overtime     NUMERIC(15,2) NOT NULL DEFAULT 0,
@@ -351,16 +350,16 @@ CREATE INDEX ix_payroll_details_employee ON payroll_details (employee_id);  -- p
 -- amount > 0 increases pay, amount < 0 decreases it.
 CREATE TABLE payroll_adjustments (
     adjustment_id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    employee_id               BIGINT        NOT NULL REFERENCES employees(employee_id),
-    origin_payroll_detail_id  BIGINT        NOT NULL REFERENCES payroll_details(payroll_detail_id),
+    employee_id               BIGINT        NOT NULL REFERENCES employees(employee_id) ON DELETE CASCADE,
+    origin_payroll_detail_id  BIGINT        NOT NULL REFERENCES payroll_details(payroll_detail_id) ON DELETE CASCADE,
     adjustment_type           VARCHAR(50)   NOT NULL
                               CHECK (adjustment_type IN ('ATTENDANCE','SALARY','OTHER')),
     amount                    NUMERIC(15,2) NOT NULL CHECK (amount <> 0),
     reason                    VARCHAR(250)  NOT NULL,
     status                    VARCHAR(50)   NOT NULL DEFAULT 'PENDING'
                               CHECK (status IN ('PENDING','APPLIED','CANCELLED')),
-    applied_payroll_id        BIGINT        REFERENCES payrolls(payroll_id),
-    created_by                BIGINT        NOT NULL REFERENCES employees(employee_id),
+    applied_payroll_id        BIGINT        REFERENCES payrolls(payroll_id) ON DELETE SET NULL,
+    created_by                BIGINT        REFERENCES employees(employee_id) ON DELETE SET NULL,
     created_at                TIMESTAMPTZ   NOT NULL DEFAULT now(),
     updated_at                TIMESTAMPTZ   NOT NULL DEFAULT now(),
     CHECK (status <> 'APPLIED' OR applied_payroll_id IS NOT NULL)
@@ -375,11 +374,11 @@ CREATE INDEX ix_payroll_adjustments_pending
 -- check_adjustment_item, which keeps item type and amount in line with the adjustment).
 CREATE TABLE payroll_items (
     payroll_item_id    BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    payroll_detail_id  BIGINT        NOT NULL REFERENCES payroll_details(payroll_detail_id),
+    payroll_detail_id  BIGINT        NOT NULL REFERENCES payroll_details(payroll_detail_id) ON DELETE CASCADE,
     item_type_id       BIGINT        NOT NULL REFERENCES payroll_item_types(item_type_id),
     amount             NUMERIC(15,2) NOT NULL CHECK (amount >= 0),
-    schedule_id        BIGINT        REFERENCES deduction_schedules(schedule_id),
-    adjustment_id      BIGINT        REFERENCES payroll_adjustments(adjustment_id),
+    schedule_id        BIGINT        REFERENCES deduction_schedules(schedule_id) ON DELETE SET NULL,
+    adjustment_id      BIGINT        REFERENCES payroll_adjustments(adjustment_id) ON DELETE CASCADE,
     remarks            VARCHAR(250),
     created_at         TIMESTAMPTZ   NOT NULL DEFAULT now()
 );
@@ -393,8 +392,8 @@ CREATE UNIQUE INDEX ux_payroll_items_adjustment ON payroll_items (adjustment_id)
 -- ---------------------------------------------------------------------
 CREATE TABLE audit_logs (
     audit_id     BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    employee_id  BIGINT       REFERENCES employees(employee_id),
-    company_id   BIGINT       REFERENCES companies(company_id),
+    employee_id  BIGINT       REFERENCES employees(employee_id) ON DELETE SET NULL,
+    company_id   BIGINT       REFERENCES companies(company_id) ON DELETE SET NULL,
     module       VARCHAR(50)  NOT NULL,        -- e.g. 'PAYROLL','ATTENDANCE','CONFIG'
     action       VARCHAR(50)  NOT NULL,        -- e.g. 'CREATE','UPDATE','APPROVE','DISTRIBUTE'
     table_name   VARCHAR(100) NOT NULL,
@@ -429,9 +428,23 @@ BEGIN
     END LOOP;
 END $$;
 
--- Audit logs are append-only (FR-AUD-004)
+-- Audit logs are append-only (FR-AUD-004); allow FK ON DELETE SET NULL only during cascade delete transactions.
 CREATE FUNCTION block_audit_changes() RETURNS trigger AS $$
 BEGIN
+    IF TG_OP = 'UPDATE'
+       AND current_setting('app.allow_cascade_delete', true) = 'on'
+       AND NEW.audit_id = OLD.audit_id
+       AND NEW.module = OLD.module
+       AND NEW.action = OLD.action
+       AND NEW.table_name = OLD.table_name
+       AND NEW.record_id IS NOT DISTINCT FROM OLD.record_id
+       AND NEW.old_values IS NOT DISTINCT FROM OLD.old_values
+       AND NEW.new_values IS NOT DISTINCT FROM OLD.new_values
+       AND NEW.created_at = OLD.created_at
+       AND (NEW.employee_id IS NULL OR NEW.employee_id = OLD.employee_id)
+       AND (NEW.company_id IS NULL OR NEW.company_id = OLD.company_id) THEN
+        RETURN NEW;
+    END IF;
     RAISE EXCEPTION 'audit_logs is append-only';
 END $$ LANGUAGE plpgsql;
 
@@ -449,6 +462,23 @@ CREATE TRIGGER trg_audit_logs_immutable
 -- ---------------------------------------------------------------------
 CREATE FUNCTION guard_payroll() RETURNS trigger AS $$
 BEGIN
+    IF TG_OP = 'DELETE' AND current_setting('app.allow_cascade_delete', true) = 'on' THEN
+        RETURN OLD;
+    END IF;
+
+    IF TG_OP = 'UPDATE'
+       AND current_setting('app.allow_cascade_delete', true) = 'on'
+       AND NEW.status = OLD.status
+       AND NEW.total_employees = OLD.total_employees
+       AND NEW.total_gross_salary = OLD.total_gross_salary
+       AND NEW.total_deductions = OLD.total_deductions
+       AND NEW.total_net_salary = OLD.total_net_salary
+       AND NEW.total_employer_contribution = OLD.total_employer_contribution
+       AND NEW.approved_at IS NOT DISTINCT FROM OLD.approved_at
+       AND NEW.distributed_at IS NOT DISTINCT FROM OLD.distributed_at THEN
+        RETURN NEW;
+    END IF;
+
     IF TG_OP = 'INSERT' THEN
         IF NEW.status <> 'DRAFT' THEN
             RAISE EXCEPTION 'A new payroll must start as DRAFT';
@@ -485,6 +515,19 @@ DECLARE
     pid  BIGINT;
     st   VARCHAR(50);
 BEGIN
+    IF current_setting('app.allow_cascade_delete', true) = 'on' THEN
+        IF TG_OP = 'DELETE' THEN
+            RETURN OLD;
+        END IF;
+        IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'payroll_items'
+           AND NEW.payroll_detail_id = OLD.payroll_detail_id
+           AND NEW.item_type_id = OLD.item_type_id
+           AND NEW.amount = OLD.amount
+           AND NEW.schedule_id IS NULL THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+
     IF TG_TABLE_NAME = 'payroll_details' THEN
         IF TG_OP <> 'INSERT' THEN pids := pids || OLD.payroll_id; END IF;
         IF TG_OP <> 'DELETE' THEN pids := pids || NEW.payroll_id; END IF;
@@ -516,6 +559,10 @@ END $$ LANGUAGE plpgsql;
 -- (Mark schedules DEDUCTED before the payroll is flipped to DISTRIBUTED.)
 CREATE FUNCTION guard_deduction_schedule() RETURNS trigger AS $$
 BEGIN
+    IF TG_OP = 'DELETE' AND current_setting('app.allow_cascade_delete', true) = 'on' THEN
+        RETURN OLD;
+    END IF;
+
     IF EXISTS (SELECT 1
                FROM payroll_items i
                JOIN payroll_details d ON d.payroll_detail_id = i.payroll_detail_id
@@ -532,6 +579,21 @@ END $$ LANGUAGE plpgsql;
 CREATE FUNCTION guard_payroll_adjustment() RETURNS trigger AS $$
 DECLARE st VARCHAR(50);
 BEGIN
+    IF current_setting('app.allow_cascade_delete', true) = 'on' THEN
+        IF TG_OP = 'DELETE' THEN
+            RETURN OLD;
+        END IF;
+        IF TG_OP = 'UPDATE'
+           AND NEW.employee_id = OLD.employee_id
+           AND NEW.origin_payroll_detail_id = OLD.origin_payroll_detail_id
+           AND NEW.amount = OLD.amount
+           AND NEW.status = OLD.status
+           AND (NEW.applied_payroll_id IS NULL OR NEW.applied_payroll_id = OLD.applied_payroll_id)
+           AND (NEW.created_by IS NULL OR NEW.created_by = OLD.created_by) THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+
     IF TG_OP <> 'INSERT' THEN
         IF OLD.applied_payroll_id IS NOT NULL THEN
             SELECT status INTO st FROM payrolls WHERE payroll_id = OLD.applied_payroll_id;

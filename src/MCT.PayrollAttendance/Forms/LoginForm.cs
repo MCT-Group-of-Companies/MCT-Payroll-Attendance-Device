@@ -446,7 +446,6 @@ public class LoginForm : Form
             }
 
             AppSession.SetSession(result.User, result.SessionToken);
-            SessionContext.SetCurrentUser(BuildSessionUserRecord(result.User));
             DialogResult = DialogResult.OK;
             Close();
         }
@@ -462,41 +461,6 @@ public class LoginForm : Form
                 SetAuthenticatingState(false);
             }
         }
-    }
-
-    private static UserAccountRecord BuildSessionUserRecord(AuthenticatedUser user)
-    {
-        if (user.IsAdmin)
-        {
-            return new UserAccountRecord(
-                $"EMP-{user.EmployeeId}",
-                user.FullName,
-                user.Email,
-                string.Empty,
-                UserRole.Admin,
-                [],
-                PayrollModules.AllKeys,
-                true,
-                DateTime.Now);
-        }
-
-        UserAccountRecord? matched = AdminStore.Shared.GetAccounts()
-            .FirstOrDefault(a => a.Email.Equals(user.Email, StringComparison.OrdinalIgnoreCase));
-        if (matched is not null)
-        {
-            return matched with { FullName = user.FullName, Email = user.Email };
-        }
-
-        return new UserAccountRecord(
-            $"EMP-{user.EmployeeId}",
-            user.FullName,
-            user.Email,
-            string.Empty,
-            UserRole.Supervisor,
-            [],
-            PayrollModules.AllKeys,
-            true,
-            DateTime.Now);
     }
 
     private void SetAuthenticatingState(bool isAuthenticating)

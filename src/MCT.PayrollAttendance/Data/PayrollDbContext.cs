@@ -243,22 +243,194 @@ public sealed class PayrollDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(a => a.EmployeeId);
 
+            entity.HasOne(a => a.Company)
+                .WithMany()
+                .HasForeignKey(a => a.CompanyId);
+
             entity.HasIndex(a => new { a.EmployeeId, a.CreatedAt })
                 .HasDatabaseName("ix_audit_logs_employee");
         });
 
-        // Enforce RESTRICT by default across all relationships, matching payroll_schema_v4.sql.
+        // Enforce RESTRICT by default across all relationships, then apply explicit CASCADE / SET NULL per spec 0003.
         foreach (var fk in modelBuilder.Model.GetEntityTypes().SelectMany(e => e.GetForeignKeys()))
         {
             fk.DeleteBehavior = DeleteBehavior.Restrict;
         }
 
-        // Explicit non-RESTRICT delete behaviors per payroll_schema_v4.sql.
+        // Explicit CASCADE and SET NULL delete behaviors per docs/migrations/v5_to_v6_authorization_and_cascades.sql.
+        modelBuilder.Entity<EmployeeEntity>()
+            .HasOne(e => e.Company)
+            .WithMany(c => c.Employees)
+            .HasForeignKey(e => e.CompanyId)
+            .OnDelete(DeleteBehavior.SetNull);
+
         modelBuilder.Entity<EmployeeCompanyEntity>()
             .HasOne(ec => ec.Employee)
             .WithMany(e => e.EmployeeCompanies)
             .HasForeignKey(ec => ec.EmployeeId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<EmployeeCompanyEntity>()
+            .HasOne(ec => ec.Company)
+            .WithMany(c => c.EmployeeCompanies)
+            .HasForeignKey(ec => ec.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<EmployeeSalaryEntity>()
+            .HasOne(s => s.Employee)
+            .WithOne(e => e.Salary)
+            .HasForeignKey<EmployeeSalaryEntity>(s => s.EmployeeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<EmployeeAllowanceEntity>()
+            .HasOne(a => a.Employee)
+            .WithMany(e => e.Allowances)
+            .HasForeignKey(a => a.EmployeeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<EmployeeDeductionEntity>()
+            .HasOne(d => d.Employee)
+            .WithMany(e => e.Deductions)
+            .HasForeignKey(d => d.EmployeeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<EmployeeDeductionEntity>()
+            .HasOne(d => d.CreatedByEmployee)
+            .WithMany()
+            .HasForeignKey(d => d.CreatedBy)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<DeductionScheduleEntity>()
+            .HasOne(s => s.Deduction)
+            .WithMany(d => d.Schedules)
+            .HasForeignKey(s => s.DeductionId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<AttendanceFileEntity>()
+            .HasOne(f => f.Company)
+            .WithMany()
+            .HasForeignKey(f => f.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<AttendanceFileEntity>()
+            .HasOne(f => f.UploadedByEmployee)
+            .WithMany()
+            .HasForeignKey(f => f.UploadedBy)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<AttendanceImportEntity>()
+            .HasOne(i => i.AttendanceFile)
+            .WithMany(f => f.Imports)
+            .HasForeignKey(i => i.AttendanceFileId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<AttendanceImportEntity>()
+            .HasOne(i => i.MatchedEmployee)
+            .WithMany()
+            .HasForeignKey(i => i.MatchedEmployeeId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<AttendanceEntity>()
+            .HasOne(a => a.Employee)
+            .WithMany(e => e.AttendanceRecords)
+            .HasForeignKey(a => a.EmployeeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<AttendanceEntity>()
+            .HasOne(a => a.Company)
+            .WithMany()
+            .HasForeignKey(a => a.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<AttendanceEntity>()
+            .HasOne(a => a.Import)
+            .WithMany()
+            .HasForeignKey(a => a.ImportId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<AttendanceEntity>()
+            .HasOne(a => a.RecordedByEmployee)
+            .WithMany()
+            .HasForeignKey(a => a.RecordedBy)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<PayrollEntity>()
+            .HasOne(p => p.Company)
+            .WithMany()
+            .HasForeignKey(p => p.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollEntity>()
+            .HasOne(p => p.CreatedByEmployee)
+            .WithMany()
+            .HasForeignKey(p => p.CreatedBy)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<PayrollEntity>()
+            .HasOne(p => p.ApprovedByEmployee)
+            .WithMany()
+            .HasForeignKey(p => p.ApprovedBy)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<PayrollEntity>()
+            .HasOne(p => p.DistributedByEmployee)
+            .WithMany()
+            .HasForeignKey(p => p.DistributedBy)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<PayrollDetailEntity>()
+            .HasOne(d => d.Payroll)
+            .WithMany(p => p.Details)
+            .HasForeignKey(d => d.PayrollId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollDetailEntity>()
+            .HasOne(d => d.Employee)
+            .WithMany()
+            .HasForeignKey(d => d.EmployeeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollItemEntity>()
+            .HasOne(i => i.PayrollDetail)
+            .WithMany(d => d.Items)
+            .HasForeignKey(i => i.PayrollDetailId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollItemEntity>()
+            .HasOne(i => i.Schedule)
+            .WithMany()
+            .HasForeignKey(i => i.ScheduleId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<PayrollItemEntity>()
+            .HasOne(i => i.Adjustment)
+            .WithMany()
+            .HasForeignKey(i => i.AdjustmentId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollAdjustmentEntity>()
+            .HasOne(a => a.Employee)
+            .WithMany()
+            .HasForeignKey(a => a.EmployeeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollAdjustmentEntity>()
+            .HasOne(a => a.OriginPayrollDetail)
+            .WithMany()
+            .HasForeignKey(a => a.OriginPayrollDetailId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollAdjustmentEntity>()
+            .HasOne(a => a.AppliedPayroll)
+            .WithMany()
+            .HasForeignKey(a => a.AppliedPayrollId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<PayrollAdjustmentEntity>()
+            .HasOne(a => a.CreatedByEmployee)
+            .WithMany()
+            .HasForeignKey(a => a.CreatedBy)
+            .OnDelete(DeleteBehavior.SetNull);
 
         modelBuilder.Entity<AuthSessionEntity>()
             .HasOne(s => s.Employee)
@@ -272,16 +444,16 @@ public sealed class PayrollDbContext : DbContext
             .HasForeignKey(t => t.EmployeeId)
             .OnDelete(DeleteBehavior.Cascade);
 
-        modelBuilder.Entity<AttendanceImportEntity>()
-            .HasOne(i => i.AttendanceFile)
-            .WithMany(f => f.Imports)
-            .HasForeignKey(i => i.AttendanceFileId)
-            .OnDelete(DeleteBehavior.Cascade);
-
-        modelBuilder.Entity<AttendanceEntity>()
-            .HasOne(a => a.Import)
+        modelBuilder.Entity<AuditLogEntity>()
+            .HasOne(a => a.Employee)
             .WithMany()
-            .HasForeignKey(a => a.ImportId)
+            .HasForeignKey(a => a.EmployeeId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<AuditLogEntity>()
+            .HasOne(a => a.Company)
+            .WithMany()
+            .HasForeignKey(a => a.CompanyId)
             .OnDelete(DeleteBehavior.SetNull);
     }
 }

@@ -121,33 +121,33 @@ public class DbContextModelTests
 
         var expectedEmployeeFks = new (string Table, string Column, string PrincipalColumn, DeleteBehavior DeleteBehavior)[]
         {
-            ("attendance", "employee_id", "employee_id", DeleteBehavior.Restrict),
-            ("attendance", "recorded_by", "employee_id", DeleteBehavior.Restrict),
-            ("attendance_files", "uploaded_by", "employee_id", DeleteBehavior.Restrict),
-            ("attendance_imports", "matched_employee_id", "employee_id", DeleteBehavior.Restrict),
-            ("audit_logs", "employee_id", "employee_id", DeleteBehavior.Restrict),
+            ("attendance", "employee_id", "employee_id", DeleteBehavior.Cascade),
+            ("attendance", "recorded_by", "employee_id", DeleteBehavior.SetNull),
+            ("attendance_files", "uploaded_by", "employee_id", DeleteBehavior.SetNull),
+            ("attendance_imports", "matched_employee_id", "employee_id", DeleteBehavior.SetNull),
+            ("audit_logs", "employee_id", "employee_id", DeleteBehavior.SetNull),
             ("auth_sessions", "employee_id", "employee_id", DeleteBehavior.Cascade),
-            ("employee_allowances", "employee_id", "employee_id", DeleteBehavior.Restrict),
+            ("employee_allowances", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("employee_companies", "employee_id", "employee_id", DeleteBehavior.Cascade),
-            ("employee_deductions", "created_by", "employee_id", DeleteBehavior.Restrict),
-            ("employee_deductions", "employee_id", "employee_id", DeleteBehavior.Restrict),
-            ("employee_salaries", "employee_id", "employee_id", DeleteBehavior.Restrict),
+            ("employee_deductions", "created_by", "employee_id", DeleteBehavior.SetNull),
+            ("employee_deductions", "employee_id", "employee_id", DeleteBehavior.Cascade),
+            ("employee_salaries", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("password_reset_tokens", "employee_id", "employee_id", DeleteBehavior.Cascade),
-            ("payroll_adjustments", "created_by", "employee_id", DeleteBehavior.Restrict),
-            ("payroll_adjustments", "employee_id", "employee_id", DeleteBehavior.Restrict),
-            ("payroll_details", "employee_id", "employee_id", DeleteBehavior.Restrict),
-            ("payrolls", "approved_by", "employee_id", DeleteBehavior.Restrict),
-            ("payrolls", "created_by", "employee_id", DeleteBehavior.Restrict),
-            ("payrolls", "distributed_by", "employee_id", DeleteBehavior.Restrict),
+            ("payroll_adjustments", "created_by", "employee_id", DeleteBehavior.SetNull),
+            ("payroll_adjustments", "employee_id", "employee_id", DeleteBehavior.Cascade),
+            ("payroll_details", "employee_id", "employee_id", DeleteBehavior.Cascade),
+            ("payrolls", "approved_by", "employee_id", DeleteBehavior.SetNull),
+            ("payrolls", "created_by", "employee_id", DeleteBehavior.SetNull),
+            ("payrolls", "distributed_by", "employee_id", DeleteBehavior.SetNull),
         };
 
         Assert.Equal(18, employeeFks.Count);
         Assert.Equal(expectedEmployeeFks, employeeFks);
 
-        // Verify non-RESTRICT exceptions across the entire model
-        var nonRestrictFks = entityTypes
+        // Verify employees.company_id is nullable and ON DELETE SET NULL, and audit_logs.company_id is ON DELETE SET NULL.
+        var companyFks = entityTypes
             .SelectMany(e => e.GetForeignKeys())
-            .Where(fk => fk.DeleteBehavior != DeleteBehavior.Restrict)
+            .Where(fk => fk.PrincipalEntityType.GetTableName() == "companies")
             .Select(fk => (
                 Table: fk.DeclaringEntityType.GetTableName()!,
                 Column: string.Join(",", fk.Properties.Select(p => p.GetColumnName())),
@@ -159,13 +159,17 @@ public class DbContextModelTests
         Assert.Equal(
             new[]
             {
-                ("attendance", "import_id", DeleteBehavior.SetNull),
-                ("attendance_imports", "attendance_file_id", DeleteBehavior.Cascade),
-                ("auth_sessions", "employee_id", DeleteBehavior.Cascade),
-                ("employee_companies", "employee_id", DeleteBehavior.Cascade),
-                ("password_reset_tokens", "employee_id", DeleteBehavior.Cascade),
+                ("attendance", "company_id", DeleteBehavior.Cascade),
+                ("attendance_files", "company_id", DeleteBehavior.Cascade),
+                ("audit_logs", "company_id", DeleteBehavior.SetNull),
+                ("employee_companies", "company_id", DeleteBehavior.Cascade),
+                ("employees", "company_id", DeleteBehavior.SetNull),
+                ("payrolls", "company_id", DeleteBehavior.Cascade),
             },
-            nonRestrictFks);
+            companyFks);
+
+        var employeesCompanyProp = entityTypes.Single(e => e.GetTableName() == "employees").FindProperty(nameof(EmployeeEntity.CompanyId))!;
+        Assert.True(employeesCompanyProp.IsNullable);
     }
 
     [Fact]
@@ -209,34 +213,39 @@ public class DbContextModelTests
     }
 
     [Theory]
-    [InlineData("ACTIVE", "ADMIN", "admin@mct.local", "hash", true)]
-    [InlineData("ACTIVE", "SUPERVISOR", "sup1@mct.local", "hash", true)]
-    [InlineData("ACTIVE", "EMPLOYEE", "emp1@mct.local", "hash", false)]
-    [InlineData("ACTIVE", "EMPLOYEE", null, null, false)]
-    [InlineData("INACTIVE", "ADMIN", "admin@mct.local", "hash", false)]
-    [InlineData("RESIGNED", "SUPERVISOR", "sup1@mct.local", "hash", false)]
-    [InlineData("TERMINATED", "ADMIN", "admin@mct.local", "hash", false)]
-    [InlineData("ACTIVE", "ADMIN", null, "hash", false)]
-    [InlineData("ACTIVE", "ADMIN", "   ", "hash", false)]
-    [InlineData("ACTIVE", "SUPERVISOR", "sup1@mct.local", null, false)]
-    [InlineData("ACTIVE", "SUPERVISOR", "sup1@mct.local", "   ", false)]
+    [InlineData("ACTIVE", "ADMIN", "admin@mct.local", "hash", false, true)]
+    [InlineData("ACTIVE", "SUPERVISOR", "sup1@mct.local", "hash", true, true)]
+    [InlineData("ACTIVE", "SUPERVISOR", "sup2@mct.local", "hash", false, false)]
+    [InlineData("ACTIVE", "EMPLOYEE", "emp1@mct.local", "hash", true, false)]
+    [InlineData("ACTIVE", "EMPLOYEE", null, null, false, false)]
+    [InlineData("INACTIVE", "ADMIN", "admin@mct.local", "hash", true, false)]
+    [InlineData("RESIGNED", "SUPERVISOR", "sup1@mct.local", "hash", true, false)]
+    [InlineData("TERMINATED", "ADMIN", "admin@mct.local", "hash", true, false)]
+    [InlineData("ACTIVE", "ADMIN", null, "hash", true, false)]
+    [InlineData("ACTIVE", "ADMIN", "   ", "hash", true, false)]
+    [InlineData("ACTIVE", "SUPERVISOR", "sup1@mct.local", null, true, false)]
+    [InlineData("ACTIVE", "SUPERVISOR", "sup1@mct.local", "   ", true, false)]
     public void AuthRepository_IsEligibleForLogin_EnforcesStatusRoleAndEmailCredentials(
         string status,
         string role,
         string? email,
         string? passwordHash,
+        bool hasActiveCompany,
         bool expected)
     {
         var employee = new EmployeeEntity
         {
             EmployeeId = 1,
-            CompanyId = 1,
+            CompanyId = hasActiveCompany ? 1 : null,
             EmployeeCode = "EMP-001",
             EmployeeName = "Test User",
             EmployeeEmail = email,
             Status = status,
             Role = role,
-            PasswordHash = passwordHash
+            PasswordHash = passwordHash,
+            EmployeeCompanies = hasActiveCompany
+                ? [new EmployeeCompanyEntity { EmployeeId = 1, CompanyId = 1, Company = new CompanyEntity { CompanyId = 1, CompanyName = "MCT", IsActive = true } }]
+                : []
         };
 
         Assert.Equal(expected, AuthRepository.IsEligibleForLogin(employee));

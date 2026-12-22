@@ -75,20 +75,24 @@ public static class DatabaseSeeder
                 changed = true;
             }
 
-            bool hasCompanyLink = existing.EmployeeCompanies.Any(ec => ec.CompanyId == existing.CompanyId)
-                || await db.EmployeeCompanies.AnyAsync(
-                    ec => ec.EmployeeId == existing.EmployeeId && ec.CompanyId == existing.CompanyId,
-                    ct);
-
-            if (!hasCompanyLink)
+            if (existing.CompanyId.HasValue)
             {
-                db.EmployeeCompanies.Add(new EmployeeCompanyEntity
+                long existingCompanyId = existing.CompanyId.Value;
+                bool hasCompanyLink = existing.EmployeeCompanies.Any(ec => ec.CompanyId == existingCompanyId)
+                    || await db.EmployeeCompanies.AnyAsync(
+                        ec => ec.EmployeeId == existing.EmployeeId && ec.CompanyId == existingCompanyId,
+                        ct);
+
+                if (!hasCompanyLink)
                 {
-                    EmployeeId = existing.EmployeeId,
-                    CompanyId = existing.CompanyId,
-                    CreatedAt = DateTimeOffset.UtcNow
-                });
-                changed = true;
+                    db.EmployeeCompanies.Add(new EmployeeCompanyEntity
+                    {
+                        EmployeeId = existing.EmployeeId,
+                        CompanyId = existingCompanyId,
+                        CreatedAt = DateTimeOffset.UtcNow
+                    });
+                    changed = true;
+                }
             }
 
             if (changed)

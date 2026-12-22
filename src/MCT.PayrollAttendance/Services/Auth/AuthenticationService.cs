@@ -201,10 +201,15 @@ public sealed class AuthenticationService : IAuthenticationService
                     "Unable to record the sign in audit log. Please check the database connection and try again.");
             }
 
-            IReadOnlyList<long> assignedCompanyIds = employee.EmployeeCompanies
-                .Select(ec => ec.CompanyId)
-                .Distinct()
-                .OrderBy(id => id)
+            IReadOnlyList<AssignedCompanyInfo> assignedCompanies = employee.EmployeeCompanies
+                .Where(ec => ec.Company is not null && ec.Company.IsActive)
+                .Select(ec => new AssignedCompanyInfo(ec.CompanyId, ec.Company!.CompanyName))
+                .DistinctBy(c => c.CompanyId)
+                .OrderBy(c => c.CompanyName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            IReadOnlyList<long> assignedCompanyIds = assignedCompanies
+                .Select(c => c.CompanyId)
                 .ToList();
 
             var user = new AuthenticatedUser(
@@ -213,7 +218,8 @@ public sealed class AuthenticationService : IAuthenticationService
                 employee.EmployeeEmail!,
                 employee.Role,
                 employee.CompanyId,
-                assignedCompanyIds);
+                assignedCompanyIds,
+                assignedCompanies);
 
             return AuthResult.Success(user, rawToken);
         }

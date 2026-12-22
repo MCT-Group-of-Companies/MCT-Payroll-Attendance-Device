@@ -10,8 +10,8 @@ public class AuditLogEntity
     [Column("audit_id")]
     public long AuditId { get; set; }
 
-    [Column("user_id")]
-    public long? UserId { get; set; }
+    [Column("employee_id")]
+    public long? EmployeeId { get; set; }
 
     [Column("company_id")]
     public long? CompanyId { get; set; }
@@ -39,4 +39,6 @@ public class AuditLogEntity
 
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }
+
+    public EmployeeEntity? Employee { get; set; }
 }

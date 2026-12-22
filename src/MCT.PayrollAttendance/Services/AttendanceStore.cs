@@ -217,7 +217,7 @@ public sealed class AttendanceStore
     /// </summary>
     public async Task<bool> PersistToDatabaseAsync(
         IEnumerable<AttendanceRecord> records,
-        long recordedByUserId,
+        long recordedByEmployeeId,
         CancellationToken ct = default)
     {
         try
@@ -228,7 +228,7 @@ public sealed class AttendanceStore
             }
 
             var repo = new Data.Repositories.AttendanceRepository();
-            await repo.UpsertBatchAsync(records, recordedByUserId, ct);
+            await repo.UpsertBatchAsync(records, recordedByEmployeeId, ct);
             return true;
         }
         catch

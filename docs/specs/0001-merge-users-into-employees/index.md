@@ -1,21 +1,13 @@
 # 0001. Merge users into employees
 
 **Date**: 2026-12-22
-**Status**: Proposed
+**Status**: In Progress
 
 ## Summary
 
 This decision merges the separate `users` and `employees` database tables into a single `employees` table and drops `users`, `roles`, `permissions`, and `role_permissions`. Every person who signs into the payroll application (Admins and Supervisors) is also an employee on payroll, while regular employees stay on payroll without login credentials. All foreign keys (database links between tables) that used to point to `users` now point to `employees`, and `user_companies` becomes `employee_companies`. For building, this updates both the PostgreSQL schema file and the Entity Framework Core (EF Core, the C# database layer) models, repositories, seeder, and unit tests together.
 
-## Context
-
-The current database design in `docs/payroll_schema_v3.sql` defines `users` and `employees` as two separate tables with no link between them. `users` stores login credentials and is referenced by seven audit and action columns across payroll, attendance, deductions, adjustments, company access, and audit logs. `employees` stores payroll identity (`company_id`, `employee_code`, `employee_name`, `employee_email`, `department`, `status`) and is referenced by seven payroll and attendance tables.
-
-In the business domain, every person who logs into the desktop application (Admins and Supervisors) is an employee who also receives payroll. Regular staff receive payroll and attendance tracking but do not log into the system. Keeping two unrelated tables duplicates personal data (`full_name` versus `employee_name`, `email` versus `employee_email`, `is_active` versus `status`), creates sync bugs when an employee resigns or changes email, and prevents tying an actor's actions directly to their employee record.
-
-There is also drift between the SQL schema and the C# code. `docs/payroll_schema_v3.sql` still defines `roles`, `permissions`, `role_permissions`, and `users.role_id`, whereas `PayrollDbContext.cs` and `SecurityEntities.cs` on the current branch already simplified authorization to a single `is_admin` boolean on `users`. A single `is_admin` flag cannot distinguish between Admins and Supervisors, while keeping three separate RBAC (role based access control) tables adds complexity the current app does not use.
-
-The application is still in active development with 64 C# source files and localized data layer references (`Data/`, `AppSession.cs`, and `DbContextModelTests.cs`), making now the lowest cost point to align the schema and EF Core model.
+See [rationale.md](rationale.md) for context, options considered, and decision rationale.
 
 ## Requirements
 
@@ -35,54 +27,11 @@ The application is still in active development with 64 C# source files and local
 - **AC-7**: `DatabaseSeeder.SeedAdminAsync` is idempotent: it matches an existing admin by case insensitive `username`, `employee_email`, or `employee_code` (returning it as is while ensuring its `employee_companies` link exists), or creates a default active company (`companyName = "MCT"`), creates the initial `ADMIN` employee (`employeeCode = "ADMIN-001"`), and links them in `employee_companies`.
 - **AC-8**: Automated unit tests in `MCT.PayrollAttendance.Tests` verify the updated 20 entity `PayrollDbContext` model metadata (entity count, foreign key targets, delete behaviors, no shadow FKs, partial unique index filters, and declared `HasCheckConstraint` names) without requiring a live PostgreSQL server, alongside password hashing and auth eligibility checks.
 
-## Options considered
-
-### Option 1: Keep `users` and `employees` separate and add an optional `employee_id` link on `users`
-
-Keep both tables in place, add a nullable unique `employee_id` foreign key on `users`, and keep login and RBAC fields on `users`.
-
-**Pros**:
-- Supports non employee system accounts (such as an external IT administrator) without adding dummy payroll rows.
-- Requires fewer foreign key changes on existing actor columns (`created_by`, `approved_by`, `recorded_by`).
-
-**Cons**:
-- Duplicates name, email, and active status across two tables, creating ongoing sync bugs when an employee leaves or updates contact details.
-- Adds join complexity to every screen that manages Admins, Supervisors, and staff together.
-
-### Option 2: Merge into `employees` and drop `users`, `roles`, `permissions`, and `role_permissions`
-
-Keep `employees` as the single person table, add `role` plus nullable login columns (`username`, `password_hash`, `last_login_at`), rename `user_companies` to `employee_companies` and `audit_logs.user_id` to `audit_logs.employee_id`, and remap all actor foreign keys to `employees(employee_id)`.
-
-**Pros**:
-- Matches the business reality where 100% of login users are employees on payroll, eliminating duplicate person data and status drift.
-- Keeps all seven core payroll and attendance tables unchanged in their `employee_id` links while cleanly distinguishing `ADMIN`, `SUPERVISOR`, and `EMPLOYEE`.
-
-**Cons**:
-- Seeding the first Admin requires creating or selecting a company and assigning an `employee_code`.
-- If the business later introduces an external account that must never appear on payroll, a future change will be needed (for example a non payroll flag or separate service account).
-
-### Option 3: Merge into `users` and drop `employees`
-
-Keep `users` as the single table and move `company_id`, `employee_code`, `department`, and `status` onto `users`.
-
-**Pros**:
-- Keeps existing actor foreign keys (`created_by`, `approved_by`, `recorded_by`) and `user_companies` pointing to `users(user_id)`.
-
-**Cons**:
-- Misleading domain naming: most rows in the table are regular staff who can never log in as system users.
-- Forces renaming `employee_id` across seven core payroll and attendance tables (`employee_salaries`, `employee_allowances`, `employee_deductions`, `attendance`, `payroll_details`, `payroll_adjustments`, `attendance_imports`).
-
 ## Decision
 
 **Chosen option**: Option 2: Merge into `employees` and drop `users`, `roles`, `permissions`, and `role_permissions`
 
 Consolidate all person and login records into `employees` with a constrained `role` column (`ADMIN`, `SUPERVISOR`, `EMPLOYEE`) and nullable login credentials, replace `user_companies` with `employee_companies`, rename `audit_logs.user_id` to `audit_logs.employee_id`, and remap every actor foreign key to `employees(employee_id)`.
-
-## Rationale
-
-Every user who signs into the application (Admins and Supervisors) is also an employee on payroll, while regular employees never log in. Because every row is an employee and only a subset are login users, `employees` is the natural primary entity and avoids renaming the seven payroll and attendance tables that already depend on `employee_id`.
-
-Modeling `role` as a constrained `VARCHAR(50)` column on `employees` resolves the drift between `payroll_schema_v3.sql` and `PayrollDbContext.cs`, directly supports the Admin and Supervisor split, and removes three unused RBAC tables. Keeping `employee_companies` alongside `employees.company_id` preserves the distinction between an employee's single home payroll company and the multiple companies an Admin or Supervisor may manage.
 
 ## Feature design
 
@@ -187,11 +136,11 @@ Complete foreign key map pointing to `employees(employee_id)`:
 
 No project build approach is recorded in `AGENTS.md` or `docs/scope/`, so this plan uses end to end vertical slices (schema first, then EF Core model, then auth and seeding, then test verification).
 
-1. Create `docs/payroll_schema_v4.sql` (keeping `docs/payroll_schema_v3.sql` intact for rollback) removing `roles`, `permissions`, `role_permissions`, `users`, and `user_companies`, adding `role`, `username`, `password_hash`, `last_login_at`, `ck_employees_role_credentials`, and case insensitive partial unique indexes to `employees`, adding `employee_companies`, renaming `audit_logs.user_id` to `employee_id`, and remapping all actor foreign keys to `employees(employee_id)`; also add the optional single transaction upgrade script `docs/migrations/v3_to_v4_merge_users_into_employees.sql`, satisfies **AC-1**, **AC-2**, **AC-3**, **AC-4**, **AC-5**.
-2. Refactor EF Core entities (`CompanyEmployeeEntities.cs`, `PayrollEntities.cs`, `AttendanceEntities.cs`, `DeductionAllowanceEntities.cs`, `AuditLogEntity.cs`), remove `SecurityEntities.cs` (`UserEntity`), add `EmployeeCompanyEntity` and login properties on `EmployeeEntity`, keep existing actor scalar FK property names (`CreatedBy`, `ApprovedBy`, `DistributedBy`, `UploadedBy`, `RecordedBy`), and rename actor navigations (`*User` to `*Employee`), satisfies **AC-1**, **AC-2**, **AC-4**, **AC-5**.
-3. Update `PayrollDbContext.cs` to remove `Users` and `UserCompanies`, add `EmployeeCompanies`, declare `ck_employees_role_credentials` via `HasCheckConstraint`, configure the case insensitive partial unique indexes on `employees`, configure `employee_companies` cascade delete, and wire all actor foreign keys with explicit `.WithMany()` to `employees(employee_id)` without shadow FKs, satisfies **AC-1**, **AC-2**, **AC-3**, **AC-4**, **AC-5**.
-4. Update `AuthRepository.cs`, `AppSession.cs`, `DatabaseSeeder.cs`, `EmployeeRepository.cs`, and any UI callers of `AppSession.CurrentUser` so authentication queries `db.Employees` case insensitively with `ACTIVE` plus `ADMIN` or `SUPERVISOR` checks, `AuthenticatedUser` exposes `EmployeeId`, `Role`, `HomeCompanyId`, and `AssignedCompanyIds`, `SeedAdminAsync` idempotently seeds the default company, initial `ADMIN` employee, and `employee_companies` link, and `EmployeeRepository.UpsertAsync` normalizes blank emails to `NULL` while preserving login columns, satisfies **AC-6**, **AC-7**.
-5. Update `tests/MCT.PayrollAttendance.Tests/DbContextModelTests.cs` (and add auth and seeder unit tests) to assert the 20 entity model metadata, FK targets, zero shadow FKs, declared check constraint names, partial unique index filters, login eligibility checks, and idempotent admin seeding without requiring a live PostgreSQL instance, satisfies **AC-8**.
+- [x] 1. Create `docs/payroll_schema_v4.sql` (keeping `docs/payroll_schema_v3.sql` intact for rollback) removing `roles`, `permissions`, `role_permissions`, `users`, and `user_companies`, adding `role`, `username`, `password_hash`, `last_login_at`, `ck_employees_role_credentials`, and case insensitive partial unique indexes to `employees`, adding `employee_companies`, renaming `audit_logs.user_id` to `employee_id`, and remapping all actor foreign keys to `employees(employee_id)`; also add the optional single transaction upgrade script `docs/migrations/v3_to_v4_merge_users_into_employees.sql`, satisfies **AC-1**, **AC-2**, **AC-3**, **AC-4**, **AC-5**.
+- [x] 2. Refactor EF Core entities (`CompanyEmployeeEntities.cs`, `PayrollEntities.cs`, `AttendanceEntities.cs`, `DeductionAllowanceEntities.cs`, `AuditLogEntity.cs`), remove `SecurityEntities.cs` (`UserEntity`), add `EmployeeCompanyEntity` and login properties on `EmployeeEntity`, keep existing actor scalar FK property names (`CreatedBy`, `ApprovedBy`, `DistributedBy`, `UploadedBy`, `RecordedBy`), and rename actor navigations (`*User` to `*Employee`), satisfies **AC-1**, **AC-2**, **AC-4**, **AC-5**.
+- [x] 3. Update `PayrollDbContext.cs` to remove `Users` and `UserCompanies`, add `EmployeeCompanies`, declare `ck_employees_role_credentials` via `HasCheckConstraint`, configure the case insensitive partial unique indexes on `employees`, configure `employee_companies` cascade delete, and wire all actor foreign keys with explicit `.WithMany()` to `employees(employee_id)` without shadow FKs, satisfies **AC-1**, **AC-2**, **AC-3**, **AC-4**, **AC-5**.
+- [x] 4. Update `AuthRepository.cs`, `AppSession.cs`, `DatabaseSeeder.cs`, `EmployeeRepository.cs`, and any UI callers of `AppSession.CurrentUser` so authentication queries `db.Employees` case insensitively with `ACTIVE` plus `ADMIN` or `SUPERVISOR` checks, `AuthenticatedUser` exposes `EmployeeId`, `Role`, `HomeCompanyId`, and `AssignedCompanyIds`, `SeedAdminAsync` idempotently seeds the default company, initial `ADMIN` employee, and `employee_companies` link, and `EmployeeRepository.UpsertAsync` normalizes blank emails to `NULL` while preserving login columns, satisfies **AC-6**, **AC-7**.
+- [x] 5. Update `tests/MCT.PayrollAttendance.Tests/DbContextModelTests.cs` (and add auth and seeder unit tests) to assert the 20 entity model metadata, FK targets, zero shadow FKs, declared check constraint names, partial unique index filters, login eligibility checks, and idempotent admin seeding without requiring a live PostgreSQL instance, satisfies **AC-8**.
 
 ## Migration plan
 

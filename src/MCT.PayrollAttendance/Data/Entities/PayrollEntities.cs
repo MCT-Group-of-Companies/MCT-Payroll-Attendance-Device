@@ -61,9 +61,9 @@ public class PayrollEntity
 
     public CompanyEntity Company { get; set; } = null!;
     public PayrollPeriodEntity PayrollPeriod { get; set; } = null!;
-    public UserEntity CreatedByUser { get; set; } = null!;
-    public UserEntity? ApprovedByUser { get; set; }
-    public UserEntity? DistributedByUser { get; set; }
+    public EmployeeEntity CreatedByEmployee { get; set; } = null!;
+    public EmployeeEntity? ApprovedByEmployee { get; set; }
+    public EmployeeEntity? DistributedByEmployee { get; set; }
     public ICollection<PayrollDetailEntity> Details { get; set; } = new List<PayrollDetailEntity>();
 }
 
@@ -155,7 +155,7 @@ public class PayrollAdjustmentEntity
     public EmployeeEntity Employee { get; set; } = null!;
     public PayrollDetailEntity OriginPayrollDetail { get; set; } = null!;
     public PayrollEntity? AppliedPayroll { get; set; }
-    public UserEntity CreatedByUser { get; set; } = null!;
+    public EmployeeEntity CreatedByEmployee { get; set; } = null!;
 }
 
 [Table("payroll_items")]

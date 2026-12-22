@@ -95,7 +95,7 @@ public class EmployeeDeductionEntity
     public PayrollItemTypeEntity ItemType { get; set; } = null!;
     public PayrollPeriodEntity ReferencePeriod { get; set; } = null!;
     public PayrollPeriodEntity FirstDeductionPeriod { get; set; } = null!;
-    public UserEntity CreatedByUser { get; set; } = null!;
+    public EmployeeEntity CreatedByEmployee { get; set; } = null!;
     public ICollection<DeductionScheduleEntity> Schedules { get; set; } = new List<DeductionScheduleEntity>();
 }
 

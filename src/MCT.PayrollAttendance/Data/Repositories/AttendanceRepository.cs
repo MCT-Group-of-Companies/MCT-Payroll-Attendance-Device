@@ -48,7 +48,7 @@ public sealed class AttendanceRepository
 
     public async Task UpsertBatchAsync(
         IEnumerable<AttendanceRecord> records,
-        long recordedByUserId,
+        long recordedByEmployeeId,
         CancellationToken ct = default)
     {
         await using var db = _contextFactory();
@@ -88,7 +88,7 @@ public sealed class AttendanceRepository
                     UndertimeHours = 0m,
                     LateMinutes = Math.Max(0, rec.LateMinutes),
                     Remarks = rec.Location,
-                    RecordedBy = recordedByUserId
+                    RecordedBy = recordedByEmployeeId
                 });
             }
             else
@@ -98,7 +98,7 @@ public sealed class AttendanceRepository
                 existing.OvertimeHours = Math.Round((decimal)rec.OvertimeMinutes / 60m, 2);
                 existing.LateMinutes = Math.Max(0, rec.LateMinutes);
                 existing.Remarks = rec.Location;
-                existing.RecordedBy = recordedByUserId;
+                existing.RecordedBy = recordedByEmployeeId;
             }
         }
 

@@ -4,7 +4,7 @@ using MCT.PayrollAttendance.Data.Entities;
 namespace MCT.PayrollAttendance.Data;
 
 /// <summary>
-/// Entity Framework Core DbContext mapped 1:1 to docs/payroll_schema_v3.sql (PostgreSQL).
+/// Entity Framework Core DbContext mapped 1:1 to docs/payroll_schema_v4.sql (PostgreSQL).
 /// </summary>
 public sealed class PayrollDbContext : DbContext
 {
@@ -12,9 +12,8 @@ public sealed class PayrollDbContext : DbContext
     {
     }
 
-    public DbSet<UserEntity> Users => Set<UserEntity>();
     public DbSet<CompanyEntity> Companies => Set<CompanyEntity>();
-    public DbSet<UserCompanyEntity> UserCompanies => Set<UserCompanyEntity>();
+    public DbSet<EmployeeCompanyEntity> EmployeeCompanies => Set<EmployeeCompanyEntity>();
     public DbSet<EmployeeEntity> Employees => Set<EmployeeEntity>();
     public DbSet<EmployeeSalaryEntity> EmployeeSalaries => Set<EmployeeSalaryEntity>();
     public DbSet<PayrollPeriodEntity> PayrollPeriods => Set<PayrollPeriodEntity>();
@@ -38,38 +37,61 @@ public sealed class PayrollDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
-        // Enforce RESTRICT by default across all relationships, matching payroll_schema_v3.sql.
-        foreach (var fk in modelBuilder.Model.GetEntityTypes().SelectMany(e => e.GetForeignKeys()))
+        // Companies & employees
+        modelBuilder.Entity<CompanyEntity>()
+            .HasIndex(c => c.CompanyName)
+            .IsUnique();
+
+        modelBuilder.Entity<EmployeeEntity>(entity =>
         {
-            fk.DeleteBehavior = DeleteBehavior.Restrict;
-        }
+            entity.ToTable("employees", t =>
+            {
+                t.HasCheckConstraint(
+                    "ck_employees_role_credentials",
+                    "(role = 'EMPLOYEE' AND username IS NULL AND password_hash IS NULL) OR (role IN ('ADMIN','SUPERVISOR') AND username IS NOT NULL AND btrim(username) <> '' AND password_hash IS NOT NULL AND btrim(password_hash) <> '')");
+            });
 
-        // Composite keys
-        modelBuilder.Entity<UserCompanyEntity>()
-            .HasKey(uc => new { uc.UserId, uc.CompanyId });
+            entity.HasIndex(e => e.EmployeeCode).IsUnique();
+            entity.HasIndex(e => new { e.CompanyId, e.Status })
+                .HasDatabaseName("ix_employees_company_status");
 
-        modelBuilder.Entity<UserCompanyEntity>()
-            .HasOne(uc => uc.User)
-            .WithMany(u => u.UserCompanies)
-            .HasForeignKey(uc => uc.UserId)
-            .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(e => e.Username)
+                .HasDatabaseName("ux_employees_username")
+                .IsUnique()
+                .HasFilter("username IS NOT NULL");
 
-        // Unique constraints & indexes
-        modelBuilder.Entity<UserEntity>().HasIndex(u => u.Username).IsUnique();
-        modelBuilder.Entity<CompanyEntity>().HasIndex(c => c.CompanyName).IsUnique();
+            entity.HasIndex(e => e.EmployeeEmail)
+                .HasDatabaseName("ux_employees_email")
+                .IsUnique()
+                .HasFilter("employee_email IS NOT NULL AND role IN ('ADMIN','SUPERVISOR')");
 
-        modelBuilder.Entity<EmployeeEntity>().HasIndex(e => e.EmployeeCode).IsUnique();
-        modelBuilder.Entity<EmployeeEntity>().HasIndex(e => new { e.CompanyId, e.Status });
+            entity.HasOne(e => e.Company)
+                .WithMany(c => c.Employees)
+                .HasForeignKey(e => e.CompanyId);
+
+            entity.HasOne(e => e.Salary)
+                .WithOne(s => s.Employee)
+                .HasForeignKey<EmployeeSalaryEntity>(s => s.EmployeeId);
+        });
+
+        modelBuilder.Entity<EmployeeCompanyEntity>(entity =>
+        {
+            entity.HasKey(ec => new { ec.EmployeeId, ec.CompanyId });
+
+            entity.HasOne(ec => ec.Employee)
+                .WithMany(e => e.EmployeeCompanies)
+                .HasForeignKey(ec => ec.EmployeeId);
+
+            entity.HasOne(ec => ec.Company)
+                .WithMany(c => c.EmployeeCompanies)
+                .HasForeignKey(ec => ec.CompanyId);
+        });
 
         modelBuilder.Entity<EmployeeSalaryEntity>()
             .HasIndex(s => s.EmployeeId)
             .IsUnique();
 
-        modelBuilder.Entity<EmployeeEntity>()
-            .HasOne(e => e.Salary)
-            .WithOne(s => s.Employee)
-            .HasForeignKey<EmployeeSalaryEntity>(s => s.EmployeeId);
-
+        // Payroll lookups & configuration
         modelBuilder.Entity<PayrollPeriodEntity>()
             .HasIndex(p => new { p.PeriodYear, p.PeriodMonth, p.Cutoff })
             .IsUnique();
@@ -82,9 +104,133 @@ public sealed class PayrollDbContext : DbContext
             .HasIndex(s => new { s.SettingKey, s.EffectiveFrom })
             .IsUnique();
 
+        // Employee allowances & deductions
+        modelBuilder.Entity<EmployeeAllowanceEntity>()
+            .HasOne(a => a.Employee)
+            .WithMany(e => e.Allowances)
+            .HasForeignKey(a => a.EmployeeId);
+
+        modelBuilder.Entity<EmployeeDeductionEntity>(entity =>
+        {
+            entity.HasOne(d => d.Employee)
+                .WithMany(e => e.Deductions)
+                .HasForeignKey(d => d.EmployeeId);
+
+            entity.HasOne(d => d.ReferencePeriod)
+                .WithMany()
+                .HasForeignKey(d => d.ReferencePeriodId);
+
+            entity.HasOne(d => d.FirstDeductionPeriod)
+                .WithMany()
+                .HasForeignKey(d => d.FirstDeductionPeriodId);
+
+            entity.HasOne(d => d.CreatedByEmployee)
+                .WithMany()
+                .HasForeignKey(d => d.CreatedBy);
+        });
+
         modelBuilder.Entity<DeductionScheduleEntity>()
             .HasIndex(s => new { s.DeductionId, s.PayrollPeriodId })
             .IsUnique();
+
+        // Attendance
+        modelBuilder.Entity<AttendanceFileEntity>()
+            .HasOne(f => f.UploadedByEmployee)
+            .WithMany()
+            .HasForeignKey(f => f.UploadedBy);
+
+        modelBuilder.Entity<AttendanceImportEntity>(entity =>
+        {
+            entity.HasOne(i => i.AttendanceFile)
+                .WithMany(f => f.Imports)
+                .HasForeignKey(i => i.AttendanceFileId);
+
+            entity.HasOne(i => i.MatchedEmployee)
+                .WithMany()
+                .HasForeignKey(i => i.MatchedEmployeeId);
+        });
+
+        modelBuilder.Entity<AttendanceEntity>(entity =>
+        {
+            entity.HasIndex(a => new { a.EmployeeId, a.AttendanceDate })
+                .IsUnique();
+
+            entity.HasOne(a => a.Employee)
+                .WithMany(e => e.AttendanceRecords)
+                .HasForeignKey(a => a.EmployeeId);
+
+            entity.HasOne(a => a.Import)
+                .WithMany()
+                .HasForeignKey(a => a.ImportId);
+
+            entity.HasOne(a => a.RecordedByEmployee)
+                .WithMany()
+                .HasForeignKey(a => a.RecordedBy);
+        });
+
+        // Payroll
+        modelBuilder.Entity<PayrollEntity>(entity =>
+        {
+            entity.HasIndex(p => new { p.CompanyId, p.PayrollPeriodId })
+                .IsUnique();
+
+            entity.HasOne(p => p.CreatedByEmployee)
+                .WithMany()
+                .HasForeignKey(p => p.CreatedBy);
+
+            entity.HasOne(p => p.ApprovedByEmployee)
+                .WithMany()
+                .HasForeignKey(p => p.ApprovedBy);
+
+            entity.HasOne(p => p.DistributedByEmployee)
+                .WithMany()
+                .HasForeignKey(p => p.DistributedBy);
+        });
+
+        modelBuilder.Entity<PayrollDetailEntity>(entity =>
+        {
+            entity.HasIndex(d => new { d.PayrollId, d.EmployeeId })
+                .IsUnique();
+
+            entity.HasOne(d => d.Employee)
+                .WithMany()
+                .HasForeignKey(d => d.EmployeeId);
+        });
+
+        modelBuilder.Entity<PayrollAdjustmentEntity>(entity =>
+        {
+            entity.HasOne(a => a.Employee)
+                .WithMany()
+                .HasForeignKey(a => a.EmployeeId);
+
+            entity.HasOne(a => a.CreatedByEmployee)
+                .WithMany()
+                .HasForeignKey(a => a.CreatedBy);
+        });
+
+        // Audit logs
+        modelBuilder.Entity<AuditLogEntity>(entity =>
+        {
+            entity.HasOne(a => a.Employee)
+                .WithMany()
+                .HasForeignKey(a => a.EmployeeId);
+
+            entity.HasIndex(a => new { a.EmployeeId, a.CreatedAt })
+                .HasDatabaseName("ix_audit_logs_employee");
+        });
+
+        // Enforce RESTRICT by default across all relationships, matching payroll_schema_v4.sql.
+        foreach (var fk in modelBuilder.Model.GetEntityTypes().SelectMany(e => e.GetForeignKeys()))
+        {
+            fk.DeleteBehavior = DeleteBehavior.Restrict;
+        }
+
+        // Explicit non-RESTRICT delete behaviors per payroll_schema_v4.sql.
+        modelBuilder.Entity<EmployeeCompanyEntity>()
+            .HasOne(ec => ec.Employee)
+            .WithMany(e => e.EmployeeCompanies)
+            .HasForeignKey(ec => ec.EmployeeId)
+            .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<AttendanceImportEntity>()
             .HasOne(i => i.AttendanceFile)
@@ -93,51 +239,9 @@ public sealed class PayrollDbContext : DbContext
             .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<AttendanceEntity>()
-            .HasIndex(a => new { a.EmployeeId, a.AttendanceDate })
-            .IsUnique();
-
-        modelBuilder.Entity<AttendanceEntity>()
             .HasOne(a => a.Import)
             .WithMany()
             .HasForeignKey(a => a.ImportId)
             .OnDelete(DeleteBehavior.SetNull);
-
-        modelBuilder.Entity<PayrollEntity>()
-            .HasIndex(p => new { p.CompanyId, p.PayrollPeriodId })
-            .IsUnique();
-
-        modelBuilder.Entity<PayrollEntity>()
-            .HasOne(p => p.CreatedByUser)
-            .WithMany()
-            .HasForeignKey(p => p.CreatedBy);
-
-        modelBuilder.Entity<PayrollEntity>()
-            .HasOne(p => p.ApprovedByUser)
-            .WithMany()
-            .HasForeignKey(p => p.ApprovedBy);
-
-        modelBuilder.Entity<PayrollEntity>()
-            .HasOne(p => p.DistributedByUser)
-            .WithMany()
-            .HasForeignKey(p => p.DistributedBy);
-
-        modelBuilder.Entity<PayrollDetailEntity>()
-            .HasIndex(d => new { d.PayrollId, d.EmployeeId })
-            .IsUnique();
-
-        modelBuilder.Entity<EmployeeDeductionEntity>()
-            .HasOne(d => d.ReferencePeriod)
-            .WithMany()
-            .HasForeignKey(d => d.ReferencePeriodId);
-
-        modelBuilder.Entity<EmployeeDeductionEntity>()
-            .HasOne(d => d.FirstDeductionPeriod)
-            .WithMany()
-            .HasForeignKey(d => d.FirstDeductionPeriodId);
-
-        modelBuilder.Entity<EmployeeDeductionEntity>()
-            .HasOne(d => d.CreatedByUser)
-            .WithMany()
-            .HasForeignKey(d => d.CreatedBy);
     }
 }

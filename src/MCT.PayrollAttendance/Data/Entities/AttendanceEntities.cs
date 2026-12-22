@@ -32,7 +32,7 @@ public class AttendanceFileEntity
 
     public CompanyEntity Company { get; set; } = null!;
     public PayrollPeriodEntity PayrollPeriod { get; set; } = null!;
-    public UserEntity UploadedByUser { get; set; } = null!;
+    public EmployeeEntity UploadedByEmployee { get; set; } = null!;
     public ICollection<AttendanceImportEntity> Imports { get; set; } = new List<AttendanceImportEntity>();
 }
 
@@ -134,5 +134,5 @@ public class AttendanceEntity
     public EmployeeEntity Employee { get; set; } = null!;
     public CompanyEntity Company { get; set; } = null!;
     public AttendanceImportEntity? Import { get; set; }
-    public UserEntity RecordedByUser { get; set; } = null!;
+    public EmployeeEntity RecordedByEmployee { get; set; } = null!;
 }

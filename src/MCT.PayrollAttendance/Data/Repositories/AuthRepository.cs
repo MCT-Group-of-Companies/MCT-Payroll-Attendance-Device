@@ -6,18 +6,26 @@ using MCT.PayrollAttendance.Data.Entities;
 namespace MCT.PayrollAttendance.Data.Repositories;
 
 public sealed record AuthenticatedUser(
-    long UserId,
+    long EmployeeId,
     string Username,
     string FullName,
     string? Email,
-    bool IsAdmin,
-    string RoleName);
+    string Role,
+    long HomeCompanyId,
+    IReadOnlyList<long> AssignedCompanyIds)
+{
+    public bool IsAdmin => string.Equals(Role, "ADMIN", StringComparison.OrdinalIgnoreCase);
+}
 
 /// <summary>
-/// Repository for user authentication.
+/// Repository for employee login authentication (ADMIN and SUPERVISOR roles).
 /// </summary>
 public sealed class AuthRepository
 {
+    public const string RoleAdmin = "ADMIN";
+    public const string RoleSupervisor = "SUPERVISOR";
+    public const string RoleEmployee = "EMPLOYEE";
+
     private readonly Func<PayrollDbContext> _contextFactory;
 
     public AuthRepository(Func<PayrollDbContext>? contextFactory = null)
@@ -35,29 +43,57 @@ public sealed class AuthRepository
             return null;
         }
 
-        string normalized = emailOrUsername.Trim();
+        string normalizedLower = emailOrUsername.Trim().ToLowerInvariant();
 
         await using var db = _contextFactory();
-        var user = await db.Users
-            .FirstOrDefaultAsync(u =>
-                u.IsActive &&
-                (u.Username == normalized || u.Email == normalized), ct);
+        var employee = await db.Employees
+            .Include(e => e.EmployeeCompanies)
+            .FirstOrDefaultAsync(e =>
+                e.Status == "ACTIVE" &&
+                (e.Role == RoleAdmin || e.Role == RoleSupervisor) &&
+                e.Username != null &&
+                e.PasswordHash != null &&
+                (e.Username.ToLower() == normalizedLower ||
+                 (e.EmployeeEmail != null && e.EmployeeEmail.ToLower() == normalizedLower)), ct);
 
-        if (user is null || !VerifyPassword(password, user.PasswordHash))
+        if (employee is null || !IsEligibleForLogin(employee) || !VerifyPassword(password, employee.PasswordHash!))
         {
             return null;
         }
 
-        user.LastLoginAt = DateTimeOffset.UtcNow;
+        employee.LastLoginAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
 
+        IReadOnlyList<long> assignedCompanyIds = employee.EmployeeCompanies
+            .Select(ec => ec.CompanyId)
+            .Distinct()
+            .OrderBy(id => id)
+            .ToList();
+
         return new AuthenticatedUser(
-            user.UserId,
-            user.Username,
-            user.FullName,
-            user.Email,
-            user.IsAdmin,
-            user.IsAdmin ? "Admin" : "Employee");
+            employee.EmployeeId,
+            employee.Username!,
+            employee.EmployeeName,
+            employee.EmployeeEmail,
+            employee.Role,
+            employee.CompanyId,
+            assignedCompanyIds);
+    }
+
+    public static bool IsEligibleForLogin(EmployeeEntity employee)
+    {
+        if (employee is null)
+        {
+            return false;
+        }
+
+        bool isActive = string.Equals(employee.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase);
+        bool hasLoginRole = string.Equals(employee.Role, RoleAdmin, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(employee.Role, RoleSupervisor, StringComparison.OrdinalIgnoreCase);
+        bool hasCredentials = !string.IsNullOrWhiteSpace(employee.Username)
+            && !string.IsNullOrWhiteSpace(employee.PasswordHash);
+
+        return isActive && hasLoginRole && hasCredentials;
     }
 
     public static string HashPassword(string password)
@@ -73,8 +109,13 @@ public sealed class AuthRepository
         return $"pbkdf2$100000${Convert.ToBase64String(salt)}${Convert.ToBase64String(hash)}";
     }
 
-    private static bool VerifyPassword(string password, string storedHash)
+    public static bool VerifyPassword(string password, string storedHash)
     {
+        if (string.IsNullOrEmpty(password) || string.IsNullOrWhiteSpace(storedHash))
+        {
+            return false;
+        }
+
         if (storedHash.StartsWith("pbkdf2$", StringComparison.Ordinal))
         {
             var parts = storedHash.Split('$');

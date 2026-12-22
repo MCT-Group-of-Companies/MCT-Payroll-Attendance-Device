@@ -73,16 +73,23 @@ public sealed class EmployeeRepository
             _ => "ACTIVE"
         };
 
+        string? normalizedEmail = string.IsNullOrWhiteSpace(record.Email) ? null : record.Email.Trim();
+        string? normalizedDepartment = string.IsNullOrWhiteSpace(record.Department) ? null : record.Department.Trim();
+
         if (entity is null)
         {
             entity = new EmployeeEntity
             {
                 CompanyId = company.CompanyId,
-                EmployeeCode = record.EmployeeId,
-                EmployeeName = record.FullName,
-                EmployeeEmail = record.Email,
-                Department = record.Department,
+                EmployeeCode = record.EmployeeId.Trim(),
+                EmployeeName = record.FullName.Trim(),
+                EmployeeEmail = normalizedEmail,
+                Department = normalizedDepartment,
                 Status = normalizedStatus,
+                Role = AuthRepository.RoleEmployee,
+                Username = null,
+                PasswordHash = null,
+                LastLoginAt = null,
                 Salary = new EmployeeSalaryEntity
                 {
                     SalaryType = "MONTHLY",
@@ -94,9 +101,9 @@ public sealed class EmployeeRepository
         else
         {
             entity.CompanyId = company.CompanyId;
-            entity.EmployeeName = record.FullName;
-            entity.EmployeeEmail = record.Email;
-            entity.Department = record.Department;
+            entity.EmployeeName = record.FullName.Trim();
+            entity.EmployeeEmail = normalizedEmail;
+            entity.Department = normalizedDepartment;
             entity.Status = normalizedStatus;
 
             if (entity.Salary is null)

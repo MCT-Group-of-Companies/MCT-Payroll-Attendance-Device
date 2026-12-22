@@ -10,13 +10,16 @@ namespace MCT.PayrollAttendance.Data;
 public static class DatabaseSeeder
 {
     /// <summary>
-    /// Ensures the initial admin user exists in the database (idempotent by username or email).
+    /// Ensures the initial ADMIN employee, default company, and employee_companies link exist
+    /// (idempotent by case-insensitive username, employee_email, or employee_code).
     /// </summary>
-    public static async Task<UserEntity> SeedAdminAsync(
+    public static async Task<EmployeeEntity> SeedAdminAsync(
         string username,
         string fullName,
         string email,
         string password,
+        string companyName = "MCT",
+        string employeeCode = "ADMIN-001",
         Func<PayrollDbContext>? contextFactory = null,
         CancellationToken ct = default)
     {
@@ -24,32 +27,87 @@ public static class DatabaseSeeder
         await using var db = contextFactory();
 
         string normalizedUsername = username.Trim();
-        string normalizedEmail = email.Trim();
+        string normalizedUsernameLower = normalizedUsername.ToLowerInvariant();
+        string? normalizedEmail = string.IsNullOrWhiteSpace(email) ? null : email.Trim();
+        string? normalizedEmailLower = normalizedEmail?.ToLowerInvariant();
+        string normalizedCompanyName = string.IsNullOrWhiteSpace(companyName) ? "MCT" : companyName.Trim();
+        string normalizedCompanyNameLower = normalizedCompanyName.ToLowerInvariant();
+        string normalizedEmployeeCode = string.IsNullOrWhiteSpace(employeeCode) ? "ADMIN-001" : employeeCode.Trim();
+        string normalizedEmployeeCodeLower = normalizedEmployeeCode.ToLowerInvariant();
 
-        var existing = await db.Users.FirstOrDefaultAsync(
-            u => u.Username == normalizedUsername || u.Email == normalizedEmail,
-            ct);
+        var existing = await db.Employees
+            .Include(e => e.EmployeeCompanies)
+            .FirstOrDefaultAsync(
+                e => (e.Username != null && e.Username.ToLower() == normalizedUsernameLower)
+                     || (normalizedEmailLower != null && e.EmployeeEmail != null && e.EmployeeEmail.ToLower() == normalizedEmailLower)
+                     || e.EmployeeCode.ToLower() == normalizedEmployeeCodeLower,
+                ct);
 
         if (existing is not null)
         {
+            bool hasCompanyLink = existing.EmployeeCompanies.Any(ec => ec.CompanyId == existing.CompanyId)
+                || await db.EmployeeCompanies.AnyAsync(
+                    ec => ec.EmployeeId == existing.EmployeeId && ec.CompanyId == existing.CompanyId,
+                    ct);
+
+            if (!hasCompanyLink)
+            {
+                db.EmployeeCompanies.Add(new EmployeeCompanyEntity
+                {
+                    EmployeeId = existing.EmployeeId,
+                    CompanyId = existing.CompanyId,
+                    CreatedAt = DateTimeOffset.UtcNow
+                });
+                await db.SaveChangesAsync(ct);
+            }
+
             return existing;
         }
 
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        var admin = new UserEntity
+
+        var company = await db.Companies.FirstOrDefaultAsync(
+            c => c.CompanyName.ToLower() == normalizedCompanyNameLower,
+            ct);
+
+        if (company is null)
         {
+            company = new CompanyEntity
+            {
+                CompanyName = normalizedCompanyName,
+                IsActive = true,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            db.Companies.Add(company);
+            await db.SaveChangesAsync(ct);
+        }
+
+        var admin = new EmployeeEntity
+        {
+            CompanyId = company.CompanyId,
+            EmployeeCode = normalizedEmployeeCode,
+            EmployeeName = fullName.Trim(),
+            EmployeeEmail = normalizedEmail,
+            Status = "ACTIVE",
+            Role = AuthRepository.RoleAdmin,
             Username = normalizedUsername,
-            FullName = fullName.Trim(),
-            Email = normalizedEmail,
             PasswordHash = AuthRepository.HashPassword(password),
-            IsAdmin = true,
-            IsActive = true,
             CreatedAt = now,
             UpdatedAt = now
         };
 
-        db.Users.Add(admin);
+        db.Employees.Add(admin);
         await db.SaveChangesAsync(ct);
+
+        db.EmployeeCompanies.Add(new EmployeeCompanyEntity
+        {
+            EmployeeId = admin.EmployeeId,
+            CompanyId = company.CompanyId,
+            CreatedAt = now
+        });
+        await db.SaveChangesAsync(ct);
+
         return admin;
     }
 }

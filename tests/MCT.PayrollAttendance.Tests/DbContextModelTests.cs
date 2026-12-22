@@ -16,11 +16,15 @@ public class DbContextModelTests
         using var db = DbContextFactory.Create(options);
         var entityTypes = db.Model.GetEntityTypes().ToList();
 
-        Assert.Equal(24, entityTypes.Count);
+        Assert.Equal(21, entityTypes.Count);
+        Assert.Contains(entityTypes, e => e.GetTableName() == "users");
         Assert.Contains(entityTypes, e => e.GetTableName() == "employees");
         Assert.Contains(entityTypes, e => e.GetTableName() == "attendance");
         Assert.Contains(entityTypes, e => e.GetTableName() == "payrolls");
         Assert.Contains(entityTypes, e => e.GetTableName() == "audit_logs");
+
+        var usersEntity = entityTypes.Single(e => e.GetTableName() == "users");
+        Assert.Contains(usersEntity.GetProperties(), p => p.GetColumnName() == "is_admin");
     }
 
     [Fact]

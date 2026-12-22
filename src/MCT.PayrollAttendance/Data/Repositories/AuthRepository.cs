@@ -10,11 +10,11 @@ public sealed record AuthenticatedUser(
     string Username,
     string FullName,
     string? Email,
-    string RoleName,
-    IReadOnlyList<string> Permissions);
+    bool IsAdmin,
+    string RoleName);
 
 /// <summary>
-/// Repository for user authentication and role-based permission lookup.
+/// Repository for user authentication.
 /// </summary>
 public sealed class AuthRepository
 {
@@ -39,14 +39,11 @@ public sealed class AuthRepository
 
         await using var db = _contextFactory();
         var user = await db.Users
-            .Include(u => u.Role)
-                .ThenInclude(r => r.RolePermissions)
-                    .ThenInclude(rp => rp.Permission)
             .FirstOrDefaultAsync(u =>
                 u.IsActive &&
                 (u.Username == normalized || u.Email == normalized), ct);
 
-        if (user is null || !user.Role.IsActive || !VerifyPassword(password, user.PasswordHash))
+        if (user is null || !VerifyPassword(password, user.PasswordHash))
         {
             return null;
         }
@@ -54,18 +51,13 @@ public sealed class AuthRepository
         user.LastLoginAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
 
-        var permissions = user.Role.RolePermissions
-            .Select(rp => rp.Permission.PermissionCode)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
         return new AuthenticatedUser(
             user.UserId,
             user.Username,
             user.FullName,
             user.Email,
-            user.Role.RoleName,
-            permissions);
+            user.IsAdmin,
+            user.IsAdmin ? "Admin" : "Employee");
     }
 
     public static string HashPassword(string password)

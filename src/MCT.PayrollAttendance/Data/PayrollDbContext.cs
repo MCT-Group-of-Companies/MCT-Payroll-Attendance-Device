@@ -12,9 +12,6 @@ public sealed class PayrollDbContext : DbContext
     {
     }
 
-    public DbSet<RoleEntity> Roles => Set<RoleEntity>();
-    public DbSet<PermissionEntity> Permissions => Set<PermissionEntity>();
-    public DbSet<RolePermissionEntity> RolePermissions => Set<RolePermissionEntity>();
     public DbSet<UserEntity> Users => Set<UserEntity>();
     public DbSet<CompanyEntity> Companies => Set<CompanyEntity>();
     public DbSet<UserCompanyEntity> UserCompanies => Set<UserCompanyEntity>();
@@ -48,15 +45,6 @@ public sealed class PayrollDbContext : DbContext
         }
 
         // Composite keys
-        modelBuilder.Entity<RolePermissionEntity>()
-            .HasKey(rp => new { rp.RoleId, rp.PermissionId });
-
-        modelBuilder.Entity<RolePermissionEntity>()
-            .HasOne(rp => rp.Role)
-            .WithMany(r => r.RolePermissions)
-            .HasForeignKey(rp => rp.RoleId)
-            .OnDelete(DeleteBehavior.Cascade);
-
         modelBuilder.Entity<UserCompanyEntity>()
             .HasKey(uc => new { uc.UserId, uc.CompanyId });
 
@@ -67,8 +55,6 @@ public sealed class PayrollDbContext : DbContext
             .OnDelete(DeleteBehavior.Cascade);
 
         // Unique constraints & indexes
-        modelBuilder.Entity<RoleEntity>().HasIndex(r => r.RoleName).IsUnique();
-        modelBuilder.Entity<PermissionEntity>().HasIndex(p => p.PermissionCode).IsUnique();
         modelBuilder.Entity<UserEntity>().HasIndex(u => u.Username).IsUnique();
         modelBuilder.Entity<CompanyEntity>().HasIndex(c => c.CompanyName).IsUnique();
 

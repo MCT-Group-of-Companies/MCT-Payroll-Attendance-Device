@@ -29,26 +29,25 @@ CREATE TABLE employees (
     department      VARCHAR(50),
     status          VARCHAR(50)  NOT NULL DEFAULT 'ACTIVE'
                     CHECK (status IN ('ACTIVE','INACTIVE','RESIGNED','TERMINATED')),
-    role            VARCHAR(50)  NOT NULL DEFAULT 'EMPLOYEE'
-                    CHECK (role IN ('ADMIN','SUPERVISOR','EMPLOYEE')),
-    username        VARCHAR(50),
-    password_hash   VARCHAR(255),
-    last_login_at   TIMESTAMPTZ,
-    created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    updated_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    role                  VARCHAR(50)  NOT NULL DEFAULT 'EMPLOYEE'
+                          CHECK (role IN ('ADMIN','SUPERVISOR','EMPLOYEE')),
+    password_hash         VARCHAR(255),
+    failed_login_attempts INTEGER      NOT NULL DEFAULT 0
+                          CHECK (failed_login_attempts >= 0),
+    locked_until          TIMESTAMPTZ,
+    last_login_at         TIMESTAMPTZ,
+    created_at            TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    updated_at            TIMESTAMPTZ  NOT NULL DEFAULT now(),
     CONSTRAINT ck_employees_role_credentials CHECK (
-        (role = 'EMPLOYEE' AND username IS NULL AND password_hash IS NULL)
+        (role = 'EMPLOYEE' AND password_hash IS NULL)
         OR (
             role IN ('ADMIN','SUPERVISOR')
-            AND username IS NOT NULL AND btrim(username) <> ''
+            AND employee_email IS NOT NULL AND btrim(employee_email) <> ''
             AND password_hash IS NOT NULL AND btrim(password_hash) <> ''
         )
     )
 );
 CREATE INDEX ix_employees_company_status ON employees (company_id, status);
-CREATE UNIQUE INDEX ux_employees_username
-    ON employees (LOWER(username))
-    WHERE username IS NOT NULL;
 CREATE UNIQUE INDEX ux_employees_email
     ON employees (LOWER(employee_email))
     WHERE employee_email IS NOT NULL AND role IN ('ADMIN','SUPERVISOR');
@@ -60,6 +59,37 @@ CREATE TABLE employee_companies (
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (employee_id, company_id)
 );
+
+-- Persisted desktop login sessions (hashed 32-byte tokens, 2-hour inactivity expiry).
+CREATE TABLE auth_sessions (
+    session_id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    employee_id       BIGINT       NOT NULL REFERENCES employees(employee_id) ON DELETE CASCADE,
+    token_hash        VARCHAR(64)  NOT NULL,
+    machine_name      VARCHAR(100),
+    created_at        TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    last_activity_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    expires_at        TIMESTAMPTZ  NOT NULL,
+    revoked_at        TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX ux_auth_sessions_token_hash
+    ON auth_sessions (token_hash);
+CREATE INDEX ix_auth_sessions_employee_active
+    ON auth_sessions (employee_id, revoked_at, expires_at);
+
+-- Persisted password reset tokens (hashed tokens, ready for future reset workflow).
+CREATE TABLE password_reset_tokens (
+    token_id     BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    employee_id  BIGINT      NOT NULL REFERENCES employees(employee_id) ON DELETE CASCADE,
+    token_hash   VARCHAR(64) NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at   TIMESTAMPTZ NOT NULL,
+    used_at      TIMESTAMPTZ,
+    revoked_at   TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX ux_password_reset_tokens_token_hash
+    ON password_reset_tokens (token_hash);
+CREATE INDEX ix_password_reset_tokens_employee_expires
+    ON password_reset_tokens (employee_id, expires_at);
 
 -- One current salary record per employee (change history lives in audit_logs).
 -- basic_salary = monthly salary if MONTHLY, daily rate if DAILY.

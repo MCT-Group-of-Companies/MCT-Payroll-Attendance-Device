@@ -1,0 +1,126 @@
+using Microsoft.EntityFrameworkCore;
+using MCT.PayrollAttendance.Data.Entities;
+
+namespace MCT.PayrollAttendance.Data.Repositories;
+
+public interface ISessionRepository
+{
+    Task<AuthSessionEntity> CreateAsync(AuthSessionEntity session, CancellationToken ct = default);
+
+    Task<AuthSessionEntity?> GetByTokenHashAsync(string tokenHash, CancellationToken ct = default);
+
+    Task<AuthSessionEntity?> GetActiveByTokenHashAsync(string tokenHash, DateTimeOffset now, CancellationToken ct = default);
+
+    Task<bool> RefreshActivityAsync(long sessionId, DateTimeOffset lastActivityAt, DateTimeOffset expiresAt, CancellationToken ct = default);
+
+    Task<bool> RevokeByTokenHashAsync(string tokenHash, DateTimeOffset revokedAt, CancellationToken ct = default);
+}
+
+/// <summary>
+/// EF Core repository for persisted desktop authentication sessions.
+/// </summary>
+public sealed class SessionRepository : ISessionRepository
+{
+    private readonly Func<PayrollDbContext> _contextFactory;
+
+    public SessionRepository(Func<PayrollDbContext>? contextFactory = null)
+    {
+        _contextFactory = contextFactory ?? DbContextFactory.Create;
+    }
+
+    public async Task<AuthSessionEntity> CreateAsync(AuthSessionEntity session, CancellationToken ct = default)
+    {
+        await using var db = _contextFactory();
+        db.AuthSessions.Add(session);
+        await db.SaveChangesAsync(ct);
+        return session;
+    }
+
+    public async Task<AuthSessionEntity?> GetByTokenHashAsync(string tokenHash, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(tokenHash))
+        {
+            return null;
+        }
+
+        await using var db = _contextFactory();
+        return await db.AuthSessions
+            .AsNoTracking()
+            .Include(s => s.Employee)
+            .FirstOrDefaultAsync(s => s.TokenHash == tokenHash, ct);
+    }
+
+    public async Task<AuthSessionEntity?> GetActiveByTokenHashAsync(string tokenHash, DateTimeOffset now, CancellationToken ct = default)
+    {
+        AuthSessionEntity? session = await GetByTokenHashAsync(tokenHash, ct);
+        if (session is null || session.RevokedAt.HasValue || session.ExpiresAt <= now)
+        {
+            return null;
+        }
+
+        return session;
+    }
+
+    public async Task<bool> RefreshActivityAsync(
+        long sessionId,
+        DateTimeOffset lastActivityAt,
+        DateTimeOffset expiresAt,
+        CancellationToken ct = default)
+    {
+        await using var db = _contextFactory();
+
+        if (db.Database.IsNpgsql())
+        {
+            int affected = await db.AuthSessions
+                .Where(s => s.SessionId == sessionId
+                            && s.RevokedAt == null
+                            && s.ExpiresAt > lastActivityAt)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(s => s.LastActivityAt, lastActivityAt)
+                    .SetProperty(s => s.ExpiresAt, expiresAt),
+                    ct);
+            return affected > 0;
+        }
+
+        var session = await db.AuthSessions.FirstOrDefaultAsync(s => s.SessionId == sessionId, ct);
+        if (session is null || session.RevokedAt.HasValue || session.ExpiresAt <= lastActivityAt)
+        {
+            return false;
+        }
+
+        session.LastActivityAt = lastActivityAt;
+        session.ExpiresAt = expiresAt;
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    public async Task<bool> RevokeByTokenHashAsync(string tokenHash, DateTimeOffset revokedAt, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(tokenHash))
+        {
+            return false;
+        }
+
+        await using var db = _contextFactory();
+
+        if (db.Database.IsNpgsql())
+        {
+            int affected = await db.AuthSessions
+                .Where(s => s.TokenHash == tokenHash && s.RevokedAt == null)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(s => s.RevokedAt, revokedAt),
+                    ct);
+            return affected > 0;
+        }
+
+        var session = await db.AuthSessions.FirstOrDefaultAsync(s => s.TokenHash == tokenHash, ct);
+        if (session is null || session.RevokedAt.HasValue)
+        {
+            return false;
+        }
+
+        session.RevokedAt = revokedAt;
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+}

@@ -1,9 +1,20 @@
 using MCT.PayrollAttendance.Configuration;
+using MCT.PayrollAttendance.Data.Repositories;
+using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Auth;
 
 namespace MCT.PayrollAttendance;
 
 static class Program
 {
+    internal static IAuthenticationService CreateAuthenticationService() =>
+        new AuthenticationService(
+            new AuthRepository(),
+            new SessionRepository(),
+            new AuditLogRepository(),
+            TimeProvider.System,
+            new AuthSecurityOptions());
+
     /// <summary>
     ///  The main entry point for the application.
     /// </summary>
@@ -17,15 +28,19 @@ static class Program
         AntdUI.Config.TextRenderingHighQuality = true;
         AntdUI.Style.Db.SetPrimary(AppTheme.Colors.PrimarySolid);
 
+        IAuthenticationService authService = CreateAuthenticationService();
+
         while (true)
         {
-            using var loginForm = new Forms.LoginForm();
-            if (loginForm.ShowDialog() != DialogResult.OK)
+            AppSession.Clear();
+
+            using var loginForm = new Forms.LoginForm(authService);
+            if (loginForm.ShowDialog() != DialogResult.OK || !AppSession.IsAuthenticated)
             {
                 break;
             }
 
-            using var mainForm = new Forms.MainForm();
+            using var mainForm = new Forms.MainForm(authService);
             Application.Run(mainForm);
 
             if (!mainForm.LoggedOut)

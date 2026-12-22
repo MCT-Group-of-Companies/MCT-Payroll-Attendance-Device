@@ -10,7 +10,37 @@ namespace MCT.PayrollAttendance.Data;
 /// </summary>
 public static class DbContextFactory
 {
-    private static readonly Lazy<DbContextOptions<PayrollDbContext>> DefaultOptions = new(BuildOptions);
+    private static readonly object OptionsLock = new();
+    private static DbContextOptions<PayrollDbContext>? _cachedOptions;
+
+    private static DbContextOptions<PayrollDbContext> GetOrBuildOptions()
+    {
+        if (_cachedOptions is not null)
+        {
+            return _cachedOptions;
+        }
+
+        lock (OptionsLock)
+        {
+            if (_cachedOptions is not null)
+            {
+                return _cachedOptions;
+            }
+
+            // Do not cache exceptions so fixing .env or environment variables can recover without restart.
+            DbContextOptions<PayrollDbContext> built = BuildOptions();
+            _cachedOptions = built;
+            return built;
+        }
+    }
+
+    internal static void ResetCache()
+    {
+        lock (OptionsLock)
+        {
+            _cachedOptions = null;
+        }
+    }
 
     private static DbContextOptions<PayrollDbContext> BuildOptions()
     {
@@ -25,33 +55,40 @@ public static class DbContextFactory
     public static string ResolveConnectionString(string? baseConfigConnection = null)
     {
         string? fullEnvConn = Environment.GetEnvironmentVariable("PAYROLL_DB_CONNECTION");
+        NpgsqlConnectionStringBuilder builder;
+        bool hasExplicitSslMode;
+
         if (!string.IsNullOrWhiteSpace(fullEnvConn))
         {
-            return fullEnvConn;
+            builder = new NpgsqlConnectionStringBuilder(fullEnvConn);
+            hasExplicitSslMode = HasExplicitSslMode(fullEnvConn);
         }
-
-        if (baseConfigConnection is null)
+        else
         {
-            var config = new ConfigurationBuilder()
-                .SetBasePath(AppContext.BaseDirectory)
-                .AddJsonFile("appsettings.json", optional: true, reloadOnChange: false)
-                .Build();
-            baseConfigConnection = config.GetConnectionString("PayrollDb");
+            if (baseConfigConnection is null)
+            {
+                var config = new ConfigurationBuilder()
+                    .SetBasePath(AppContext.BaseDirectory)
+                    .AddJsonFile("appsettings.json", optional: true, reloadOnChange: false)
+                    .Build();
+                baseConfigConnection = config.GetConnectionString("PayrollDb");
+            }
+
+            builder = new NpgsqlConnectionStringBuilder(baseConfigConnection ?? string.Empty);
+            hasExplicitSslMode = HasExplicitSslMode(baseConfigConnection);
+
+            string? host = Environment.GetEnvironmentVariable("DB_HOST");
+            string? port = Environment.GetEnvironmentVariable("DB_PORT");
+            string? db = Environment.GetEnvironmentVariable("DB_NAME");
+            string? user = Environment.GetEnvironmentVariable("DB_USER");
+            string? pass = Environment.GetEnvironmentVariable("DB_PASSWORD");
+
+            if (!string.IsNullOrWhiteSpace(host)) builder.Host = host;
+            if (int.TryParse(port, out int parsedPort)) builder.Port = parsedPort;
+            if (!string.IsNullOrWhiteSpace(db)) builder.Database = db;
+            if (!string.IsNullOrWhiteSpace(user)) builder.Username = user;
+            if (!string.IsNullOrWhiteSpace(pass)) builder.Password = pass;
         }
-
-        var builder = new NpgsqlConnectionStringBuilder(baseConfigConnection ?? string.Empty);
-
-        string? host = Environment.GetEnvironmentVariable("DB_HOST");
-        string? port = Environment.GetEnvironmentVariable("DB_PORT");
-        string? db = Environment.GetEnvironmentVariable("DB_NAME");
-        string? user = Environment.GetEnvironmentVariable("DB_USER");
-        string? pass = Environment.GetEnvironmentVariable("DB_PASSWORD");
-
-        if (!string.IsNullOrWhiteSpace(host)) builder.Host = host;
-        if (int.TryParse(port, out int parsedPort)) builder.Port = parsedPort;
-        if (!string.IsNullOrWhiteSpace(db)) builder.Database = db;
-        if (!string.IsNullOrWhiteSpace(user)) builder.Username = user;
-        if (!string.IsNullOrWhiteSpace(pass)) builder.Password = pass;
 
         if (string.IsNullOrWhiteSpace(builder.Host) || string.IsNullOrWhiteSpace(builder.Database))
         {
@@ -59,7 +96,44 @@ public static class DbContextFactory
                 "Database connection is not configured. Set DB_HOST, DB_NAME, DB_USER, DB_PASSWORD (or PAYROLL_DB_CONNECTION) in .env.");
         }
 
+        ApplySslMode(builder, hasExplicitSslMode);
+
         return builder.ConnectionString;
+    }
+
+    private static bool HasExplicitSslMode(string? rawConnectionString)
+    {
+        if (string.IsNullOrWhiteSpace(rawConnectionString))
+        {
+            return false;
+        }
+
+        return rawConnectionString.Contains("sslmode", StringComparison.OrdinalIgnoreCase)
+            || rawConnectionString.Contains("ssl mode", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void ApplySslMode(NpgsqlConnectionStringBuilder builder, bool hasExplicitSslMode)
+    {
+        string? envSslMode = Environment.GetEnvironmentVariable("DB_SSL_MODE");
+        if (!string.IsNullOrWhiteSpace(envSslMode))
+        {
+            string trimmed = envSslMode.Trim();
+            if (int.TryParse(trimmed, out _)
+                || !Enum.TryParse<SslMode>(trimmed, ignoreCase: true, out SslMode parsed)
+                || !Enum.IsDefined(parsed))
+            {
+                throw new InvalidOperationException(
+                    $"Unrecognized DB_SSL_MODE value '{trimmed}'. Allowed values: Disable, Allow, Prefer, Require, VerifyCA, VerifyFull.");
+            }
+
+            builder.SslMode = parsed;
+            return;
+        }
+
+        if (!hasExplicitSslMode)
+        {
+            builder.SslMode = SslMode.Prefer;
+        }
     }
 
     /// <summary>
@@ -124,7 +198,7 @@ public static class DbContextFactory
     /// <summary>
     /// Creates a new <see cref="PayrollDbContext"/> using the configured PostgreSQL connection string.
     /// </summary>
-    public static PayrollDbContext Create() => new(DefaultOptions.Value);
+    public static PayrollDbContext Create() => new(GetOrBuildOptions());
 
     /// <summary>
     /// Creates a new <see cref="PayrollDbContext"/> with explicit options (useful for unit/integration tests).

@@ -87,8 +87,9 @@ public sealed class EmployeeRepository
                 Department = normalizedDepartment,
                 Status = normalizedStatus,
                 Role = AuthRepository.RoleEmployee,
-                Username = null,
                 PasswordHash = null,
+                FailedLoginAttempts = 0,
+                LockedUntil = null,
                 LastLoginAt = null,
                 Salary = new EmployeeSalaryEntity
                 {

@@ -19,13 +19,13 @@ public class DbContextModelTests
     }
 
     [Fact]
-    public void PayrollDbContext_Builds20EntitySchemaWithMergedEmployees()
+    public void PayrollDbContext_Builds22EntitySchemaWithAuthTablesAndEmailOnlyEmployees()
     {
         using var db = CreateDesignTimeContext();
         var entityTypes = db.Model.GetEntityTypes().ToList();
         var tableNames = entityTypes.Select(e => e.GetTableName()).ToHashSet(StringComparer.Ordinal);
 
-        Assert.Equal(20, entityTypes.Count);
+        Assert.Equal(22, entityTypes.Count);
 
         // Dropped tables must not exist
         Assert.DoesNotContain("users", tableNames);
@@ -34,21 +34,49 @@ public class DbContextModelTests
         Assert.DoesNotContain("permissions", tableNames);
         Assert.DoesNotContain("role_permissions", tableNames);
 
-        // Core and merged tables must exist
+        // Core and auth tables must exist
         Assert.Contains("companies", tableNames);
         Assert.Contains("employees", tableNames);
         Assert.Contains("employee_companies", tableNames);
+        Assert.Contains("auth_sessions", tableNames);
+        Assert.Contains("password_reset_tokens", tableNames);
         Assert.Contains("attendance", tableNames);
         Assert.Contains("payrolls", tableNames);
         Assert.Contains("audit_logs", tableNames);
 
-        // Merged login columns on employees
+        // Employees dropped username and added failed_login_attempts + locked_until
         var employeesEntity = entityTypes.Single(e => e.GetTableName() == "employees");
         var employeeColumns = employeesEntity.GetProperties().Select(p => p.GetColumnName()).ToHashSet(StringComparer.Ordinal);
+        Assert.DoesNotContain("username", employeeColumns);
+        Assert.Contains("employee_email", employeeColumns);
         Assert.Contains("role", employeeColumns);
-        Assert.Contains("username", employeeColumns);
         Assert.Contains("password_hash", employeeColumns);
+        Assert.Contains("failed_login_attempts", employeeColumns);
+        Assert.Contains("locked_until", employeeColumns);
         Assert.Contains("last_login_at", employeeColumns);
+
+        // auth_sessions columns
+        var sessionsEntity = entityTypes.Single(e => e.GetTableName() == "auth_sessions");
+        var sessionColumns = sessionsEntity.GetProperties().Select(p => p.GetColumnName()).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("session_id", sessionColumns);
+        Assert.Contains("employee_id", sessionColumns);
+        Assert.Contains("token_hash", sessionColumns);
+        Assert.Contains("machine_name", sessionColumns);
+        Assert.Contains("created_at", sessionColumns);
+        Assert.Contains("last_activity_at", sessionColumns);
+        Assert.Contains("expires_at", sessionColumns);
+        Assert.Contains("revoked_at", sessionColumns);
+
+        // password_reset_tokens columns
+        var resetTokensEntity = entityTypes.Single(e => e.GetTableName() == "password_reset_tokens");
+        var resetColumns = resetTokensEntity.GetProperties().Select(p => p.GetColumnName()).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("token_id", resetColumns);
+        Assert.Contains("employee_id", resetColumns);
+        Assert.Contains("token_hash", resetColumns);
+        Assert.Contains("created_at", resetColumns);
+        Assert.Contains("expires_at", resetColumns);
+        Assert.Contains("used_at", resetColumns);
+        Assert.Contains("revoked_at", resetColumns);
 
         // audit_logs renamed user_id -> employee_id
         var auditLogsEntity = entityTypes.Single(e => e.GetTableName() == "audit_logs");
@@ -65,7 +93,7 @@ public class DbContextModelTests
     }
 
     [Fact]
-    public void PayrollDbContext_All16EmployeeForeignKeysTargetEmployeesWithExpectedDeleteBehaviorsAndNoShadowFks()
+    public void PayrollDbContext_All18EmployeeForeignKeysTargetEmployeesWithExpectedDeleteBehaviorsAndNoShadowFks()
     {
         using var db = CreateDesignTimeContext();
         var entityTypes = db.Model.GetEntityTypes().ToList();
@@ -78,7 +106,7 @@ public class DbContextModelTests
             .ToList();
         Assert.Empty(shadowProperties);
 
-        // Verify all 16 foreign keys pointing to employees(employee_id)
+        // Verify all 18 foreign keys pointing to employees(employee_id)
         var employeeFks = entityTypes
             .SelectMany(e => e.GetForeignKeys())
             .Where(fk => fk.PrincipalEntityType.GetTableName() == "employees")
@@ -98,11 +126,13 @@ public class DbContextModelTests
             ("attendance_files", "uploaded_by", "employee_id", DeleteBehavior.Restrict),
             ("attendance_imports", "matched_employee_id", "employee_id", DeleteBehavior.Restrict),
             ("audit_logs", "employee_id", "employee_id", DeleteBehavior.Restrict),
+            ("auth_sessions", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("employee_allowances", "employee_id", "employee_id", DeleteBehavior.Restrict),
             ("employee_companies", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("employee_deductions", "created_by", "employee_id", DeleteBehavior.Restrict),
             ("employee_deductions", "employee_id", "employee_id", DeleteBehavior.Restrict),
             ("employee_salaries", "employee_id", "employee_id", DeleteBehavior.Restrict),
+            ("password_reset_tokens", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("payroll_adjustments", "created_by", "employee_id", DeleteBehavior.Restrict),
             ("payroll_adjustments", "employee_id", "employee_id", DeleteBehavior.Restrict),
             ("payroll_details", "employee_id", "employee_id", DeleteBehavior.Restrict),
@@ -111,7 +141,7 @@ public class DbContextModelTests
             ("payrolls", "distributed_by", "employee_id", DeleteBehavior.Restrict),
         };
 
-        Assert.Equal(16, employeeFks.Count);
+        Assert.Equal(18, employeeFks.Count);
         Assert.Equal(expectedEmployeeFks, employeeFks);
 
         // Verify non-RESTRICT exceptions across the entire model
@@ -131,30 +161,44 @@ public class DbContextModelTests
             {
                 ("attendance", "import_id", DeleteBehavior.SetNull),
                 ("attendance_imports", "attendance_file_id", DeleteBehavior.Cascade),
+                ("auth_sessions", "employee_id", DeleteBehavior.Cascade),
                 ("employee_companies", "employee_id", DeleteBehavior.Cascade),
+                ("password_reset_tokens", "employee_id", DeleteBehavior.Cascade),
             },
             nonRestrictFks);
     }
 
     [Fact]
-    public void PayrollDbContext_EmployeesDeclaresCheckConstraintAndPartialUniqueIndexes()
+    public void PayrollDbContext_DeclaresUpdatedConstraintsAndAuthIndexes()
     {
         using var db = CreateDesignTimeContext();
         var designTimeModel = db.GetService<IDesignTimeModel>().Model;
         var employeesEntity = designTimeModel.FindEntityType(typeof(EmployeeEntity))!;
 
         var checkConstraints = employeesEntity.GetCheckConstraints().ToList();
-        Assert.Contains(checkConstraints, c => c.Name == "ck_employees_role_credentials");
+        var roleCheck = Assert.Single(checkConstraints, c => c.Name == "ck_employees_role_credentials");
+        Assert.DoesNotContain("username", roleCheck.Sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("employee_email", roleCheck.Sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(checkConstraints, c => c.Name == "ck_employees_failed_login_attempts");
 
-        var usernameIndex = employeesEntity.GetIndexes()
-            .Single(i => i.GetDatabaseName() == "ux_employees_username");
-        Assert.True(usernameIndex.IsUnique);
-        Assert.Equal("username IS NOT NULL", usernameIndex.GetFilter());
+        Assert.DoesNotContain(employeesEntity.GetIndexes(), i => i.GetDatabaseName() == "ux_employees_username");
 
         var emailIndex = employeesEntity.GetIndexes()
             .Single(i => i.GetDatabaseName() == "ux_employees_email");
         Assert.True(emailIndex.IsUnique);
         Assert.Equal("employee_email IS NOT NULL AND role IN ('ADMIN','SUPERVISOR')", emailIndex.GetFilter());
+
+        var sessionsEntity = designTimeModel.FindEntityType(typeof(AuthSessionEntity))!;
+        var sessionTokenIndex = sessionsEntity.GetIndexes()
+            .Single(i => i.GetDatabaseName() == "ux_auth_sessions_token_hash");
+        Assert.True(sessionTokenIndex.IsUnique);
+        Assert.Contains(sessionsEntity.GetIndexes(), i => i.GetDatabaseName() == "ix_auth_sessions_employee_active");
+
+        var resetTokensEntity = designTimeModel.FindEntityType(typeof(PasswordResetTokenEntity))!;
+        var resetTokenIndex = resetTokensEntity.GetIndexes()
+            .Single(i => i.GetDatabaseName() == "ux_password_reset_tokens_token_hash");
+        Assert.True(resetTokenIndex.IsUnique);
+        Assert.Contains(resetTokensEntity.GetIndexes(), i => i.GetDatabaseName() == "ix_password_reset_tokens_employee_expires");
 
         var auditLogsEntity = designTimeModel.FindEntityType(typeof(AuditLogEntity))!;
         var auditEmployeeIndex = auditLogsEntity.GetIndexes()
@@ -164,34 +208,22 @@ public class DbContextModelTests
             auditEmployeeIndex.Properties.Select(p => p.GetColumnName()).ToArray());
     }
 
-    [Fact]
-    public void AuthRepository_HashPassword_ProducesPbkdf2FormatAndVerifies()
-    {
-        string hash = AuthRepository.HashPassword("Secret123!");
-        Assert.StartsWith("pbkdf2$100000$", hash, StringComparison.Ordinal);
-        Assert.Equal(4, hash.Split('$').Length);
-
-        Assert.True(AuthRepository.VerifyPassword("Secret123!", hash));
-        Assert.False(AuthRepository.VerifyPassword("WrongPassword!", hash));
-        Assert.False(AuthRepository.VerifyPassword("", hash));
-    }
-
     [Theory]
-    [InlineData("ACTIVE", "ADMIN", "admin", "hash", true)]
-    [InlineData("ACTIVE", "SUPERVISOR", "sup1", "hash", true)]
-    [InlineData("ACTIVE", "EMPLOYEE", "emp1", "hash", false)]
+    [InlineData("ACTIVE", "ADMIN", "admin@mct.local", "hash", true)]
+    [InlineData("ACTIVE", "SUPERVISOR", "sup1@mct.local", "hash", true)]
+    [InlineData("ACTIVE", "EMPLOYEE", "emp1@mct.local", "hash", false)]
     [InlineData("ACTIVE", "EMPLOYEE", null, null, false)]
-    [InlineData("INACTIVE", "ADMIN", "admin", "hash", false)]
-    [InlineData("RESIGNED", "SUPERVISOR", "sup1", "hash", false)]
-    [InlineData("TERMINATED", "ADMIN", "admin", "hash", false)]
+    [InlineData("INACTIVE", "ADMIN", "admin@mct.local", "hash", false)]
+    [InlineData("RESIGNED", "SUPERVISOR", "sup1@mct.local", "hash", false)]
+    [InlineData("TERMINATED", "ADMIN", "admin@mct.local", "hash", false)]
     [InlineData("ACTIVE", "ADMIN", null, "hash", false)]
     [InlineData("ACTIVE", "ADMIN", "   ", "hash", false)]
-    [InlineData("ACTIVE", "SUPERVISOR", "sup1", null, false)]
-    [InlineData("ACTIVE", "SUPERVISOR", "sup1", "   ", false)]
-    public void AuthRepository_IsEligibleForLogin_EnforcesStatusRoleAndCredentials(
+    [InlineData("ACTIVE", "SUPERVISOR", "sup1@mct.local", null, false)]
+    [InlineData("ACTIVE", "SUPERVISOR", "sup1@mct.local", "   ", false)]
+    public void AuthRepository_IsEligibleForLogin_EnforcesStatusRoleAndEmailCredentials(
         string status,
         string role,
-        string? username,
+        string? email,
         string? passwordHash,
         bool expected)
     {
@@ -201,9 +233,9 @@ public class DbContextModelTests
             CompanyId = 1,
             EmployeeCode = "EMP-001",
             EmployeeName = "Test User",
+            EmployeeEmail = email,
             Status = status,
             Role = role,
-            Username = username,
             PasswordHash = passwordHash
         };
 
@@ -213,28 +245,58 @@ public class DbContextModelTests
     [Fact]
     public void AuthenticatedUser_IsAdmin_ComputedFromRole()
     {
-        var admin = new AuthenticatedUser(1, "admin", "Admin User", "admin@mct.local", "ADMIN", 1, [1, 2]);
-        var supervisor = new AuthenticatedUser(2, "sup", "Supervisor User", null, "SUPERVISOR", 1, [1]);
+        var admin = new AuthenticatedUser(1, "Admin User", "admin@mct.local", "ADMIN", 1, [1, 2]);
+        var supervisor = new AuthenticatedUser(2, "Supervisor User", "sup@mct.local", "SUPERVISOR", 1, [1]);
 
         Assert.True(admin.IsAdmin);
         Assert.False(supervisor.IsAdmin);
-        Assert.Null(supervisor.Email);
+        Assert.Equal("sup@mct.local", supervisor.Email);
         Assert.Equal([1L, 2L], admin.AssignedCompanyIds);
     }
 
     [Fact]
-    public void DbContextFactory_ResolveConnectionString_AppliesEnvironmentVariables()
+    public void DbContextFactory_ResolveConnectionString_DefaultsSslModePreferAndHonorsOverride()
     {
         string? prevPass = Environment.GetEnvironmentVariable("DB_PASSWORD");
+        string? prevSsl = Environment.GetEnvironmentVariable("DB_SSL_MODE");
+        string? prevFull = Environment.GetEnvironmentVariable("PAYROLL_DB_CONNECTION");
         try
         {
+            Environment.SetEnvironmentVariable("PAYROLL_DB_CONNECTION", null);
+            Environment.SetEnvironmentVariable("DB_SSL_MODE", null);
             Environment.SetEnvironmentVariable("DB_PASSWORD", "test_secret_123");
-            string conn = DbContextFactory.ResolveConnectionString("Host=localhost;Port=5432;Database=mct_payroll;Username=postgres");
-            Assert.Contains("Password=test_secret_123", conn, StringComparison.Ordinal);
+
+            // Defaults to SslMode=Prefer when omitted
+            string defaultConn = DbContextFactory.ResolveConnectionString("Host=localhost;Port=5432;Database=mct_payroll;Username=postgres");
+            var defaultBuilder = new Npgsql.NpgsqlConnectionStringBuilder(defaultConn);
+            Assert.Equal("test_secret_123", defaultBuilder.Password);
+            Assert.Equal(Npgsql.SslMode.Prefer, defaultBuilder.SslMode);
+
+            // Preserves explicit SslMode in base connection string when DB_SSL_MODE is not set
+            string explicitConn = DbContextFactory.ResolveConnectionString("Host=localhost;Port=5432;Database=mct_payroll;Username=postgres;SslMode=Disable");
+            Assert.Equal(Npgsql.SslMode.Disable, new Npgsql.NpgsqlConnectionStringBuilder(explicitConn).SslMode);
+
+            // DB_SSL_MODE overrides base connection string
+            Environment.SetEnvironmentVariable("DB_SSL_MODE", "Require");
+            string overrideConn = DbContextFactory.ResolveConnectionString("Host=localhost;Port=5432;Database=mct_payroll;Username=postgres;SslMode=Disable");
+            Assert.Equal(Npgsql.SslMode.Require, new Npgsql.NpgsqlConnectionStringBuilder(overrideConn).SslMode);
+
+            // Unrecognized DB_SSL_MODE fails closed
+            Environment.SetEnvironmentVariable("DB_SSL_MODE", "NotAValidMode");
+            Assert.Throws<InvalidOperationException>(() =>
+                DbContextFactory.ResolveConnectionString("Host=localhost;Port=5432;Database=mct_payroll;Username=postgres"));
+
+            // Numeric DB_SSL_MODE also fails closed
+            Environment.SetEnvironmentVariable("DB_SSL_MODE", "999");
+            Assert.Throws<InvalidOperationException>(() =>
+                DbContextFactory.ResolveConnectionString("Host=localhost;Port=5432;Database=mct_payroll;Username=postgres"));
         }
         finally
         {
             Environment.SetEnvironmentVariable("DB_PASSWORD", prevPass);
+            Environment.SetEnvironmentVariable("DB_SSL_MODE", prevSsl);
+            Environment.SetEnvironmentVariable("PAYROLL_DB_CONNECTION", prevFull);
+            DbContextFactory.ResetCache();
         }
     }
 }

@@ -15,6 +15,8 @@ public sealed class PayrollDbContext : DbContext
     public DbSet<CompanyEntity> Companies => Set<CompanyEntity>();
     public DbSet<EmployeeCompanyEntity> EmployeeCompanies => Set<EmployeeCompanyEntity>();
     public DbSet<EmployeeEntity> Employees => Set<EmployeeEntity>();
+    public DbSet<AuthSessionEntity> AuthSessions => Set<AuthSessionEntity>();
+    public DbSet<PasswordResetTokenEntity> PasswordResetTokens => Set<PasswordResetTokenEntity>();
     public DbSet<EmployeeSalaryEntity> EmployeeSalaries => Set<EmployeeSalaryEntity>();
     public DbSet<PayrollPeriodEntity> PayrollPeriods => Set<PayrollPeriodEntity>();
     public DbSet<PayrollItemTypeEntity> PayrollItemTypes => Set<PayrollItemTypeEntity>();
@@ -48,17 +50,15 @@ public sealed class PayrollDbContext : DbContext
             {
                 t.HasCheckConstraint(
                     "ck_employees_role_credentials",
-                    "(role = 'EMPLOYEE' AND username IS NULL AND password_hash IS NULL) OR (role IN ('ADMIN','SUPERVISOR') AND username IS NOT NULL AND btrim(username) <> '' AND password_hash IS NOT NULL AND btrim(password_hash) <> '')");
+                    "(role = 'EMPLOYEE' AND password_hash IS NULL) OR (role IN ('ADMIN','SUPERVISOR') AND employee_email IS NOT NULL AND btrim(employee_email) <> '' AND password_hash IS NOT NULL AND btrim(password_hash) <> '')");
+                t.HasCheckConstraint(
+                    "ck_employees_failed_login_attempts",
+                    "failed_login_attempts >= 0");
             });
 
             entity.HasIndex(e => e.EmployeeCode).IsUnique();
             entity.HasIndex(e => new { e.CompanyId, e.Status })
                 .HasDatabaseName("ix_employees_company_status");
-
-            entity.HasIndex(e => e.Username)
-                .HasDatabaseName("ux_employees_username")
-                .IsUnique()
-                .HasFilter("username IS NOT NULL");
 
             entity.HasIndex(e => e.EmployeeEmail)
                 .HasDatabaseName("ux_employees_email")
@@ -72,6 +72,34 @@ public sealed class PayrollDbContext : DbContext
             entity.HasOne(e => e.Salary)
                 .WithOne(s => s.Employee)
                 .HasForeignKey<EmployeeSalaryEntity>(s => s.EmployeeId);
+        });
+
+        modelBuilder.Entity<AuthSessionEntity>(entity =>
+        {
+            entity.HasIndex(s => s.TokenHash)
+                .HasDatabaseName("ux_auth_sessions_token_hash")
+                .IsUnique();
+
+            entity.HasIndex(s => new { s.EmployeeId, s.RevokedAt, s.ExpiresAt })
+                .HasDatabaseName("ix_auth_sessions_employee_active");
+
+            entity.HasOne(s => s.Employee)
+                .WithMany(e => e.AuthSessions)
+                .HasForeignKey(s => s.EmployeeId);
+        });
+
+        modelBuilder.Entity<PasswordResetTokenEntity>(entity =>
+        {
+            entity.HasIndex(t => t.TokenHash)
+                .HasDatabaseName("ux_password_reset_tokens_token_hash")
+                .IsUnique();
+
+            entity.HasIndex(t => new { t.EmployeeId, t.ExpiresAt })
+                .HasDatabaseName("ix_password_reset_tokens_employee_expires");
+
+            entity.HasOne(t => t.Employee)
+                .WithMany(e => e.PasswordResetTokens)
+                .HasForeignKey(t => t.EmployeeId);
         });
 
         modelBuilder.Entity<EmployeeCompanyEntity>(entity =>
@@ -230,6 +258,18 @@ public sealed class PayrollDbContext : DbContext
             .HasOne(ec => ec.Employee)
             .WithMany(e => e.EmployeeCompanies)
             .HasForeignKey(ec => ec.EmployeeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<AuthSessionEntity>()
+            .HasOne(s => s.Employee)
+            .WithMany(e => e.AuthSessions)
+            .HasForeignKey(s => s.EmployeeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PasswordResetTokenEntity>()
+            .HasOne(t => t.Employee)
+            .WithMany(e => e.PasswordResetTokens)
+            .HasForeignKey(t => t.EmployeeId)
             .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<AttendanceImportEntity>()

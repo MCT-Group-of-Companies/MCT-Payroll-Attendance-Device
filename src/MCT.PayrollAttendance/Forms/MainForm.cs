@@ -3,20 +3,33 @@ using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Forms.Pages;
 using MCT.PayrollAttendance.Models;
+using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Auth;
 
 namespace MCT.PayrollAttendance.Forms;
 
 public partial class MainForm : Form
 {
+    private readonly IAuthenticationService _authService;
+    private readonly InactivitySessionMonitor _inactivityMonitor;
     private readonly AppSidebar _sidebar;
     private readonly AppHeader _header;
     private readonly Panel _contentHost;
     private EmployeeManagementControl? _employeesControl;
 
+    private bool _sessionRevoked;
+    private bool _handlingExpiration;
+
     public bool LoggedOut { get; private set; }
 
-    public MainForm()
+    public MainForm() : this(Program.CreateAuthenticationService())
     {
+    }
+
+    public MainForm(IAuthenticationService authService)
+    {
+        _authService = authService ?? throw new ArgumentNullException(nameof(authService));
+
         InitializeComponent();
 
         Size = new Size(1440, 900);
@@ -24,9 +37,14 @@ public partial class MainForm : Form
         BackColor = AppTheme.Colors.SurfaceWhite;
         DoubleBuffered = true;
 
+        _inactivityMonitor = new InactivitySessionMonitor(
+            _authService,
+            () => AppSession.SessionToken);
+        _inactivityMonitor.SessionExpired += (_, message) => HandleSessionExpired(message);
+
         _sidebar = new AppSidebar();
         _sidebar.NavigationRequested += (_, key) => NavigateTo(key);
-        _sidebar.LogoutRequested += (_, _) =>
+        _sidebar.LogoutRequested += async (_, _) =>
         {
             if (ConfirmModal.Show(
                 this,
@@ -35,6 +53,7 @@ public partial class MainForm : Form
                 confirmText: "Log Out",
                 isDestructive: true))
             {
+                await RevokeActiveSessionAsync(isInactivityTimeout: false);
                 LoggedOut = true;
                 Close();
             }
@@ -60,7 +79,131 @@ public partial class MainForm : Form
         Controls.Add(rightArea);
         Controls.Add(_sidebar);
 
+        Load += (_, _) =>
+        {
+            if (AppSession.IsAuthenticated)
+            {
+                _inactivityMonitor.Start();
+            }
+        };
+
+        FormClosing += (_, _) =>
+        {
+            _inactivityMonitor.Stop();
+            RevokeActiveSessionSynchronously();
+        };
+
+        FormClosed += (_, _) =>
+        {
+            _inactivityMonitor.Dispose();
+        };
+
         NavigateTo("Dashboard");
+    }
+
+    private void HandleSessionExpired(string message)
+    {
+        if (IsDisposed || _handlingExpiration)
+        {
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => HandleSessionExpired(message));
+            return;
+        }
+
+        _handlingExpiration = true;
+        _sessionRevoked = true;
+        _inactivityMonitor.Stop();
+
+        CloseOpenChildModals();
+        AppSession.Clear();
+        LoggedOut = true;
+
+        MessageBox.Show(
+            this,
+            message,
+            "Session Expired",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
+
+        Close();
+    }
+
+    private void CloseOpenChildModals()
+    {
+        foreach (Form owned in OwnedForms.ToArray())
+        {
+            if (!owned.IsDisposed)
+            {
+                owned.Close();
+            }
+        }
+
+        foreach (Form openForm in Application.OpenForms.Cast<Form>().ToArray())
+        {
+            if (!ReferenceEquals(openForm, this) && !openForm.IsDisposed)
+            {
+                openForm.Close();
+            }
+        }
+    }
+
+    private async Task RevokeActiveSessionAsync(bool isInactivityTimeout)
+    {
+        if (_sessionRevoked)
+        {
+            return;
+        }
+
+        _sessionRevoked = true;
+        string? token = AppSession.SessionToken;
+        AppSession.Clear();
+
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return;
+        }
+
+        try
+        {
+            await _authService.LogoutAsync(token, isInactivityTimeout);
+        }
+        catch
+        {
+            // Local session is already cleared; do not block logout/close on DB errors.
+        }
+    }
+
+    private void RevokeActiveSessionSynchronously()
+    {
+        if (_sessionRevoked)
+        {
+            return;
+        }
+
+        _sessionRevoked = true;
+        string? token = AppSession.SessionToken;
+        AppSession.Clear();
+
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return;
+        }
+
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            Task.Run(() => _authService.LogoutAsync(token, isInactivityTimeout: false, cts.Token))
+                .GetAwaiter()
+                .GetResult();
+        }
+        catch
+        {
+            // Best-effort revocation when closing via X / Alt+F4.
+        }
     }
 
     public void NavigateTo(string pageKey)

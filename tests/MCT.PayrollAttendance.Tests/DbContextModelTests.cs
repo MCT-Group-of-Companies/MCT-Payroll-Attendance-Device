@@ -308,4 +308,17 @@ public class DbContextModelTests
             DbContextFactory.ResetCache();
         }
     }
+
+    [Fact]
+    public void DbContextFactory_ResolveReachableHost_SkipsLocalhostIpLiteralsAndVerifyFull()
+    {
+        const string localhostConn = "Host=localhost;Port=5432;Database=mct_payroll;Username=postgres";
+        Assert.Equal(localhostConn, DbContextFactory.ResolveReachableHost(localhostConn));
+
+        const string ipConn = "Host=127.0.0.1;Port=5432;Database=mct_payroll;Username=postgres";
+        Assert.Equal(ipConn, DbContextFactory.ResolveReachableHost(ipConn));
+
+        const string verifyFullConn = "Host=db.example.com;Port=5432;Database=mct_payroll;Username=postgres;SSL Mode=VerifyFull";
+        Assert.Equal(verifyFullConn, DbContextFactory.ResolveReachableHost(verifyFullConn));
+    }
 }

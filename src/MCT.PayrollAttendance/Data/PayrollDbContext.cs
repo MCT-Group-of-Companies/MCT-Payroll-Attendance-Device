@@ -16,7 +16,6 @@ public sealed class PayrollDbContext : DbContext
     public DbSet<EmployeeCompanyEntity> EmployeeCompanies => Set<EmployeeCompanyEntity>();
     public DbSet<EmployeeEntity> Employees => Set<EmployeeEntity>();
     public DbSet<AuthSessionEntity> AuthSessions => Set<AuthSessionEntity>();
-    public DbSet<PasswordResetTokenEntity> PasswordResetTokens => Set<PasswordResetTokenEntity>();
     public DbSet<EmployeeSalaryEntity> EmployeeSalaries => Set<EmployeeSalaryEntity>();
     public DbSet<PayrollPeriodEntity> PayrollPeriods => Set<PayrollPeriodEntity>();
     public DbSet<PayrollItemTypeEntity> PayrollItemTypes => Set<PayrollItemTypeEntity>();
@@ -50,7 +49,7 @@ public sealed class PayrollDbContext : DbContext
             {
                 t.HasCheckConstraint(
                     "ck_employees_role_credentials",
-                    "(role = 'EMPLOYEE' AND password_hash IS NULL) OR (role IN ('ADMIN','SUPERVISOR') AND employee_email IS NOT NULL AND btrim(employee_email) <> '' AND password_hash IS NOT NULL AND btrim(password_hash) <> '')");
+                    "(role = 'EMPLOYEE' AND auth_user_id IS NULL) OR (role IN ('ADMIN','SUPERVISOR') AND employee_email IS NOT NULL AND btrim(employee_email) <> '')");
                 t.HasCheckConstraint(
                     "ck_employees_failed_login_attempts",
                     "failed_login_attempts >= 0");
@@ -59,6 +58,11 @@ public sealed class PayrollDbContext : DbContext
             entity.HasIndex(e => e.EmployeeCode).IsUnique();
             entity.HasIndex(e => new { e.CompanyId, e.Status })
                 .HasDatabaseName("ix_employees_company_status");
+
+            entity.HasIndex(e => e.AuthUserId)
+                .HasDatabaseName("ux_employees_auth_user_id")
+                .IsUnique()
+                .HasFilter("auth_user_id IS NOT NULL");
 
             entity.HasIndex(e => e.EmployeeEmail)
                 .HasDatabaseName("ux_employees_email")
@@ -86,20 +90,6 @@ public sealed class PayrollDbContext : DbContext
             entity.HasOne(s => s.Employee)
                 .WithMany(e => e.AuthSessions)
                 .HasForeignKey(s => s.EmployeeId);
-        });
-
-        modelBuilder.Entity<PasswordResetTokenEntity>(entity =>
-        {
-            entity.HasIndex(t => t.TokenHash)
-                .HasDatabaseName("ux_password_reset_tokens_token_hash")
-                .IsUnique();
-
-            entity.HasIndex(t => new { t.EmployeeId, t.ExpiresAt })
-                .HasDatabaseName("ix_password_reset_tokens_employee_expires");
-
-            entity.HasOne(t => t.Employee)
-                .WithMany(e => e.PasswordResetTokens)
-                .HasForeignKey(t => t.EmployeeId);
         });
 
         modelBuilder.Entity<EmployeeCompanyEntity>(entity =>
@@ -436,12 +426,6 @@ public sealed class PayrollDbContext : DbContext
             .HasOne(s => s.Employee)
             .WithMany(e => e.AuthSessions)
             .HasForeignKey(s => s.EmployeeId)
-            .OnDelete(DeleteBehavior.Cascade);
-
-        modelBuilder.Entity<PasswordResetTokenEntity>()
-            .HasOne(t => t.Employee)
-            .WithMany(e => e.PasswordResetTokens)
-            .HasForeignKey(t => t.EmployeeId)
             .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<AuditLogEntity>()

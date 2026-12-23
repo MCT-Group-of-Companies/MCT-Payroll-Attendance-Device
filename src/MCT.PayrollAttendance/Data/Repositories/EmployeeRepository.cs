@@ -98,7 +98,6 @@ public sealed class EmployeeRepository
                 Department = normalizedDepartment,
                 Status = normalizedStatus,
                 Role = AuthRepository.RoleEmployee,
-                PasswordHash = null,
                 FailedLoginAttempts = 0,
                 LockedUntil = null,
                 LastLoginAt = null,

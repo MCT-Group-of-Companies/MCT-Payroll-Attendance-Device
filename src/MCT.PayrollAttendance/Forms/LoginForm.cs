@@ -445,7 +445,7 @@ public class LoginForm : Form
                 return;
             }
 
-            AppSession.SetSession(result.User, result.SessionToken);
+            AppSession.SetSession(result.User, result.SessionToken, result.SupabaseAccessToken);
             DialogResult = DialogResult.OK;
             Close();
         }

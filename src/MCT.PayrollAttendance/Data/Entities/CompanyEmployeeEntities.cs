@@ -77,9 +77,8 @@ public class EmployeeEntity
     [Column("role")]
     public string Role { get; set; } = "EMPLOYEE";
 
-    [MaxLength(255)]
-    [Column("password_hash")]
-    public string? PasswordHash { get; set; }
+    [Column("auth_user_id")]
+    public Guid? AuthUserId { get; set; }
 
     [Column("failed_login_attempts")]
     public int FailedLoginAttempts { get; set; }
@@ -100,7 +99,6 @@ public class EmployeeEntity
     public EmployeeSalaryEntity? Salary { get; set; }
     public ICollection<EmployeeCompanyEntity> EmployeeCompanies { get; set; } = new List<EmployeeCompanyEntity>();
     public ICollection<AuthSessionEntity> AuthSessions { get; set; } = new List<AuthSessionEntity>();
-    public ICollection<PasswordResetTokenEntity> PasswordResetTokens { get; set; } = new List<PasswordResetTokenEntity>();
     public ICollection<EmployeeAllowanceEntity> Allowances { get; set; } = new List<EmployeeAllowanceEntity>();
     public ICollection<EmployeeDeductionEntity> Deductions { get; set; } = new List<EmployeeDeductionEntity>();
     public ICollection<AttendanceEntity> AttendanceRecords { get; set; } = new List<AttendanceEntity>();

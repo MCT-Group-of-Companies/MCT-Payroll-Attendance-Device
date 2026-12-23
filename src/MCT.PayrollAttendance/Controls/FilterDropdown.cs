@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
 using MCT.PayrollAttendance.Configuration;
+using MCT.PayrollAttendance.Services;
 
 namespace MCT.PayrollAttendance.Controls;
 
@@ -66,8 +67,8 @@ public class FilterDropdown : UserControl
         DoubleBuffered = true;
         BackColor = Color.Transparent;
         Size = new Size(172, 40);
-        MinimumSize = new Size(132, 40);
-        MaximumSize = new Size(320, 40);
+        MinimumSize = new Size(120, 34);
+        MaximumSize = new Size(600, 44);
 
         _select = new AntdUI.Select
         {
@@ -79,7 +80,7 @@ public class FilterDropdown : UserControl
             BorderActive = AppTheme.Colors.PrimaryFocus,
             BackColor = AppTheme.Colors.SurfaceWhite,
             ForeColor = AppTheme.Colors.TextDark,
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
+            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
             WaveSize = 0,
             ListAutoWidth = true,
             DropDownRadius = 10
@@ -133,5 +134,49 @@ public class FilterDropdown : UserControl
             _select.SelectedValue = initial;
         }
         _suppressEvent = false;
+    }
+
+    /// <summary>
+    /// Creates a Supervisor Active Company dropdown sized to fit the longest assigned company name without clipping.
+    /// Returns null for non-supervisors or when no companies are assigned.
+    /// </summary>
+    public static FilterDropdown? CreateSupervisorCompanyFilter(Control ownerControl, int height = 36)
+    {
+        if (!AppSession.IsSupervisor || AppSession.AssignedCompanies.Count == 0)
+        {
+            return null;
+        }
+
+        var companies = AppSession.AssignedCompanies
+            .DistinctBy(c => c.CompanyId)
+            .OrderBy(c => c.CompanyName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold);
+        int maxTextWidth = companies
+            .Select(c => TextRenderer.MeasureText(c.CompanyName, font).Width)
+            .DefaultIfEmpty(160)
+            .Max();
+
+        int width = Math.Clamp(maxTextWidth + 56, 220, 440);
+        string? activeName = companies.FirstOrDefault(c => c.CompanyId == AppSession.ActiveCompanyId)?.CompanyName
+            ?? companies[0].CompanyName;
+
+        var dropdown = new FilterDropdown
+        {
+            Size = new Size(width, height),
+            Margin = new Padding(0, 0, 10, 0)
+        };
+        dropdown.SetItems(companies.Select(c => c.CompanyName).ToArray(), activeName);
+        dropdown.SelectedItemChanged += (_, selectedName) =>
+        {
+            var match = companies.FirstOrDefault(c => c.CompanyName.Equals(selectedName, StringComparison.OrdinalIgnoreCase));
+            if (match is not null && ownerControl.FindForm() is Forms.MainForm mainForm)
+            {
+                mainForm.SelectActiveCompany(match.CompanyId);
+            }
+        };
+
+        return dropdown;
     }
 }

@@ -22,8 +22,10 @@ public class AttendanceTimekeepingControl : UserControl
         public required string ClockWindowAm { get; init; }
         public required string ClockWindowPm { get; init; }
         public required string Overtime { get; init; }
+        public required string Undertime { get; init; }
         public required string Location { get; init; }
         public required AntdUI.CellTag Status { get; init; }
+        public required AntdUI.CellLink Action { get; init; }
     }
 
     private const int PageSize = 7;
@@ -94,6 +96,11 @@ public class AttendanceTimekeepingControl : UserControl
         };
         btnImportCsv.Click += async (_, _) => await ImportAttendanceFileAsync();
 
+        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36);
+        if (supCompanyFilter is not null)
+        {
+            actionFlow.Controls.Add(supCompanyFilter);
+        }
         actionFlow.Controls.Add(btnTemplate);
         actionFlow.Controls.Add(btnImportCsv);
         actionBar.Controls.Add(actionFlow);
@@ -110,7 +117,7 @@ public class AttendanceTimekeepingControl : UserControl
             Padding = new Padding(AppTheme.Spacing.PagePadding, 6, AppTheme.Spacing.PagePadding, 12)
         };
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164f + AppTheme.Spacing.PagePadding));
+        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0f));
 
         _searchInput = new SearchInput
         {
@@ -153,20 +160,31 @@ public class AttendanceTimekeepingControl : UserControl
         _grid.Columns =
         [
             new AntdUI.Column("Name", "NAME", AntdUI.ColumnAlign.Left) { Ellipsis = true },
-            new AntdUI.Column("StartDate", "DATE", AntdUI.ColumnAlign.Center) { Width = "11%", Ellipsis = true },
-            new AntdUI.Column("ClockWindowAm", "AM IN / OUT", AntdUI.ColumnAlign.Center) { Width = "15%", Ellipsis = true },
-            new AntdUI.Column("ClockWindowPm", "PM IN / OUT", AntdUI.ColumnAlign.Center) { Width = "15%", Ellipsis = true },
-            new AntdUI.Column("Overtime", "OVERTIME", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
-            new AntdUI.Column("Location", "LOCATION", AntdUI.ColumnAlign.Center) { Width = "15%", Ellipsis = true },
-            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "10%" }
+            new AntdUI.Column("StartDate", "DATE", AntdUI.ColumnAlign.Center) { Width = "9%", Ellipsis = true },
+            new AntdUI.Column("ClockWindowAm", "AM IN / OUT", AntdUI.ColumnAlign.Center) { Width = "12%", Ellipsis = true },
+            new AntdUI.Column("ClockWindowPm", "PM IN / OUT", AntdUI.ColumnAlign.Center) { Width = "12%", Ellipsis = true },
+            new AntdUI.Column("Overtime", "OT", AntdUI.ColumnAlign.Center) { Width = "6%", Ellipsis = true },
+            new AntdUI.Column("Undertime", "UT", AntdUI.ColumnAlign.Center) { Width = "6%", Ellipsis = true },
+            new AntdUI.Column("Location", "LOCATION", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "9%" },
+            new AntdUI.Column("Action", "ADJUST", AntdUI.ColumnAlign.Center) { Width = "7%" }
         ];
 
         _grid.CellClick += (_, e) =>
         {
-            if (e.Record is AttendanceTableRow row)
+            if (e.Record is not AttendanceTableRow row)
             {
-                OpenAttendanceDetails(row.Source);
+                return;
             }
+
+            if (e.Column?.Key == "Action")
+            {
+                using var modal = new EditAttendanceModal(row.Source);
+                modal.ShowDialog(FindForm());
+                return;
+            }
+
+            OpenAttendanceDetails(row.Source);
         };
 
         _emptyState = new EmptyState
@@ -317,8 +335,10 @@ public class AttendanceTimekeepingControl : UserControl
             ClockWindowAm = rec.ClockWindowAm,
             ClockWindowPm = rec.ClockWindowPm,
             Overtime = rec.OvertimeDisplay,
+            Undertime = rec.UndertimeDisplay,
             Location = rec.Location,
-            Status = MctTableHelper.CreateStatusTag(rec.Status)
+            Status = MctTableHelper.CreateStatusTag(rec.Status),
+            Action = new AntdUI.CellLink("adjust", "Adjust")
         }).ToList();
 
         bool hasRows = pageRows.Count > 0;

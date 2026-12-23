@@ -104,6 +104,7 @@ public class AppSidebar : RoundedPanel
             ("Payroll", "Payroll Processing"),
             ("Deductions", "Deductions"),
             ("Payslips", "Payslip Management"),
+            ("PayrollConfig", "Payroll Configuration"),
             ("Admin", "System Admin")
         };
 

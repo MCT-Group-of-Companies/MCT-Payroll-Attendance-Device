@@ -23,6 +23,7 @@ public static class MctTableHelper
             RowSelectedBg = Color.FromArgb(232, 244, 255),
             RowSelectedFore = AppTheme.Colors.TextDark,
             EmptyHeader = true,
+            EmptyText = "No data",
             Font = AppTheme.Typography.CreateFont(9f, FontStyle.Regular)
         };
 

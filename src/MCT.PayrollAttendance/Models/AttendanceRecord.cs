@@ -21,7 +21,9 @@ public sealed record AttendanceRecord(
     double WorkedHours,
     string Location,
     string Status,
-    string Source = "Biometrics CSV")
+    string Source = "Biometrics CSV",
+    int UndertimeMinutes = 0,
+    string Remarks = "")
 {
     public string FormattedDate => FormatOrdinalDate(Date);
 
@@ -38,6 +40,8 @@ public sealed record AttendanceRecord(
     };
 
     public string OvertimeDisplay => FormatDuration(OvertimeMinutes);
+
+    public string UndertimeDisplay => FormatDuration(UndertimeMinutes);
 
     public static string FormatWindow(TimeSpan? start, TimeSpan? end)
     {
@@ -104,7 +108,8 @@ public sealed record AttendanceSummaryStats(
     double AvgWorkHours,
     int AvgOvertimeMinutes,
     int TotalLateMinutes,
-    int TotalOvertimeMinutes);
+    int TotalOvertimeMinutes,
+    int TotalUndertimeMinutes = 0);
 
 public sealed record ShiftScheduleConfig(
     TimeSpan AmStart,

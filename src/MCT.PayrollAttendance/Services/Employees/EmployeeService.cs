@@ -136,17 +136,23 @@ public sealed class EmployeeService : IEmployeeService
     private readonly Func<PayrollDbContext> _contextFactory;
     private readonly IAuditLogRepository _auditLogRepository;
     private readonly TimeProvider _timeProvider;
+    private readonly ISupabaseAuthClient? _supabaseAuthClient;
+    private readonly Func<string?> _accessTokenProvider;
 
     public EmployeeService(
         IAuthorizationService authorizationService,
         Func<PayrollDbContext>? contextFactory = null,
         IAuditLogRepository? auditLogRepository = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        ISupabaseAuthClient? supabaseAuthClient = null,
+        Func<string?>? accessTokenProvider = null)
     {
         _authorizationService = authorizationService ?? throw new ArgumentNullException(nameof(authorizationService));
         _contextFactory = contextFactory ?? DbContextFactory.Create;
         _auditLogRepository = auditLogRepository ?? new AuditLogRepository(_contextFactory);
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _supabaseAuthClient = supabaseAuthClient;
+        _accessTokenProvider = accessTokenProvider ?? (() => AppSession.SupabaseAccessToken);
     }
 
     public async Task<ServiceResult<IReadOnlyList<EmployeeDto>>> ListAsync(
@@ -520,6 +526,7 @@ public sealed class EmployeeService : IEmployeeService
 
         EmployeeEntity? employee = await db.Employees
             .Include(e => e.Salary)
+            .Include(e => e.EmployeeCompanies)
             .FirstOrDefaultAsync(e => e.EmployeeId == employeeId, ct);
 
         if (employee is null)
@@ -527,13 +534,13 @@ public sealed class EmployeeService : IEmployeeService
             return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.NotFound, "Employee was not found.");
         }
 
-        if (!string.Equals(employee.Role, AuthRepository.RoleEmployee, StringComparison.OrdinalIgnoreCase))
+        if (TryValidateTargetRoleAccess(auth.Actor, employee, "edit", out string? roleDenialMessage, out string? roleAuditReason))
         {
-            await WriteEscalationAuditAsync(auth.Actor, employee.CompanyId, employeeId, "attempt_edit_login_account_as_employee", ct);
-            return ServiceResult<EmployeeDto>.Fail(
-                ServiceErrorCode.Forbidden,
-                "Admin and Supervisor accounts can only be modified through System Admin User Management.");
+            await WriteEscalationAuditAsync(auth.Actor, employee.CompanyId, employeeId, roleAuditReason!, ct);
+            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.Forbidden, roleDenialMessage!);
         }
+
+        bool isSupervisor = string.Equals(employee.Role, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase);
 
         if (auth.Actor.IsSupervisor)
         {
@@ -556,12 +563,18 @@ public sealed class EmployeeService : IEmployeeService
 
         string code = (request.EmployeeCode ?? string.Empty).Trim().ToUpperInvariant();
         string name = (request.EmployeeName ?? string.Empty).Trim();
+        string? normalizedEmail = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim().ToLowerInvariant();
         string salaryType = NormalizeSalaryType(request.SalaryType);
         string status = NormalizeEmployeeStatus(request.Status);
 
         if (string.IsNullOrWhiteSpace(code) || code.Length > 50 || string.IsNullOrWhiteSpace(name) || name.Length > 100 || request.BasicSalary < 0)
         {
             return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Invalid employee details.");
+        }
+
+        if (isSupervisor && (string.IsNullOrWhiteSpace(normalizedEmail) || !normalizedEmail.Contains('@')))
+        {
+            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "A valid email address is required for Supervisor accounts.");
         }
 
         bool duplicateCode = await db.Employees
@@ -598,14 +611,52 @@ public sealed class EmployeeService : IEmployeeService
             basic_salary = employee.Salary?.BasicSalary
         });
 
+        bool supervisorIdentityOrStatusChanged = isSupervisor && (
+            !string.Equals(employee.EmployeeEmail, normalizedEmail, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(employee.EmployeeName, name, StringComparison.Ordinal)
+            || !string.Equals(employee.Status, status, StringComparison.OrdinalIgnoreCase));
+
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        if (isSupervisor && employee.AuthUserId.HasValue && supervisorIdentityOrStatusChanged && _supabaseAuthClient is not null)
+        {
+            ServiceResult<bool> authUpdate = await _supabaseAuthClient.UpdateUserAsync(
+                _accessTokenProvider() ?? string.Empty,
+                employee.AuthUserId.Value,
+                normalizedEmail,
+                password: null,
+                role: null,
+                fullName: name,
+                isActive: string.Equals(status, "ACTIVE", StringComparison.OrdinalIgnoreCase),
+                ct: ct);
+
+            if (!authUpdate.IsSuccess)
+            {
+                return ServiceResult<EmployeeDto>.Fail(authUpdate.ErrorCode, authUpdate.Message);
+            }
+        }
 
         employee.CompanyId = nextCompanyId;
         employee.EmployeeCode = code;
         employee.EmployeeName = name;
-        employee.EmployeeEmail = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim();
+        employee.EmployeeEmail = normalizedEmail;
         employee.Status = status;
         employee.UpdatedAt = now;
+
+        if (isSupervisor && nextCompanyId.HasValue && !employee.EmployeeCompanies.Any(ec => ec.CompanyId == nextCompanyId.Value))
+        {
+            db.EmployeeCompanies.Add(new EmployeeCompanyEntity
+            {
+                EmployeeId = employee.EmployeeId,
+                CompanyId = nextCompanyId.Value,
+                CreatedAt = now
+            });
+        }
+
+        if (isSupervisor && !string.Equals(status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+        {
+            await RevokeActiveSessionsAsync(db, employee.EmployeeId, now, ct);
+        }
 
         if (employee.Salary is null)
         {
@@ -676,6 +727,8 @@ public sealed class EmployeeService : IEmployeeService
 
         EmployeeEntity? employee = await db.Employees
             .Include(e => e.Company)
+            .Include(e => e.EmployeeCompanies)
+                .ThenInclude(ec => ec.Company)
             .FirstOrDefaultAsync(e => e.EmployeeId == employeeId, ct);
 
         if (employee is null)
@@ -683,11 +736,13 @@ public sealed class EmployeeService : IEmployeeService
             return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.NotFound, "Employee was not found.");
         }
 
-        if (!string.Equals(employee.Role, AuthRepository.RoleEmployee, StringComparison.OrdinalIgnoreCase))
+        if (TryValidateTargetRoleAccess(auth.Actor, employee, "toggle", out string? roleDenialMessage, out string? roleAuditReason))
         {
-            await WriteEscalationAuditAsync(auth.Actor, employee.CompanyId, employeeId, "attempt_toggle_login_account_as_employee", ct);
-            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.Forbidden, "Only regular EMPLOYEE records can be toggled here.");
+            await WriteEscalationAuditAsync(auth.Actor, employee.CompanyId, employeeId, roleAuditReason!, ct);
+            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.Forbidden, roleDenialMessage!);
         }
+
+        bool isSupervisor = string.Equals(employee.Role, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase);
 
         if (auth.Actor.IsSupervisor && employee.CompanyId != activeCompanyId)
         {
@@ -695,18 +750,66 @@ public sealed class EmployeeService : IEmployeeService
             return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.Forbidden, "You can only manage employees in your active assigned company.");
         }
 
-        if (isActive && (employee.Company is null || !employee.Company.IsActive))
+        if (isActive)
         {
-            return ServiceResult<EmployeeDto>.Fail(
-                ServiceErrorCode.ValidationError,
-                "Assign this employee to an active company before reactivating them.");
+            bool hasActivePrimaryCompany = employee.Company is not null && employee.Company.IsActive;
+            bool hasActiveAssignedCompany = isSupervisor && employee.EmployeeCompanies.Any(ec => ec.Company is not null && ec.Company.IsActive);
+
+            if (!hasActivePrimaryCompany && !hasActiveAssignedCompany)
+            {
+                return ServiceResult<EmployeeDto>.Fail(
+                    ServiceErrorCode.ValidationError,
+                    isSupervisor
+                        ? "Assign this supervisor to an active company before reactivating them."
+                        : "Assign this employee to an active company before reactivating them.");
+            }
         }
 
         string oldStatus = employee.Status;
+        string newStatus = isActive ? "ACTIVE" : "INACTIVE";
         await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-        employee.Status = isActive ? "ACTIVE" : "INACTIVE";
+        if (isSupervisor
+            && employee.AuthUserId.HasValue
+            && !string.Equals(oldStatus, newStatus, StringComparison.OrdinalIgnoreCase)
+            && _supabaseAuthClient is not null)
+        {
+            ServiceResult<bool> authUpdate = await _supabaseAuthClient.UpdateUserAsync(
+                _accessTokenProvider() ?? string.Empty,
+                employee.AuthUserId.Value,
+                email: null,
+                password: null,
+                role: null,
+                fullName: null,
+                isActive: isActive,
+                ct: ct);
+
+            if (!authUpdate.IsSuccess)
+            {
+                return ServiceResult<EmployeeDto>.Fail(authUpdate.ErrorCode, authUpdate.Message);
+            }
+        }
+
+        if (isActive && isSupervisor && (employee.Company is null || !employee.Company.IsActive))
+        {
+            long? firstActiveCompanyId = employee.EmployeeCompanies
+                .Where(ec => ec.Company is not null && ec.Company.IsActive)
+                .Select(ec => (long?)ec.CompanyId)
+                .FirstOrDefault();
+
+            if (firstActiveCompanyId.HasValue)
+            {
+                employee.CompanyId = firstActiveCompanyId.Value;
+            }
+        }
+
+        employee.Status = newStatus;
         employee.UpdatedAt = now;
+
+        if (isSupervisor && !isActive)
+        {
+            await RevokeActiveSessionsAsync(db, employee.EmployeeId, now, ct);
+        }
 
         db.AuditLogs.Add(new AuditLogEntity
         {
@@ -749,18 +852,21 @@ public sealed class EmployeeService : IEmployeeService
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await using var db = _contextFactory();
 
-        EmployeeEntity? employee = await db.Employees.FirstOrDefaultAsync(e => e.EmployeeId == employeeId, ct);
+        EmployeeEntity? employee = await db.Employees
+            .Include(e => e.EmployeeCompanies)
+            .FirstOrDefaultAsync(e => e.EmployeeId == employeeId, ct);
         if (employee is null)
         {
             return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.NotFound, "Employee was not found.");
         }
 
-        if (!string.Equals(employee.Role, AuthRepository.RoleEmployee, StringComparison.OrdinalIgnoreCase))
+        if (TryValidateTargetRoleAccess(auth.Actor, employee, "reassign", out string? roleDenialMessage, out string? roleAuditReason))
         {
-            return ServiceResult<EmployeeDto>.Fail(
-                ServiceErrorCode.ValidationError,
-                "Only regular EMPLOYEE records can be reassigned here.");
+            await WriteEscalationAuditAsync(auth.Actor, employee.CompanyId, employeeId, roleAuditReason!, ct);
+            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.Forbidden, roleDenialMessage!);
         }
+
+        bool isSupervisor = string.Equals(employee.Role, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase);
 
         CompanyEntity? targetCompany = await db.Companies
             .AsNoTracking()
@@ -775,15 +881,50 @@ public sealed class EmployeeService : IEmployeeService
 
         long? oldCompanyId = employee.CompanyId;
         string oldStatus = employee.Status;
+        bool willReactivate = string.Equals(employee.Status, "INACTIVE", StringComparison.OrdinalIgnoreCase) && !keepInactive;
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
 
+        if (isSupervisor && willReactivate && employee.AuthUserId.HasValue && _supabaseAuthClient is not null)
+        {
+            ServiceResult<bool> authUpdate = await _supabaseAuthClient.UpdateUserAsync(
+                _accessTokenProvider() ?? string.Empty,
+                employee.AuthUserId.Value,
+                email: null,
+                password: null,
+                role: null,
+                fullName: null,
+                isActive: true,
+                ct: ct);
+
+            if (!authUpdate.IsSuccess)
+            {
+                return ServiceResult<EmployeeDto>.Fail(authUpdate.ErrorCode, authUpdate.Message);
+            }
+        }
+
         employee.CompanyId = targetCompanyId;
-        if (string.Equals(employee.Status, "INACTIVE", StringComparison.OrdinalIgnoreCase) && !keepInactive)
+        if (willReactivate)
         {
             employee.Status = "ACTIVE";
         }
         employee.UpdatedAt = now;
+
+        if (isSupervisor)
+        {
+            List<EmployeeCompanyEntity> existingLinks = employee.EmployeeCompanies.ToList();
+            if (existingLinks.Count > 0)
+            {
+                db.EmployeeCompanies.RemoveRange(existingLinks);
+            }
+
+            db.EmployeeCompanies.Add(new EmployeeCompanyEntity
+            {
+                EmployeeId = employee.EmployeeId,
+                CompanyId = targetCompanyId,
+                CreatedAt = now
+            });
+        }
 
         db.AuditLogs.Add(new AuditLogEntity
         {
@@ -831,13 +972,13 @@ public sealed class EmployeeService : IEmployeeService
             return ServiceResult<bool>.Fail(ServiceErrorCode.NotFound, "Employee was not found.");
         }
 
-        if (!string.Equals(employee.Role, AuthRepository.RoleEmployee, StringComparison.OrdinalIgnoreCase))
+        if (TryValidateTargetRoleAccess(auth.Actor, employee, "delete", out string? roleDenialMessage, out string? roleAuditReason))
         {
-            await WriteEscalationAuditAsync(auth.Actor, employee.CompanyId, employeeId, "attempt_delete_login_account_as_employee", ct);
-            return ServiceResult<bool>.Fail(
-                ServiceErrorCode.Forbidden,
-                "Admin and Supervisor accounts cannot be deleted from Employee Management.");
+            await WriteEscalationAuditAsync(auth.Actor, employee.CompanyId, employeeId, roleAuditReason!, ct);
+            return ServiceResult<bool>.Fail(ServiceErrorCode.Forbidden, roleDenialMessage!);
         }
+
+        bool isSupervisor = string.Equals(employee.Role, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase);
 
         if (auth.Actor.IsSupervisor && employee.CompanyId != activeCompanyId)
         {
@@ -857,6 +998,7 @@ public sealed class EmployeeService : IEmployeeService
         });
 
         long? companyId = employee.CompanyId;
+        Guid? authUserId = employee.AuthUserId;
         await using var tx = await db.Database.BeginTransactionAsync(ct);
 
         if (db.Database.IsNpgsql())
@@ -881,9 +1023,86 @@ public sealed class EmployeeService : IEmployeeService
         });
 
         await db.SaveChangesAsync(ct);
+
+        if (isSupervisor && authUserId.HasValue && _supabaseAuthClient is not null)
+        {
+            ServiceResult<bool> authDelete = await _supabaseAuthClient.DeleteUserAsync(
+                _accessTokenProvider() ?? string.Empty,
+                authUserId.Value,
+                ct);
+
+            if (!authDelete.IsSuccess)
+            {
+                return ServiceResult<bool>.Fail(authDelete.ErrorCode, authDelete.Message);
+            }
+        }
+
         await tx.CommitAsync(ct);
 
         return ServiceResult<bool>.Ok(true, auth);
+    }
+
+    private static bool TryValidateTargetRoleAccess(
+        ActorContext actor,
+        EmployeeEntity target,
+        string operation,
+        out string? errorMessage,
+        out string? auditReason)
+    {
+        if (string.Equals(target.Role, AuthRepository.RoleEmployee, StringComparison.OrdinalIgnoreCase))
+        {
+            errorMessage = null;
+            auditReason = null;
+            return false;
+        }
+
+        if (string.Equals(target.Role, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase))
+        {
+            if (actor.IsAdmin)
+            {
+                errorMessage = null;
+                auditReason = null;
+                return false;
+            }
+
+            errorMessage = operation switch
+            {
+                "edit" => "Supervisors cannot modify Supervisor accounts.",
+                "toggle" => "Supervisors cannot toggle Supervisor accounts.",
+                "reassign" => "Supervisors cannot reassign Supervisor accounts.",
+                "delete" => "Supervisors cannot delete Supervisor accounts.",
+                _ => "Supervisors cannot manage Supervisor accounts."
+            };
+            auditReason = $"attempt_{operation}_supervisor_account_as_supervisor";
+            return true;
+        }
+
+        errorMessage = operation switch
+        {
+            "edit" => "System Administrator accounts cannot be modified here.",
+            "toggle" => "System Administrator accounts cannot be toggled here.",
+            "reassign" => "System Administrator accounts cannot be reassigned here.",
+            "delete" => "System Administrator accounts cannot be deleted here.",
+            _ => "System Administrator accounts cannot be modified here."
+        };
+        auditReason = $"attempt_{operation}_admin_account_as_employee";
+        return true;
+    }
+
+    private static async Task RevokeActiveSessionsAsync(
+        PayrollDbContext db,
+        long employeeId,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        var activeSessions = await db.AuthSessions
+            .Where(s => s.EmployeeId == employeeId && s.RevokedAt == null)
+            .ToListAsync(ct);
+
+        foreach (var session in activeSessions)
+        {
+            session.RevokedAt = now;
+        }
     }
 
     private async Task WriteEscalationAuditAsync(

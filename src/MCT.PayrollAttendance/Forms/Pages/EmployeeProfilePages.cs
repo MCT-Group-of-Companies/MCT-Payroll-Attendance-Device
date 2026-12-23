@@ -5,6 +5,7 @@ using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Employees;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -14,19 +15,22 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 public class EmployeeProfileHostControl : UserControl
 {
     private readonly EmployeeRecord _employee;
+    private readonly long? _employeeDbId;
     private readonly Panel _tabBodyHost;
     private readonly Dictionary<string, AppButton> _tabButtons = new();
     private string _activeTab;
     private bool _showFullAttendanceHistory;
     private string _selectedPayslipPeriod = "All Periods";
+    private EmployeeProfileDto? _profile;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool CanViewSalary { get; set; } = true;
     public event EventHandler? BackRequested;
 
-    public EmployeeProfileHostControl(EmployeeRecord employee, string initialTab = "Overview")
+    public EmployeeProfileHostControl(EmployeeRecord employee, string initialTab = "Overview", long? employeeDbId = null)
     {
         _employee = employee;
+        _employeeDbId = employeeDbId;
         _activeTab = initialTab;
 
         DoubleBuffered = true;
@@ -170,7 +174,47 @@ public class EmployeeProfileHostControl : UserControl
         Controls.Add(_tabBodyHost);
         Controls.Add(topContainer);
 
+        Load += async (_, _) => await LoadProfileAsync();
         SelectTab(_activeTab);
+    }
+
+    private async Task LoadProfileAsync()
+    {
+        if (!_employeeDbId.HasValue)
+        {
+            return;
+        }
+
+        try
+        {
+            var result = await AppServices.Employees.GetProfileAsync(
+                AppSession.SessionToken,
+                _employeeDbId.Value,
+                AppSession.IsSupervisor ? AppSession.ActiveCompanyId : null);
+
+            if (AppServices.HandleAuthorizationFailure(result, FindForm()))
+            {
+                return;
+            }
+
+            _profile = result.Data;
+            if (!IsDisposed)
+            {
+                SelectTab(_activeTab);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (FindForm() is { IsDisposed: false } owner)
+            {
+                MessageBox.Show(
+                    owner,
+                    $"Unable to load employee profile from Supabase: {ex.Message}",
+                    "Database Connection Error",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+        }
     }
 
     public void SelectTab(string tabKey)
@@ -227,9 +271,21 @@ public class EmployeeProfileHostControl : UserControl
         infoCard.BodyHost.Controls.Add(infoGrid);
 
         // Salary Summary Card
-        decimal gross = _employee.BasicSalary + _employee.Allowances;
-        decimal deductions = Math.Round(gross * 0.145m, 2);
+        decimal basicSalary = _profile?.Employee.BasicSalary ?? _employee.BasicSalary;
+        decimal allowances = _profile?.Employee.ActiveAllowances ?? _employee.Allowances;
+        decimal gross = basicSalary + allowances;
+        decimal sss = _profile?.SssContribution ?? 0m;
+        decimal philHealth = _profile?.PhilHealthContribution ?? 0m;
+        decimal pagIbig = _profile?.PagIbigContribution ?? 0m;
+        decimal tax = _profile?.EstimatedTax ?? 0m;
+        decimal activeLoans = _profile?.ActiveDeductions.Sum(d => d.InstallmentAmount) ?? 0m;
+        decimal deductions = sss + philHealth + pagIbig + tax + activeLoans;
         decimal net = gross - deductions;
+
+        var latestRun = _profile?.PayrollHistory.FirstOrDefault();
+        string lastRunLabel = latestRun is null
+            ? "No payroll runs yet"
+            : $"{latestRun.StartDate:MMM d} – {latestRun.EndDate:MMM d, yyyy} ({FormatStatus(latestRun.PayrollStatus)})";
 
         var salaryCard = new SectionCard
         {
@@ -240,12 +296,12 @@ public class EmployeeProfileHostControl : UserControl
         };
         var salaryGrid = CreateKeyValueGrid(CanViewSalary
             ? [
-                ("Basic Salary", $"₱{_employee.BasicSalary:N2}"),
-                ("Allowances", $"₱{_employee.Allowances:N2}"),
+                ("Basic Salary", $"₱{basicSalary:N2}"),
+                ("Allowances", $"₱{allowances:N2}"),
                 ("Gross Pay", $"₱{gross:N2}"),
                 ("Est. Deductions", $"₱{deductions:N2}"),
                 ("Est. Net Pay", $"₱{net:N2}"),
-                ("Last Payroll Run", "May 1 – May 15, 2025 (Released)")
+                ("Last Payroll Run", lastRunLabel)
             ]
             : [
                 ("Salary Access", "Restricted — Payroll/Admin permission required")
@@ -279,9 +335,16 @@ public class EmployeeProfileHostControl : UserControl
             Margin = new Padding(0, 12, 0, 0)
         };
 
+        DateOnly weekStart = GetCurrentWeekStart();
+        var weekRecords = (_profile?.AttendanceRecords ?? [])
+            .Where(a => a.AttendanceDate >= weekStart)
+            .ToList();
+        decimal weekRegularHours = weekRecords.Sum(a => a.DaysWorked * 8m);
+        decimal weekOtHours = weekRecords.Sum(a => a.OvertimeHours);
+
         var hoursSummary = new Label
         {
-            Text = $"Scheduled Days: {_employee.WorkingDays.Count(d => d)} days / week\nCurrent Week Logged: 38.5 hrs  (2.5 hrs OT)",
+            Text = $"Scheduled Days: {_employee.WorkingDays.Count(d => d)} days / week\nCurrent Week Logged: {weekRegularHours + weekOtHours:0.#} hrs  ({weekOtHours:0.#} hrs OT)",
             Font = AppTheme.Typography.Body(),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
@@ -328,16 +391,32 @@ public class EmployeeProfileHostControl : UserControl
             kpis.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
         }
 
-        kpis.Controls.Add(new StatCard { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 9, 0), Title = "Days Worked", Value = _showFullAttendanceHistory ? "21" : "5", Subtext = _showFullAttendanceHistory ? "Current month" : "Current week", Icon = StatCardIcon.Present, AccentColor = AppTheme.Colors.StatusActiveFg }, 0, 0);
-        kpis.Controls.Add(new StatCard { Dock = DockStyle.Fill, Margin = new Padding(3, 0, 6, 0), Title = "Total Hours", Value = _showFullAttendanceHistory ? "168.5h" : "40.5h", Subtext = "Regular + Overtime", Icon = StatCardIcon.Employees, AccentColor = AppTheme.Colors.PrimarySolid }, 1, 0);
-        kpis.Controls.Add(new StatCard { Dock = DockStyle.Fill, Margin = new Padding(6, 0, 3, 0), Title = "Overtime / Undertime", Value = _showFullAttendanceHistory ? "6.5h / 0h" : "2.5h / 0h", Subtext = "Approved OT", Icon = StatCardIcon.Payroll, AccentColor = AppTheme.Colors.PrimaryDeep }, 2, 0);
-        kpis.Controls.Add(new StatCard { Dock = DockStyle.Fill, Margin = new Padding(9, 0, 0, 0), Title = "Late / Absences", Value = _showFullAttendanceHistory ? "2 / 0" : "1 / 0", Subtext = "Attendance exceptions", Icon = StatCardIcon.Alert, AccentColor = AppTheme.Colors.ErrorBorder }, 3, 0);
+        DateOnly weekStart = GetCurrentWeekStart();
+        DateOnly monthStart = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+        var allAttendance = _profile?.AttendanceRecords ?? [];
+        var scopedAttendance = _showFullAttendanceHistory
+            ? allAttendance
+            : allAttendance.Where(a => a.AttendanceDate >= weekStart).ToList();
+
+        decimal daysWorked = scopedAttendance.Sum(a => a.DaysWorked);
+        decimal otHours = scopedAttendance.Sum(a => a.OvertimeHours);
+        decimal utHours = scopedAttendance.Sum(a => a.UndertimeHours);
+        decimal totalHours = (daysWorked * 8m) + otHours - utHours;
+        int lateCount = scopedAttendance.Count(a => a.LateMinutes > 0);
+        int absentCount = scopedAttendance.Count(a => string.Equals(a.AttendanceStatus, "ABSENT", StringComparison.OrdinalIgnoreCase));
+
+        kpis.Controls.Add(new StatCard { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 9, 0), Title = "Days Worked", Value = $"{daysWorked:0.##}", Subtext = _showFullAttendanceHistory ? "Recorded history" : "Current week", Icon = StatCardIcon.Present, AccentColor = AppTheme.Colors.StatusActiveFg }, 0, 0);
+        kpis.Controls.Add(new StatCard { Dock = DockStyle.Fill, Margin = new Padding(3, 0, 6, 0), Title = "Total Hours", Value = $"{totalHours:0.#}h", Subtext = "Regular + Overtime", Icon = StatCardIcon.Employees, AccentColor = AppTheme.Colors.PrimarySolid }, 1, 0);
+        kpis.Controls.Add(new StatCard { Dock = DockStyle.Fill, Margin = new Padding(6, 0, 3, 0), Title = "Overtime / Undertime", Value = $"{otHours:0.#}h / {utHours:0.#}h", Subtext = "Logged OT / UT", Icon = StatCardIcon.Payroll, AccentColor = AppTheme.Colors.PrimaryDeep }, 2, 0);
+        kpis.Controls.Add(new StatCard { Dock = DockStyle.Fill, Margin = new Padding(9, 0, 0, 0), Title = "Late / Absences", Value = $"{lateCount} / {absentCount}", Subtext = "Attendance exceptions", Icon = StatCardIcon.Alert, AccentColor = AppTheme.Colors.ErrorBorder }, 3, 0);
 
         // Toggle Bar
         var toggleBar = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
         var lblScope = new Label
         {
-            Text = _showFullAttendanceHistory ? "Showing Full Attendance History (May 2025)" : "Showing Current Week Attendance (May 12 – May 16, 2025)",
+            Text = _showFullAttendanceHistory
+                ? $"Showing Full Attendance History ({allAttendance.Count} records)"
+                : $"Showing Current Week Attendance ({weekStart:MMM d} – {weekStart.AddDays(6):MMM d, yyyy})",
             Font = AppTheme.Typography.SubHeading(),
             ForeColor = AppTheme.Colors.TextDark,
             UseCompatibleTextRendering = true,
@@ -370,37 +449,21 @@ public class EmployeeProfileHostControl : UserControl
         grid.Columns =
         [
             new AntdUI.Column("Date", "DATE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
-            new AntdUI.Column("ClockIn", "CLOCK IN", AntdUI.ColumnAlign.Left) { Width = "16%", Ellipsis = true },
-            new AntdUI.Column("ClockOut", "CLOCK OUT", AntdUI.ColumnAlign.Left) { Width = "16%", Ellipsis = true },
-            new AntdUI.Column("Hours", "HOURS", AntdUI.ColumnAlign.Left) { Width = "14%", Ellipsis = true },
+            new AntdUI.Column("DaysWorked", "DAYS WORKED", AntdUI.ColumnAlign.Left) { Width = "16%", Ellipsis = true },
+            new AntdUI.Column("Late", "LATE (MINS)", AntdUI.ColumnAlign.Left) { Width = "16%", Ellipsis = true },
+            new AntdUI.Column("Undertime", "UNDERTIME", AntdUI.ColumnAlign.Left) { Width = "14%", Ellipsis = true },
             new AntdUI.Column("Overtime", "OVERTIME", AntdUI.ColumnAlign.Left) { Width = "16%", Ellipsis = true },
             new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "16%" }
         ];
 
-        var rows = new List<(string Date, string In, string Out, string Hrs, string Ot, string Status)>
+        grid.DataSource = scopedAttendance.Select(r => new
         {
-            ("Mon, May 12", "7:55 AM", "5:00 PM", "8.0 hrs", "-", "Early"),
-            ("Tue, May 13", "8:12 AM", "5:30 PM", "8.0 hrs", "30 mins", "Late"),
-            ("Wed, May 14", "7:50 AM", "6:00 PM", "9.0 hrs", "1hr 00 min", "Early"),
-            ("Thu, May 15", "7:58 AM", "5:00 PM", "8.0 hrs", "-", "Early"),
-            ("Fri, May 16", "8:00 AM", "6:00 PM", "9.0 hrs", "1hr 00 min", "Early")
-        };
-
-        if (_showFullAttendanceHistory)
-        {
-            rows.Add(("Fri, May 9", "7:52 AM", "5:00 PM", "8.0 hrs", "-", "Early"));
-            rows.Add(("Thu, May 8", "8:09 AM", "6:00 PM", "8.5 hrs", "1hr 00 min", "Late"));
-            rows.Add(("Wed, May 7", "7:48 AM", "5:00 PM", "8.0 hrs", "-", "Early"));
-        }
-
-        grid.DataSource = rows.Select(r => new
-        {
-            r.Date,
-            ClockIn = r.In,
-            ClockOut = r.Out,
-            Hours = r.Hrs,
-            Overtime = r.Ot,
-            Status = MctTableHelper.CreateStatusTag(r.Status)
+            Date = r.AttendanceDate.ToString("ddd, MMM d, yyyy"),
+            DaysWorked = $"{r.DaysWorked:0.##}",
+            Late = r.LateMinutes > 0 ? $"{r.LateMinutes} mins" : "-",
+            Undertime = r.UndertimeHours > 0 ? $"{r.UndertimeHours:0.##} hrs" : "-",
+            Overtime = r.OvertimeHours > 0 ? $"{r.OvertimeHours:0.##} hrs" : "-",
+            Status = MctTableHelper.CreateStatusTag(FormatStatus(r.AttendanceStatus))
         }).ToList();
 
         container.Controls.Add(kpis, 0, 0);
@@ -422,12 +485,14 @@ public class EmployeeProfileHostControl : UserControl
             };
         }
 
-        decimal gross = _employee.BasicSalary + _employee.Allowances;
-        decimal sss = EmployeeDirectoryService.GetSssContribution(_employee);
-        decimal philHealth = EmployeeDirectoryService.GetPhilHealthContribution(_employee);
-        decimal pagIbig = EmployeeDirectoryService.GetPagIbigContribution(_employee);
-        decimal tax = Math.Round(Math.Max(0m, gross - 20833m) * 0.15m, 2);
-        decimal loans = 1500m;
+        decimal basicSalary = _profile?.Employee.BasicSalary ?? _employee.BasicSalary;
+        decimal allowances = _profile?.Employee.ActiveAllowances ?? _employee.Allowances;
+        decimal gross = basicSalary + allowances;
+        decimal sss = _profile?.SssContribution ?? 0m;
+        decimal philHealth = _profile?.PhilHealthContribution ?? 0m;
+        decimal pagIbig = _profile?.PagIbigContribution ?? 0m;
+        decimal tax = _profile?.EstimatedTax ?? 0m;
+        decimal loans = _profile?.ActiveDeductions.Sum(d => d.InstallmentAmount) ?? 0m;
         decimal totalDeductions = sss + philHealth + pagIbig + tax + loans;
         decimal net = gross - totalDeductions;
 
@@ -453,8 +518,8 @@ public class EmployeeProfileHostControl : UserControl
 
         var earningsCard = new SectionCard { Dock = DockStyle.Fill, Title = "Compensation Breakdown", Margin = new Padding(0, 0, 8, 0) };
         earningsCard.BodyHost.Controls.Add(CreateKeyValueGrid([
-            ("Basic Salary", $"₱{_employee.BasicSalary:N2}"),
-            ("Allowances", $"₱{_employee.Allowances:N2}"),
+            ("Basic Salary", $"₱{basicSalary:N2}"),
+            ("Allowances", $"₱{allowances:N2}"),
             ("Gross Monthly Salary", $"₱{gross:N2}"),
             ("Estimated Net Salary", $"₱{net:N2}")
         ]));
@@ -483,15 +548,15 @@ public class EmployeeProfileHostControl : UserControl
             new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "12%" }
         ];
 
-        decimal halfGross = gross / 2m;
-        decimal halfDed = totalDeductions / 2m;
-        decimal halfNet = net / 2m;
-        grid.DataSource = new[]
+        var history = _profile?.PayrollHistory ?? [];
+        grid.DataSource = history.Select(h => new
         {
-            new { Period = "May 1 – May 15, 2025", Gross = $"₱{halfGross:N2}", Deductions = $"₱{halfDed:N2}", Net = $"₱{halfNet:N2}", Status = MctTableHelper.CreateStatusTag("Released") },
-            new { Period = "Apr 16 – Apr 30, 2025", Gross = $"₱{halfGross:N2}", Deductions = $"₱{halfDed:N2}", Net = $"₱{halfNet:N2}", Status = MctTableHelper.CreateStatusTag("Released") },
-            new { Period = "Apr 1 – Apr 15, 2025", Gross = $"₱{halfGross:N2}", Deductions = $"₱{halfDed:N2}", Net = $"₱{halfNet:N2}", Status = MctTableHelper.CreateStatusTag("Released") }
-        }.ToList();
+            Period = $"{h.StartDate:MMM d} – {h.EndDate:MMM d, yyyy}",
+            Gross = $"₱{h.GrossSalary:N2}",
+            Deductions = $"₱{h.TotalDeductions:N2}",
+            Net = $"₱{h.NetSalary:N2}",
+            Status = MctTableHelper.CreateStatusTag(FormatStatus(h.PayrollStatus))
+        }).ToList();
 
         historyCard.BodyHost.Controls.Add(grid);
 
@@ -566,21 +631,30 @@ public class EmployeeProfileHostControl : UserControl
             new AntdUI.Column("Released", "DATE", AntdUI.ColumnAlign.Left) { Width = "20%", Ellipsis = true }
         ];
 
-        decimal netHalf = PayslipDocumentService.ComputeSemiMonthlyPayslip(_employee).NetSemi;
-        var allPayslips = new (string Ref, string Period, string MonthGroup, string Net, string Date)[]
+        var allPayslips = (_profile?.PayrollHistory ?? [])
+            .Select(h => (
+                Ref: $"PS-{h.PayrollDetailId}",
+                Period: $"{h.StartDate:MMM d} – {h.EndDate:MMM d, yyyy}",
+                MonthGroup: h.StartDate.ToString("MMMM yyyy"),
+                Net: $"₱{h.NetSalary:N2}",
+                Date: h.PayDate.ToString("MMM d, yyyy"),
+                Detail: h))
+            .ToArray();
+
+        var periodOptions = new List<string> { "All Periods" };
+        periodOptions.AddRange(allPayslips.Select(p => p.MonthGroup).Distinct());
+        if (!periodOptions.Contains(_selectedPayslipPeriod))
         {
-            ("PS-2025-05A", "May 1 – May 15, 2025", "May 2025", $"₱{netHalf:N2}", "May 15, 2025"),
-            ("PS-2025-04B", "Apr 16 – Apr 30, 2025", "April 2025", $"₱{netHalf:N2}", "Apr 30, 2025"),
-            ("PS-2025-04A", "Apr 1 – Apr 15, 2025", "April 2025", $"₱{netHalf:N2}", "Apr 15, 2025"),
-            ("PS-2025-03B", "Mar 16 – Mar 31, 2025", "March 2025", $"₱{netHalf:N2}", "Mar 31, 2025")
-        };
+            _selectedPayslipPeriod = "All Periods";
+        }
+        periodFilter.SetItems(periodOptions.ToArray(), _selectedPayslipPeriod);
 
         var previewCard = new SectionCard
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(12, 0, 0, 0),
             Title = "Payslip Preview",
-            Subtitle = "PS-2025-05A · May 1 – May 15, 2025"
+            Subtitle = "No payslip selected"
         };
         var lblPreview = new Label
         {
@@ -591,11 +665,11 @@ public class EmployeeProfileHostControl : UserControl
         };
         previewCard.BodyHost.Controls.Add(lblPreview);
 
-        string activePsId = "PS-2025-05A";
-        string activePeriod = "May 1 – May 15, 2025";
-        string activePayDate = "May 15, 2025";
+        string activePsId = string.Empty;
+        string activePeriod = string.Empty;
+        string activePayDate = string.Empty;
 
-        void UpdatePreview((string Ref, string Period, string MonthGroup, string Net, string Date) item)
+        void UpdatePreview((string Ref, string Period, string MonthGroup, string Net, string Date, EmployeePayrollHistoryDto Detail) item)
         {
             activePsId = item.Ref;
             activePeriod = item.Period;
@@ -607,8 +681,10 @@ public class EmployeeProfileHostControl : UserControl
                 $"Position: {_employee.Position}\n\n" +
                 $"Pay Period: {activePeriod}\n" +
                 $"Pay Date: {activePayDate}\n" +
-                $"Basic Pay (Semi-monthly): ₱{_employee.BasicSalary / 2m:N2}\n" +
-                $"Allowances (Semi-monthly): ₱{_employee.Allowances / 2m:N2}\n" +
+                $"Basic Pay: ₱{item.Detail.BasicSalary:N2}\n" +
+                $"Allowances: ₱{item.Detail.TotalAllowances:N2}\n" +
+                $"Gross Pay: ₱{item.Detail.GrossSalary:N2}\n" +
+                $"Deductions: ₱{item.Detail.TotalDeductions:N2}\n" +
                 $"Net Take-Home Pay: {item.Net}";
         }
 
@@ -626,6 +702,16 @@ public class EmployeeProfileHostControl : UserControl
             if (filtered.Count > 0)
             {
                 UpdatePreview(filtered[0]);
+                btnDownload.Enabled = true;
+                btnPrint.Enabled = true;
+            }
+            else
+            {
+                activePsId = string.Empty;
+                previewCard.Subtitle = "No payslips available";
+                lblPreview.Text = "No payroll records found in Supabase for this employee.";
+                btnDownload.Enabled = false;
+                btnPrint.Enabled = false;
             }
         }
 
@@ -639,7 +725,7 @@ public class EmployeeProfileHostControl : UserControl
             if (e.Record is not null)
             {
                 var prop = e.Record.GetType().GetProperty("Source");
-                if (prop?.GetValue(e.Record) is ValueTuple<string, string, string, string, string> item)
+                if (prop?.GetValue(e.Record) is ValueTuple<string, string, string, string, string, EmployeePayrollHistoryDto> item)
                 {
                     UpdatePreview(item);
                 }
@@ -734,4 +820,16 @@ public class EmployeeProfileHostControl : UserControl
 
         return table;
     }
+
+    private static DateOnly GetCurrentWeekStart()
+    {
+        DateTime today = DateTime.Today;
+        int diff = (7 + (today.DayOfWeek - DayOfWeek.Monday)) % 7;
+        return DateOnly.FromDateTime(today.AddDays(-diff));
+    }
+
+    private static string FormatStatus(string status) =>
+        string.IsNullOrWhiteSpace(status)
+            ? string.Empty
+            : char.ToUpperInvariant(status[0]) + status[1..].ToLowerInvariant();
 }

@@ -357,17 +357,17 @@ public partial class MainForm : Form
     private EmployeeManagementControl CreateEmployeesControl()
     {
         var ctrl = new EmployeeManagementControl();
-        ctrl.EmployeePageRequested += (_, args) => OpenEmployeeProfile(args.Employee, args.DestinationKey);
+        ctrl.EmployeePageRequested += (_, args) => OpenEmployeeProfile(args.Employee, args.DestinationKey, args.EmployeeDbId);
         return ctrl;
     }
 
-    private void OpenEmployeeProfile(EmployeeRecord employee, string destinationKey)
+    private void OpenEmployeeProfile(EmployeeRecord employee, string destinationKey, long employeeDbId)
     {
         _sidebar.SetActivePage("Employees");
         _header.SetHeader(employee.FullName, $"Employee Profile · {employee.EmployeeId} · {employee.Company}");
         ClearContentHost();
 
-        var host = new EmployeeProfileHostControl(employee, destinationKey);
+        var host = new EmployeeProfileHostControl(employee, destinationKey, employeeDbId);
         host.BackRequested += (_, _) => NavigateTo("Employees");
         _contentHost.Controls.Add(host);
     }

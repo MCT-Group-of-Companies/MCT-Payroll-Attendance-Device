@@ -101,7 +101,7 @@ public class AddEmployeeModal : BaseModalForm
 
         string[] companies = availableCompanies is { Count: > 0 }
             ? availableCompanies.ToArray()
-            : ["MCT Hotel", "MCT Corp", "MCT Tech", "MCT Logistics"];
+            : [];
         _cmbCompany = CreateDropdown(companies);
         _cmbEmploymentType = CreateDropdown(["Regular", "Probationary", "Contractual"]);
         _cmbStatus = CreateDropdown(["Active", "Inactive"]);
@@ -185,9 +185,9 @@ public class AddEmployeeModal : BaseModalForm
             _chkSss.Checked = existingEmployee.HasSss;
             _chkPhilHealth.Checked = existingEmployee.HasPhilHealth;
             _chkPagIbig.Checked = existingEmployee.HasPagIbig;
-            _txtSssAmount.Text = EmployeeDirectoryService.GetSssContribution(existingEmployee).ToString("0.##");
-            _txtPhilHealthAmount.Text = EmployeeDirectoryService.GetPhilHealthContribution(existingEmployee).ToString("0.##");
-            _txtPagIbigAmount.Text = EmployeeDirectoryService.GetPagIbigContribution(existingEmployee).ToString("0.##");
+            _txtSssAmount.Text = (existingEmployee.SssAmount ?? 0m).ToString("0.##");
+            _txtPhilHealthAmount.Text = (existingEmployee.PhilHealthAmount ?? 0m).ToString("0.##");
+            _txtPagIbigAmount.Text = (existingEmployee.PagIbigAmount ?? 0m).ToString("0.##");
             _txtSssAmount.Enabled = existingEmployee.HasSss;
             _txtPhilHealthAmount.Enabled = existingEmployee.HasPhilHealth;
             _txtPagIbigAmount.Enabled = existingEmployee.HasPagIbig;
@@ -343,7 +343,7 @@ public class AddEmployeeModal : BaseModalForm
         string name = _txtFullName.Text.Trim();
         CreatedEmployee = new EmployeeRecord(
             EmployeeId: _nextEmployeeId,
-            Initials: EmployeeDirectoryService.ComputeInitials(name),
+            Initials: ComputeInitials(name),
             FullName: name,
             Company: _cmbCompany.SelectedItem,
             Position: _txtPosition.Text.Trim(),
@@ -547,5 +547,21 @@ public class AddEmployeeModal : BaseModalForm
         col.Controls.Add(txt);
         col.Controls.Add(chk);
         return col;
+    }
+
+    private static string ComputeInitials(string fullName)
+    {
+        if (string.IsNullOrWhiteSpace(fullName))
+        {
+            return "EM";
+        }
+
+        string[] parts = fullName.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 1)
+        {
+            return parts[0].Length >= 2 ? parts[0][..2].ToUpperInvariant() : parts[0].ToUpperInvariant();
+        }
+
+        return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[^1][0])}";
     }
 }

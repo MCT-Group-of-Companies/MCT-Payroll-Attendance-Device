@@ -18,7 +18,46 @@ public sealed record EmployeeDto(
     string SalaryType,
     decimal BasicSalary,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    decimal ActiveAllowances = 0m);
+
+public sealed record EmployeeAttendanceRowDto(
+    DateOnly AttendanceDate,
+    string AttendanceStatus,
+    decimal DaysWorked,
+    decimal OvertimeHours,
+    decimal UndertimeHours,
+    int LateMinutes);
+
+public sealed record EmployeeDeductionSummaryDto(
+    string ItemName,
+    decimal InstallmentAmount,
+    decimal Balance,
+    string Status);
+
+public sealed record EmployeePayrollHistoryDto(
+    long PayrollDetailId,
+    string PeriodName,
+    DateOnly StartDate,
+    DateOnly EndDate,
+    DateOnly PayDate,
+    string PayrollStatus,
+    decimal BasicSalary,
+    decimal TotalAllowances,
+    decimal TotalOvertime,
+    decimal GrossSalary,
+    decimal TotalDeductions,
+    decimal NetSalary);
+
+public sealed record EmployeeProfileDto(
+    EmployeeDto Employee,
+    IReadOnlyList<EmployeeAttendanceRowDto> AttendanceRecords,
+    IReadOnlyList<EmployeeDeductionSummaryDto> ActiveDeductions,
+    IReadOnlyList<EmployeePayrollHistoryDto> PayrollHistory,
+    decimal SssContribution,
+    decimal PhilHealthContribution,
+    decimal PagIbigContribution,
+    decimal EstimatedTax);
 
 public sealed record CreateEmployeeRequest(
     long? CompanyId,
@@ -49,6 +88,12 @@ public interface IEmployeeService
         string? sessionToken,
         long? companyIdFilter = null,
         bool isActiveCompanyContext = false,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<EmployeeProfileDto>> GetProfileAsync(
+        string? sessionToken,
+        long employeeId,
+        long? activeCompanyId = null,
         CancellationToken ct = default);
 
     Task<ServiceResult<EmployeeDto>> CreateAsync(
@@ -152,10 +197,138 @@ public sealed class EmployeeService : IEmployeeService
                 e.Salary != null ? e.Salary.SalaryType : "MONTHLY",
                 e.Salary != null ? e.Salary.BasicSalary : 0m,
                 e.CreatedAt,
-                e.UpdatedAt))
+                e.UpdatedAt,
+                e.Allowances
+                    .Where(a => a.Status == "ACTIVE")
+                    .Sum(a => a.Amount)))
             .ToListAsync(ct);
 
         return ServiceResult<IReadOnlyList<EmployeeDto>>.Ok(list, auth);
+    }
+
+    public async Task<ServiceResult<EmployeeProfileDto>> GetProfileAsync(
+        string? sessionToken,
+        long employeeId,
+        long? activeCompanyId = null,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageEmployees,
+            targetCompanyId: activeCompanyId,
+            isActiveCompanyContext: activeCompanyId.HasValue,
+            ct: ct);
+
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<EmployeeProfileDto>.FromAuthorizationFailure(auth);
+        }
+
+        await using var db = _contextFactory();
+        var employeeEntity = await db.Employees
+            .AsNoTracking()
+            .Include(e => e.Company)
+            .Include(e => e.Salary)
+            .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
+            .FirstOrDefaultAsync(e => e.EmployeeId == employeeId && e.Role == AuthRepository.RoleEmployee, ct);
+
+        if (employeeEntity is null)
+        {
+            return ServiceResult<EmployeeProfileDto>.Fail(ServiceErrorCode.NotFound, "Employee record not found.");
+        }
+
+        if (auth.Actor.IsSupervisor && employeeEntity.CompanyId != activeCompanyId)
+        {
+            return ServiceResult<EmployeeProfileDto>.Fail(
+                ServiceErrorCode.Forbidden,
+                "You do not have permission to view an employee outside your active company.");
+        }
+
+        var dto = new EmployeeDto(
+            employeeEntity.EmployeeId,
+            employeeEntity.CompanyId,
+            employeeEntity.Company?.CompanyName ?? "Unassigned",
+            employeeEntity.EmployeeCode,
+            employeeEntity.EmployeeName,
+            employeeEntity.EmployeeEmail,
+            employeeEntity.Status,
+            employeeEntity.Salary?.SalaryType ?? "MONTHLY",
+            employeeEntity.Salary?.BasicSalary ?? 0m,
+            employeeEntity.CreatedAt,
+            employeeEntity.UpdatedAt,
+            employeeEntity.Allowances.Sum(a => a.Amount));
+
+        var attendance = await db.AttendanceRecords
+            .AsNoTracking()
+            .Where(a => a.EmployeeId == employeeId)
+            .OrderByDescending(a => a.AttendanceDate)
+            .Take(60)
+            .Select(a => new EmployeeAttendanceRowDto(
+                a.AttendanceDate,
+                a.AttendanceStatus,
+                a.DaysWorked,
+                a.OvertimeHours,
+                a.UndertimeHours,
+                a.LateMinutes))
+            .ToListAsync(ct);
+
+        var deductions = await db.EmployeeDeductions
+            .AsNoTracking()
+            .Include(d => d.ItemType)
+            .Where(d => d.EmployeeId == employeeId && d.Status == "ACTIVE" && d.Balance > 0)
+            .OrderBy(d => d.ItemType.ItemName)
+            .Select(d => new EmployeeDeductionSummaryDto(
+                d.ItemType.ItemName,
+                d.InstallmentAmount,
+                d.Balance,
+                d.Status))
+            .ToListAsync(ct);
+
+        var payrollHistory = await db.PayrollDetails
+            .AsNoTracking()
+            .Include(pd => pd.Payroll)
+                .ThenInclude(p => p.PayrollPeriod)
+            .Where(pd => pd.EmployeeId == employeeId)
+            .OrderByDescending(pd => pd.Payroll.PayrollPeriod.StartDate)
+            .Take(24)
+            .Select(pd => new EmployeePayrollHistoryDto(
+                pd.PayrollDetailId,
+                pd.Payroll.PayrollPeriod.PeriodName,
+                pd.Payroll.PayrollPeriod.StartDate,
+                pd.Payroll.PayrollPeriod.EndDate,
+                pd.Payroll.PayrollPeriod.PayDate,
+                pd.Payroll.Status,
+                pd.BasicSalary,
+                pd.TotalAllowances,
+                pd.TotalOvertime,
+                pd.GrossSalary,
+                pd.TotalDeductions,
+                pd.NetSalary))
+            .ToListAsync(ct);
+
+        DateOnly today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
+        var activeRates = await db.ContributionRates
+            .AsNoTracking()
+            .Where(r => r.EffectiveFrom <= today && (r.EffectiveTo == null || r.EffectiveTo >= today))
+            .ToListAsync(ct);
+
+        decimal sss = ComputeContribution(activeRates, "SSS", dto.BasicSalary);
+        decimal philHealth = ComputeContribution(activeRates, "PHILHEALTH", dto.BasicSalary);
+        decimal pagIbig = ComputeContribution(activeRates, "PAGIBIG", dto.BasicSalary);
+
+        decimal grossMonthly = dto.BasicSalary + dto.ActiveAllowances;
+        decimal taxable = Math.Max(0m, grossMonthly - sss - philHealth - pagIbig);
+        var taxBrackets = await db.TaxBrackets
+            .AsNoTracking()
+            .Where(t => t.PayBasis == "MONTHLY" && t.EffectiveFrom <= today && (t.EffectiveTo == null || t.EffectiveTo >= today))
+            .OrderBy(t => t.BracketFrom)
+            .ToListAsync(ct);
+
+        decimal estimatedTax = ComputeTax(taxBrackets, taxable);
+
+        return ServiceResult<EmployeeProfileDto>.Ok(
+            new EmployeeProfileDto(dto, attendance, deductions, payrollHistory, sss, philHealth, pagIbig, estimatedTax),
+            auth);
     }
 
     public async Task<ServiceResult<EmployeeDto>> CreateAsync(
@@ -753,7 +926,45 @@ public sealed class EmployeeService : IEmployeeService
                 e.Salary != null ? e.Salary.SalaryType : "MONTHLY",
                 e.Salary != null ? e.Salary.BasicSalary : 0m,
                 e.CreatedAt,
-                e.UpdatedAt))
+                e.UpdatedAt,
+                e.Allowances
+                    .Where(a => a.Status == "ACTIVE")
+                    .Sum(a => a.Amount)))
             .SingleAsync(ct);
+    }
+
+    private static decimal ComputeContribution(
+        IReadOnlyList<ContributionRateEntity> rates,
+        string type,
+        decimal basicSalary)
+    {
+        var match = rates.FirstOrDefault(r =>
+            string.Equals(r.ContributionType, type, StringComparison.OrdinalIgnoreCase)
+            && basicSalary >= r.SalaryFrom
+            && (r.SalaryTo is null || basicSalary <= r.SalaryTo.Value));
+
+        if (match is null)
+        {
+            return 0m;
+        }
+
+        return string.Equals(match.RateType, "PERCENTAGE", StringComparison.OrdinalIgnoreCase)
+            ? Math.Round(basicSalary * match.EmployeeShare, 2)
+            : Math.Round(match.EmployeeShare, 2);
+    }
+
+    private static decimal ComputeTax(IReadOnlyList<TaxBracketEntity> brackets, decimal taxableIncome)
+    {
+        var bracket = brackets.FirstOrDefault(b =>
+            taxableIncome >= b.BracketFrom
+            && (b.BracketTo is null || taxableIncome <= b.BracketTo.Value));
+
+        if (bracket is null)
+        {
+            return 0m;
+        }
+
+        decimal excess = Math.Max(0m, taxableIncome - bracket.BracketFrom);
+        return Math.Round(bracket.BaseTax + (excess * bracket.Rate), 2);
     }
 }

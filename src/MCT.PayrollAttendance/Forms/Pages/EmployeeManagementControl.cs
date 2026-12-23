@@ -47,7 +47,7 @@ public class EmployeeManagementControl : UserControl
     private IReadOnlyList<EmployeeDto> _lastFiltered = [];
     private int _currentPage = 1;
 
-    public event EventHandler<(EmployeeRecord Employee, string DestinationKey)>? EmployeePageRequested;
+    public event EventHandler<(EmployeeRecord Employee, string DestinationKey, long EmployeeDbId)>? EmployeePageRequested;
 
     public EmployeeManagementControl()
     {
@@ -199,7 +199,7 @@ public class EmployeeManagementControl : UserControl
                 var actions = new List<(string Label, Action Handler)>
                 {
                     ("Edit Employee", () => _ = OpenEditEmployeeModalAsync(row.SourceDto, row.SourceRecord)),
-                    ("View Profile", () => OpenDetailsHub(row.SourceRecord)),
+                    ("View Profile", () => OpenDetailsHub(row.SourceRecord, row.SourceDto.EmployeeId)),
                     (isActive ? "Deactivate" : "Reactivate", () => _ = ToggleEmployeeActiveAsync(row.SourceDto))
                 };
 
@@ -218,7 +218,7 @@ public class EmployeeManagementControl : UserControl
         {
             if (e.Record is EmployeeTableRow row)
             {
-                OpenDetailsHub(row.SourceRecord);
+                OpenDetailsHub(row.SourceRecord, row.SourceDto.EmployeeId);
             }
         };
 
@@ -247,7 +247,25 @@ public class EmployeeManagementControl : UserControl
         Controls.Add(actionBar);
         Controls.Add(_pagination);
 
+        AppSession.ActiveCompanyChanged += OnActiveCompanyChanged;
         Load += async (_, _) => await LoadEmployeesAsync();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            AppSession.ActiveCompanyChanged -= OnActiveCompanyChanged;
+        }
+        base.Dispose(disposing);
+    }
+
+    private void OnActiveCompanyChanged()
+    {
+        if (!IsDisposed)
+        {
+            _ = LoadEmployeesAsync();
+        }
     }
 
     private FilterDropdown CreateFilter(string[] items, string defaultItem)
@@ -260,33 +278,51 @@ public class EmployeeManagementControl : UserControl
 
     private async Task LoadEmployeesAsync()
     {
-        if (AppSession.IsAdmin)
+        try
         {
-            var companiesRes = await AppServices.Companies.ListAsync(AppSession.SessionToken, includeInactive: true);
-            if (AppServices.HandleAuthorizationFailure(companiesRes, FindForm()))
+            if (AppSession.IsAdmin)
+            {
+                var companiesRes = await AppServices.Companies.ListAsync(AppSession.SessionToken, includeInactive: true);
+                if (AppServices.HandleAuthorizationFailure(companiesRes, FindForm()))
+                {
+                    return;
+                }
+                _adminCompanies = companiesRes.Data ?? [];
+                var filterItems = new List<string> { "All Companies" };
+                filterItems.AddRange(_adminCompanies.Select(c => c.CompanyName));
+                _companyFilter.SetItems(filterItems.ToArray(), "All Companies");
+            }
+
+            long? companyScope = AppSession.IsSupervisor ? AppSession.ActiveCompanyId : null;
+            var result = await AppServices.Employees.ListAsync(
+                AppSession.SessionToken,
+                companyIdFilter: companyScope,
+                isActiveCompanyContext: AppSession.IsSupervisor);
+
+            if (AppServices.HandleAuthorizationFailure(result, FindForm()))
             {
                 return;
             }
-            _adminCompanies = companiesRes.Data ?? [];
-            var filterItems = new List<string> { "All Companies" };
-            filterItems.AddRange(_adminCompanies.Select(c => c.CompanyName));
-            _companyFilter.SetItems(filterItems.ToArray(), "All Companies");
+
+            _loadedEmployees = result.Data ?? [];
+            RefreshSummaryCards();
+            BindRows();
         }
-
-        long? companyScope = AppSession.IsSupervisor ? AppSession.ActiveCompanyId : null;
-        var result = await AppServices.Employees.ListAsync(
-            AppSession.SessionToken,
-            companyIdFilter: companyScope,
-            isActiveCompanyContext: AppSession.IsSupervisor);
-
-        if (AppServices.HandleAuthorizationFailure(result, FindForm()))
+        catch (Exception ex)
         {
-            return;
+            _loadedEmployees = [];
+            RefreshSummaryCards();
+            BindRows();
+            if (FindForm() is { IsDisposed: false } owner)
+            {
+                MessageBox.Show(
+                    owner,
+                    $"Unable to load employees from Supabase: {ex.Message}",
+                    "Database Connection Error",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
         }
-
-        _loadedEmployees = result.Data ?? [];
-        RefreshSummaryCards();
-        BindRows();
     }
 
     private void ResetPageAndBind()
@@ -515,12 +551,12 @@ public class EmployeeManagementControl : UserControl
         }
     }
 
-    private void OpenDetailsHub(EmployeeRecord emp)
+    private void OpenDetailsHub(EmployeeRecord emp, long employeeDbId)
     {
         using var modal = new EmployeeDetailsHubModal(emp);
         if (modal.ShowDialog(FindForm()) == DialogResult.OK && !string.IsNullOrEmpty(modal.SelectedDestination))
         {
-            EmployeePageRequested?.Invoke(this, (emp, modal.SelectedDestination));
+            EmployeePageRequested?.Invoke(this, (emp, modal.SelectedDestination, employeeDbId));
         }
     }
 
@@ -553,7 +589,7 @@ public class EmployeeManagementControl : UserControl
 
     private static EmployeeRecord ToEmployeeRecord(EmployeeDto dto) => new(
         EmployeeId: dto.EmployeeCode,
-        Initials: EmployeeDirectoryService.ComputeInitials(dto.EmployeeName),
+        Initials: ComputeInitials(dto.EmployeeName),
         FullName: dto.EmployeeName,
         Company: dto.CompanyName,
         Position: dto.SalaryType == "DAILY" ? "Daily Staff" : "Staff",
@@ -563,8 +599,24 @@ public class EmployeeManagementControl : UserControl
         Email: dto.Email ?? string.Empty,
         Phone: string.Empty,
         BasicSalary: dto.BasicSalary,
-        Allowances: 0m,
+        Allowances: dto.ActiveAllowances,
         WorkingDays: [false, true, true, true, true, true, false]);
+
+    private static string ComputeInitials(string fullName)
+    {
+        if (string.IsNullOrWhiteSpace(fullName))
+        {
+            return "EM";
+        }
+
+        string[] parts = fullName.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 1)
+        {
+            return parts[0].Length >= 2 ? parts[0][..2].ToUpperInvariant() : parts[0].ToUpperInvariant();
+        }
+
+        return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[^1][0])}";
+    }
 
     private static string FormatStatusLabel(string status) =>
         string.IsNullOrWhiteSpace(status)

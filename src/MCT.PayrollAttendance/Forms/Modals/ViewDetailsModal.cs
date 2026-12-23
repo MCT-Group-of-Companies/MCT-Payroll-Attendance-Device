@@ -110,7 +110,7 @@ public class ViewDetailsModal : BaseModalForm
         infoGrid.Controls.Add(CreateFieldBlock("Email address", string.IsNullOrWhiteSpace(employee.Email) ? "-" : employee.Email), 0, 0);
         infoGrid.Controls.Add(CreateFieldBlock("Contact number", string.IsNullOrWhiteSpace(employee.Phone) ? "-" : employee.Phone), 1, 0);
         infoGrid.Controls.Add(CreateFieldBlock("Company", company.ToUpperInvariant()), 0, 1);
-        infoGrid.Controls.Add(CreateFieldBlock(employee.SalaryType == "DAILY" ? "Daily rate" : "Monthly salary", UiKit.Peso(employee.BasicSalary)), 1, 1);
+        infoGrid.Controls.Add(CreateFieldBlock("Daily rate", UiKit.Peso(employee.BasicSalary)), 1, 1);
         infoCard.Controls.Add(infoGrid);
 
         // 3. Working days card

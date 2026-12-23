@@ -9,7 +9,7 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 /// <summary>
 /// Deductions of one cutoff, taken from the same payroll the Payroll page shows, plus employee loans and cash advances.
 /// </summary>
-public class DeductionsControl : UserControl
+public class DeductionsControl : UserControl, IRefreshablePage
 {
     private const int PageSize = 5;
 
@@ -36,6 +36,8 @@ public class DeductionsControl : UserControl
     private readonly EmptyState _emptyState;
     private readonly PaginationBar _pagination;
     private int _currentPage = 1;
+
+    public Task RefreshDataAsync() => _payroll.RefreshAsync();
 
     public DeductionsControl()
     {

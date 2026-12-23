@@ -99,6 +99,13 @@ public sealed class PayrollRunService(
             periods.Add(PaySchedule.ForDate(date, history));
             date = periods[^1].Start.AddDays(-1);
         }
+
+        // An approved payroll keeps the payday it was approved with.
+        Dictionary<DateOnly, DateOnly> paydays = await db.Payrolls
+            .Where(p => p.CompanyId == companyId && PayrollPeriodStore.LockedStatuses.Contains(p.Status))
+            .Select(p => new { p.PayrollPeriod.StartDate, p.PayrollPeriod.PayDate })
+            .ToDictionaryAsync(p => p.StartDate, p => p.PayDate, ct);
+        periods = periods.Select(p => paydays.TryGetValue(p.Start, out DateOnly payday) ? p with { PayDate = payday } : p).ToList();
         return ServiceResult<IReadOnlyList<PayrollPeriod>>.Ok(periods, auth);
     }
 
@@ -493,26 +500,13 @@ public sealed class PayrollRunService(
             await tx.CommitAsync(ct);
             return ServiceResult<bool>.Ok(true, auth);
         }
-        catch (Exception ex) when (IsConcurrencyConflict(ex))
+        catch (Exception ex) when (ConcurrentWrite.IsConflict(ex))
         {
             return ServiceResult<bool>.Fail(
                 ServiceErrorCode.Conflict,
                 "Someone else changed this payroll at the same time. Nothing was saved. Reload and try again.",
                 auth);
         }
-    }
-
-    private static bool IsConcurrencyConflict(Exception? ex)
-    {
-        for (; ex is not null; ex = ex.InnerException)
-        {
-            // Serialization failure, deadlock, or two inserts of the same payroll.
-            if (ex is Npgsql.PostgresException { SqlState: "40001" or "40P01" or "23505" })
-            {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static async Task WriteDetailsAsync(
@@ -676,7 +670,6 @@ public sealed class PayrollRunService(
             e.EmployeeName,
             e.EmployeeEmail,
             e.Status,
-            e.Salary?.SalaryType ?? "MONTHLY",
             e.Salary?.BasicSalary ?? 0m,
             e.CreatedAt,
             e.UpdatedAt,

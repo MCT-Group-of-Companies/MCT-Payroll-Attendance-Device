@@ -263,7 +263,7 @@ public class EmployeeProfileHostControl : UserControl
         };
         var salaryGrid = CreateKeyValueGrid(CanViewSalary
             ? [
-                (_employee.SalaryType == "DAILY" ? "Daily Rate" : "Monthly Salary", UiKit.Peso(_employee.BasicSalary)),
+                ("Daily Rate", UiKit.Peso(_employee.BasicSalary)),
                 ("Last Payroll", last?.Period.Label ?? "None approved yet"),
                 ("Gross Pay", pay is null ? "-" : UiKit.Peso(pay.GrossPay)),
                 ("Deductions", pay is null ? "-" : UiKit.Peso(pay.TotalDeductions)),

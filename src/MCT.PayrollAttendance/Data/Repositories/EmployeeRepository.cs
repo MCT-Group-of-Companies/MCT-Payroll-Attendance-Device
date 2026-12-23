@@ -59,17 +59,20 @@ public sealed class EmployeeRepository
         await using var db = _contextFactory();
 
         var company = await db.Companies
+            .Include(c => c.Shifts)
             .FirstOrDefaultAsync(c => c.CompanyName == record.Company, ct);
         if (company is null)
         {
             company = new CompanyEntity
             {
                 CompanyName = record.Company,
-                IsActive = true
+                IsActive = true,
+                Shifts = [ShiftEntity.First(DateTimeOffset.UtcNow)]
             };
             db.Companies.Add(company);
             await db.SaveChangesAsync(ct);
         }
+        long? defaultShiftId = company.Shifts.FirstOrDefault(s => s.IsDefault)?.ShiftId;
 
         var entity = await db.Employees
             .Include(e => e.Salary)
@@ -91,6 +94,7 @@ public sealed class EmployeeRepository
             entity = new EmployeeEntity
             {
                 CompanyId = company.CompanyId,
+                ShiftId = defaultShiftId,
                 EmployeeCode = record.EmployeeId.Trim(),
                 EmployeeName = record.FullName.Trim(),
                 EmployeeEmail = normalizedEmail,
@@ -101,7 +105,6 @@ public sealed class EmployeeRepository
                 LastLoginAt = null,
                 Salary = new EmployeeSalaryEntity
                 {
-                    SalaryType = "MONTHLY",
                     BasicSalary = record.BasicSalary
                 }
             };
@@ -109,7 +112,11 @@ public sealed class EmployeeRepository
         }
         else
         {
-            entity.CompanyId = company.CompanyId;
+            if (entity.CompanyId != company.CompanyId || entity.ShiftId is null)
+            {
+                entity.CompanyId = company.CompanyId;
+                entity.ShiftId = defaultShiftId;
+            }
             entity.EmployeeName = record.FullName.Trim();
             entity.EmployeeEmail = normalizedEmail;
             entity.Status = normalizedStatus;
@@ -119,7 +126,6 @@ public sealed class EmployeeRepository
                 entity.Salary = new EmployeeSalaryEntity
                 {
                     EmployeeId = entity.EmployeeId,
-                    SalaryType = "MONTHLY",
                     BasicSalary = record.BasicSalary
                 };
             }
@@ -144,7 +150,7 @@ public sealed class EmployeeRepository
             Initials: initials,
             FullName: e.EmployeeName,
             Company: e.Company?.CompanyName ?? "Unassigned",
-            Position: e.Salary?.SalaryType == "DAILY" ? "Daily Staff" : "Staff",
+            Position: "Staff",
             EmploymentType: "Regular",
             Status: status,
             DateHired: e.CreatedAt.LocalDateTime.Date,

@@ -4,6 +4,7 @@ using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Attendance;
 
 namespace MCT.PayrollAttendance.Forms.Modals;
 
@@ -12,9 +13,6 @@ namespace MCT.PayrollAttendance.Forms.Modals;
 /// </summary>
 public class AddEmployeeModal : BaseModalForm
 {
-    private const string MonthlySalary = "Monthly salary";
-    private const string DailyRate = "Daily rate";
-
     private readonly AppTextBox _txtFullName;
     private readonly AppTextBox _txtPosition;
     private readonly AppTextBox _txtEmail;
@@ -24,18 +22,29 @@ public class AddEmployeeModal : BaseModalForm
     private readonly FilterDropdown _cmbEmploymentType;
     private readonly FilterDropdown _cmbStatus;
     private readonly DateTimePicker _dtpDateHired;
-    private readonly FilterDropdown _cmbSalaryType;
+    private readonly FilterDropdown _cmbShift;
+    private readonly IReadOnlyList<(long CompanyId, string Name)> _companies;
+    private readonly string? _currentCompany;
+    private readonly long? _currentShiftId;
+    private Dictionary<string, long> _shifts = [];
     private readonly bool[] _workingDays = [false, true, true, true, true, true, false];
     private readonly string _nextEmployeeId;
 
     public EmployeeRecord? CreatedEmployee { get; private set; }
 
+    /// <summary>Null while the shifts could not be read: an employee then keeps their shift, or starts on the default.</summary>
+    public long? SelectedShiftId => _shifts.TryGetValue(_cmbShift.SelectedItem, out long id) ? id : null;
+
     public AddEmployeeModal(
         string nextEmployeeId,
-        EmployeeRecord? existingEmployee = null,
-        IReadOnlyList<string>? availableCompanies = null,
-        bool lockCompany = false)
+        EmployeeRecord? existingEmployee,
+        IReadOnlyList<(long CompanyId, string Name)> companies,
+        bool lockCompany = false,
+        long? shiftId = null)
     {
+        _companies = companies;
+        _currentCompany = existingEmployee?.Company;
+        _currentShiftId = shiftId;
         _nextEmployeeId = existingEmployee?.EmployeeId ?? nextEmployeeId;
         if (existingEmployee?.WorkingDays is { Length: 7 } days)
         {
@@ -93,15 +102,12 @@ public class AddEmployeeModal : BaseModalForm
         _txtPosition = CreateField("Position", "e.g. Operations Supervisor");
         _txtEmail = CreateField("Email Address", "juan.delacruz@mct.com");
         _txtPhone = CreateField("Contact Number", "209 555-0188");
-        _txtSalary = CreateField("Salary or Daily Rate (PHP)", "e.g. 25000");
+        _txtSalary = CreateField("Daily rate (PHP)", "e.g. 650");
 
-        string[] companies = availableCompanies is { Count: > 0 }
-            ? availableCompanies.ToArray()
-            : ["MCT Hotel", "MCT Corp", "MCT Tech", "MCT Logistics"];
-        _cmbCompany = CreateDropdown(companies);
+        _cmbCompany = CreateDropdown(companies.Select(c => c.Name).ToArray());
         _cmbEmploymentType = CreateDropdown(["Regular", "Probationary", "Contractual"]);
         _cmbStatus = CreateDropdown(["Active", "Inactive"]);
-        _cmbSalaryType = CreateDropdown([MonthlySalary, DailyRate]);
+        _cmbShift = CreateDropdown([ScreenLoader.LoadingText]);
 
         _dtpDateHired = new DateTimePicker
         {
@@ -142,7 +148,7 @@ public class AddEmployeeModal : BaseModalForm
         grid.SetColumnSpan(companyWrap, 2);
         grid.Controls.Add(WrapLabeled("Employment Type", _cmbEmploymentType), 0, 3);
         grid.Controls.Add(WrapLabeled("Status", _cmbStatus), 1, 3);
-        grid.Controls.Add(WrapLabeled("Salary Type", _cmbSalaryType), 0, 4);
+        grid.Controls.Add(WrapLabeled("Shift", _cmbShift), 0, 4);
         grid.Controls.Add(_txtSalary, 1, 4);
         grid.Controls.Add(WrapLabeled("Date Hired", dateWrap), 0, 5);
 
@@ -167,7 +173,6 @@ public class AddEmployeeModal : BaseModalForm
             _cmbEmploymentType.SelectedItem = existingEmployee.EmploymentType;
             _cmbStatus.SelectedItem = existingEmployee.Status;
             _dtpDateHired.Value = existingEmployee.DateHired;
-            _cmbSalaryType.SelectedItem = existingEmployee.SalaryType == "DAILY" ? DailyRate : MonthlySalary;
         }
 
         if (lockCompany)
@@ -179,6 +184,49 @@ public class AddEmployeeModal : BaseModalForm
             _cmbCompany.SetItems([AppSession.ActiveCompanyName], AppSession.ActiveCompanyName);
             _cmbCompany.Enabled = false;
         }
+
+        _cmbCompany.SelectedItemChanged += (_, _) => LoadShifts();
+        LoadShifts();
+    }
+
+    /// <summary>Lists the chosen company's shifts, starting on the employee's own or the company's default.</summary>
+    private void LoadShifts()
+    {
+        string company = _cmbCompany.SelectedItem;
+        long? companyId = _companies.Where(c => c.Name == company).Select(c => (long?)c.CompanyId).FirstOrDefault();
+        ShowShiftMessage(companyId is null ? "Choose a company first" : ScreenLoader.LoadingText);
+        if (companyId is not { } id)
+        {
+            return;
+        }
+
+        ScreenLoader.Run(this, () => AppServices.LoadShiftOptionsAsync(id), result =>
+        {
+            if (_cmbCompany.SelectedItem != company)
+            {
+                return; // another company was chosen in the meantime
+            }
+            if (result.Data is not { Count: > 0 } options)
+            {
+                ShowShiftMessage("Shifts are not available");
+                return;
+            }
+
+            static string Label(ShiftOption shift) => $"{shift.Name} ({shift.Times.Hours})";
+            ShiftOption selected = options.FirstOrDefault(o => company == _currentCompany && o.ShiftId == _currentShiftId)
+                ?? options.FirstOrDefault(o => o.IsDefault)
+                ?? options[0];
+            _shifts = options.ToDictionary(Label, o => o.ShiftId);
+            _cmbShift.SetItems(_shifts.Keys, Label(selected));
+            _cmbShift.Enabled = true;
+        });
+    }
+
+    private void ShowShiftMessage(string text)
+    {
+        _shifts = [];
+        _cmbShift.SetItems([text], text);
+        _cmbShift.Enabled = false;
     }
 
     private static AppTextBox CreateField(string label, string placeholder) => new()
@@ -265,7 +313,7 @@ public class AddEmployeeModal : BaseModalForm
 
         if (!decimal.TryParse(_txtSalary.Text.Trim(), out decimal salary) || salary <= 0)
         {
-            _txtSalary.ErrorMessage = "Enter a valid positive salary.";
+            _txtSalary.ErrorMessage = "Enter a valid daily rate.";
             valid = false;
         }
         else
@@ -298,8 +346,7 @@ public class AddEmployeeModal : BaseModalForm
             Phone: _txtPhone.Text.Trim(),
             BasicSalary: salary,
             Allowances: 0m,
-            WorkingDays: (bool[])_workingDays.Clone(),
-            SalaryType: _cmbSalaryType.SelectedItem == DailyRate ? "DAILY" : "MONTHLY");
+            WorkingDays: (bool[])_workingDays.Clone());
 
         DialogResult = DialogResult.OK;
         Close();

@@ -12,7 +12,7 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 /// Attendance &amp; Timekeeping page with Biometrics CSV import, shift-based Late/Early/OT calculation,
 /// and corrections saved to the database.
 /// </summary>
-public class AttendanceTimekeepingControl : UserControl
+public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
 {
     private sealed class AttendanceTableRow
     {
@@ -229,6 +229,12 @@ public class AttendanceTimekeepingControl : UserControl
 
         BindRows();
         Reload();
+    }
+
+    public Task RefreshDataAsync()
+    {
+        Reload();
+        return Task.CompletedTask;
     }
 
     /// <summary>Gets the attendance again. Searching and changing pages only filter what is already here.</summary>

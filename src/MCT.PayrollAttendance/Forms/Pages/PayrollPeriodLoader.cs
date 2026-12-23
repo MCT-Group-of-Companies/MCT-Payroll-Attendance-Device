@@ -69,6 +69,9 @@ public sealed class PayrollPeriodLoader
     /// <summary>Why there is no payroll to show.</summary>
     public string? Error { get; private set; }
 
+    /// <summary>Gets newer amounts while the current ones stay on screen.</summary>
+    public Task RefreshAsync() => IsLoading ? Task.CompletedTask : ReloadAsync();
+
     public async Task ReloadAsync()
     {
         if (_periods.FirstOrDefault(p => p.Label == Picker.SelectedItem) is not { } period)
@@ -77,7 +80,7 @@ public sealed class PayrollPeriodLoader
         }
 
         int request = ++_request;
-        var result = await AppServices.ForActiveCompanyAsync(
+        var result = await AppServices.LoadForActiveCompanyAsync(
             (token, company) => AppServices.PayrollRuns.GetAsync(token, company, period.Start));
 
         // Ignore an answer for a cutoff the user has already left.

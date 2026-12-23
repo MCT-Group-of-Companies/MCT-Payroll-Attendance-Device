@@ -11,7 +11,7 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 /// Payroll Processing page: one cutoff at a time. Open payrolls are computed from current attendance and rules;
 /// approving saves them to the database.
 /// </summary>
-public class PayrollProcessingControl : UserControl
+public class PayrollProcessingControl : UserControl, IRefreshablePage
 {
     private const int PageSize = 5;
 
@@ -40,6 +40,8 @@ public class PayrollProcessingControl : UserControl
     private readonly AppButton _btnApprove;
     private readonly AppButton _btnReopen;
     private int _currentPage = 1;
+
+    public Task RefreshDataAsync() => _payroll.RefreshAsync();
 
     public PayrollProcessingControl()
     {
@@ -222,7 +224,7 @@ public class PayrollProcessingControl : UserControl
             : string.Empty;
         if (noAttendance > 0)
         {
-            warning += $"\n\n{noAttendance} employee(s) have no attendance. Monthly staff will be paid in full and daily staff will be paid nothing.";
+            warning += $"\n\n{noAttendance} employee(s) have no attendance. They will not be paid for this cutoff.";
         }
         if (!ConfirmModal.Show(FindForm(), "Approve Payroll",
             $"Approve {sheet.Period.Label} for {sheet.Rows.Count} employee(s), net {UiKit.Peso(sheet.Rows.Sum(r => r.Pay.NetPay))}?{warning}",

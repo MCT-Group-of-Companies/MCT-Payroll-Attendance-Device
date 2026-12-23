@@ -25,6 +25,7 @@ public class CompanyEntity
 
     public ICollection<EmployeeCompanyEntity> EmployeeCompanies { get; set; } = new List<EmployeeCompanyEntity>();
     public ICollection<EmployeeEntity> Employees { get; set; } = new List<EmployeeEntity>();
+    public ICollection<ShiftEntity> Shifts { get; set; } = new List<ShiftEntity>();
 }
 
 [Table("employee_companies")]
@@ -52,6 +53,10 @@ public class EmployeeEntity
 
     [Column("company_id")]
     public long? CompanyId { get; set; }
+
+    /// <summary>Only regular employees with a company have one. It always belongs to that same company.</summary>
+    [Column("shift_id")]
+    public long? ShiftId { get; set; }
 
     [Required, MaxLength(50)]
     [Column("employee_code")]
@@ -96,6 +101,7 @@ public class EmployeeEntity
     public DateTimeOffset UpdatedAt { get; set; }
 
     public CompanyEntity? Company { get; set; }
+    public ShiftEntity? Shift { get; set; }
     public EmployeeSalaryEntity? Salary { get; set; }
     public ICollection<EmployeeCompanyEntity> EmployeeCompanies { get; set; } = new List<EmployeeCompanyEntity>();
     public ICollection<AuthSessionEntity> AuthSessions { get; set; } = new List<AuthSessionEntity>();
@@ -116,8 +122,9 @@ public class EmployeeSalaryEntity
 
     [Required, MaxLength(50)]
     [Column("salary_type")]
-    public string SalaryType { get; set; } = "MONTHLY";
+    public string SalaryType { get; set; } = "DAILY";
 
+    /// <summary>The daily rate.</summary>
     [Column("basic_salary", TypeName = "numeric(15,2)")]
     public decimal BasicSalary { get; set; }
 

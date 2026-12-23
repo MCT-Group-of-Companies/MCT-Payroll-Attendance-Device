@@ -3,7 +3,7 @@ using System.Globalization;
 namespace MCT.PayrollAttendance.Models;
 
 /// <summary>
-/// Represents a single employee's daily attendance record generated from biometrics CSV or default seed data.
+/// One employee's attendance for one day. ScheduledMinutes is the working time of the shift used that day.
 /// </summary>
 public sealed record AttendanceRecord(
     string EmployeeId,
@@ -25,7 +25,8 @@ public sealed record AttendanceRecord(
     int UndertimeMinutes = 0,
     string Remarks = "",
     decimal? DaysWorked = null,
-    int NightMinutes = 0)
+    int NightMinutes = 0,
+    int ScheduledMinutes = 480)
 {
     /// <summary>A clock-in or clock-out is missing, so the day must be corrected before payroll can be approved.</summary>
     public bool IsUnconfirmed => Status.Equals("Unconfirmed", StringComparison.OrdinalIgnoreCase);
@@ -114,18 +115,3 @@ public sealed record AttendanceSummaryStats(
     int TotalLateMinutes,
     int TotalOvertimeMinutes,
     int TotalUndertimeMinutes = 0);
-
-public sealed record ShiftScheduleConfig(
-    TimeSpan AmStart,
-    TimeSpan AmEnd,
-    TimeSpan PmStart,
-    TimeSpan PmEnd,
-    int GracePeriodMinutes = 5)
-{
-    public static ShiftScheduleConfig Standard { get; } = new(
-        new TimeSpan(8, 0, 0),
-        new TimeSpan(12, 0, 0),
-        new TimeSpan(13, 0, 0),
-        new TimeSpan(17, 0, 0),
-        GracePeriodMinutes: 5);
-}

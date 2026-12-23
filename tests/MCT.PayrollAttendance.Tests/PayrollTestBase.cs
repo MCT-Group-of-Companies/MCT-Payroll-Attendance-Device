@@ -35,6 +35,7 @@ public abstract class PayrollTestBase : IDisposable
     protected readonly AttendanceImportService _attendance;
     protected readonly PayrollRunService _runs;
     protected readonly LoanService _loans;
+    protected readonly ShiftService _shifts;
 
     protected PayrollTestBase()
     {
@@ -64,6 +65,7 @@ public abstract class PayrollTestBase : IDisposable
         _payroll = new PayrollComputationService(_config, _employees, _attendance);
         _runs = new PayrollRunService(_authz, _payroll, NewDb, _clock);
         _loans = new LoanService(_authz, NewDb, _clock);
+        _shifts = new ShiftService(_authz, NewDb, _clock);
     }
 
     public virtual void Dispose()
@@ -110,13 +112,37 @@ public abstract class PayrollTestBase : IDisposable
         long b = (await _companies.CreateAsync(admin, "Company B")).Data!.CompanyId;
         await _users.CreateAsync(admin, new CreateUserRequest(null, "Sup A", "a@mct.local", "SUPERVISOR", "Password123!", [a]));
         await _users.CreateAsync(admin, new CreateUserRequest(null, "Sup B", "b@mct.local", "SUPERVISOR", "Password123!", [b]));
-        long empA = (await _employees.CreateAsync(admin, new CreateEmployeeRequest(a, "EMP-A", "Ana", null, "MONTHLY", 22000m))).Data!.EmployeeId;
-        long empB = (await _employees.CreateAsync(admin, new CreateEmployeeRequest(b, "EMP-B", "Ben", null, "MONTHLY", 22000m))).Data!.EmployeeId;
+        long empA = (await _employees.CreateAsync(admin, new CreateEmployeeRequest(a, "EMP-A", "Ana", null, 1000m))).Data!.EmployeeId;
+        long empB = (await _employees.CreateAsync(admin, new CreateEmployeeRequest(b, "EMP-B", "Ben", null, 1000m))).Data!.EmployeeId;
         return new World(admin, await LoginAsync("a@mct.local"), await LoginAsync("b@mct.local"), a, b, empA, empB);
     }
 
     protected async Task<string> LoginAsync(string email) =>
         (await _auth.LoginAsync(new LoginRequest(email, "Password123!"))).SessionToken!;
+
+    protected static void Ok<T>(ServiceResult<T> result) => Assert.True(result.IsSuccess, result.Message);
+
+    /// <summary>A typed day without punches, 1,000 of pay each for the seeded employees.</summary>
+    protected async Task AddDaysAsync(long companyId, long employeeId, DateOnly first, int count = 1, string status = "PRESENT", decimal worked = 1m)
+    {
+        await using var db = NewDb();
+        db.AttendanceRecords.AddRange(Enumerable.Range(0, count).Select(i => new AttendanceEntity
+        {
+            CompanyId = companyId,
+            EmployeeId = employeeId,
+            AttendanceDate = first.AddDays(i),
+            AttendanceStatus = status,
+            DaysWorked = worked
+        }));
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>Approves Dec 16 to 31 with three days worked, so new rules can only start in January.</summary>
+    protected async Task ApproveCurrentCutoffAsync(string token, long companyId, long employeeId)
+    {
+        await AddDaysAsync(companyId, employeeId, CutoffStart, 3);
+        Ok(await _runs.ApproveAsync(token, companyId, CutoffStart));
+    }
 
     protected async Task<PayrollRules> RulesAsync(string token, long companyId)
     {
@@ -133,9 +159,9 @@ public abstract class PayrollTestBase : IDisposable
         new Dictionary<string, string>(),
         items);
 
-    protected static EmployeeRecord Employee(string salaryType, decimal salary) => new(
+    protected static EmployeeRecord Employee(decimal dailyRate) => new(
         "EMP-1", "E", "Employee", "Company", "Staff", "Regular", "Active", DateTime.MinValue, "", "",
-        salary, 0m, [], SalaryType: salaryType, DatabaseId: 1);
+        dailyRate, 0m, [], DatabaseId: 1);
 
     protected static AttendanceRecord Day(int day, decimal worked = 1m, int late = 0, int overtime = 0, int undertime = 0) => new(
         "EMP-1", "E", "Employee", "Staff", "Company", new DateTime(2026, 12, day), null, null, null, null,

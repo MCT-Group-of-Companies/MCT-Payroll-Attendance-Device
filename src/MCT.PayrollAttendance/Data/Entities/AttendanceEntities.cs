@@ -118,6 +118,10 @@ public class AttendanceEntity
     [Column("night_minutes")]
     public int NightMinutes { get; set; }
 
+    /// <summary>Working minutes of the shift used for this day. The day's hourly rate comes from it.</summary>
+    [Column("scheduled_minutes")]
+    public int ScheduledMinutes { get; set; } = 480;
+
     [Column("am_in")]
     public TimeOnly? AmIn { get; set; }
 

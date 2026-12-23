@@ -62,6 +62,7 @@ public static class CompanyScopeLoader
         }
         catch
         {
+            Data.DataChanges.Mark();
             return [];
         }
     }
@@ -90,6 +91,7 @@ public static class CompanyScopeLoader
         }
         catch
         {
+            Data.DataChanges.Mark();
             return [];
         }
     }
@@ -105,7 +107,7 @@ public static class CompanyScopeLoader
             Initials: EmployeeDirectoryService.ComputeInitials(dto.EmployeeName),
             FullName: dto.EmployeeName,
             Company: dto.CompanyName,
-            Position: dto.SalaryType == "DAILY" ? "Daily Staff" : "Staff",
+            Position: "Staff",
             EmploymentType: "Regular",
             Status: status,
             DateHired: dto.CreatedAt.LocalDateTime.Date,
@@ -114,7 +116,7 @@ public static class CompanyScopeLoader
             BasicSalary: dto.BasicSalary,
             Allowances: 0m,
             WorkingDays: Enumerable.Range(0, 7).Select(d => (dto.RestDays & (1 << d)) == 0).ToArray(),
-            SalaryType: dto.SalaryType,
-            DatabaseId: dto.EmployeeId);
+            DatabaseId: dto.EmployeeId,
+            ShiftName: dto.ShiftName ?? string.Empty);
     }
 }

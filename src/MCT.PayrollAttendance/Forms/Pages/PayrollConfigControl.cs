@@ -4,18 +4,38 @@ using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Attendance;
 using MCT.PayrollAttendance.Services.Employees;
 using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
 /// <summary>
-/// Payroll Configuration for the supervisor's active company. Every change is dated: a cutoff uses the values
-/// in effect on its first day, so approved payrolls never change.
+/// Payroll Configuration for the supervisor's active company. A change starts with the first cutoff that is not
+/// approved, so approved payrolls never change. The page shows that date; the user does not choose it.
 /// </summary>
-public class PayrollConfigControl : UserControl
+public class PayrollConfigControl : UserControl, IRefreshablePage
 {
     private const int HistoryPageSize = 10;
+    private const int SettingRowHeight = 116;
+    private const int ShiftRowHeight = 38;
+    private const int SaveBarHeight = 78;
+
+    /// <summary>Title, subtitle, and padding of a card that sets its own height.</summary>
+    private const int CardFrame = 94;
+
+    private sealed class ShiftRow
+    {
+        public required ShiftDto Source { get; init; }
+        public required string Name { get; init; }
+        public required string Hours { get; init; }
+        public required string Break { get; init; }
+        public required string Working { get; init; }
+        public required string Employees { get; init; }
+        public required AntdUI.ICell Default { get; init; }
+        public required AntdUI.CellLink Edit { get; init; }
+        public required AntdUI.CellLink Remove { get; init; }
+    }
 
     private sealed class HolidayRow
     {
@@ -61,11 +81,16 @@ public class PayrollConfigControl : UserControl
     private readonly Dictionary<string, (AppButton Button, Func<Task<Control>> Build)> _tabs = [];
     private readonly FlowLayoutPanel _tabBar;
     private readonly Panel _host;
+    private const string FirstTab = "Salary & Schedule";
     private string _contributionType = "SSS";
     private int _holidayYear = DateTime.Today.Year;
 
     // Every database trip is slow over the internet, so tabs share what was loaded for a short time.
-    private static readonly TimeSpan CacheTime = TimeSpan.FromMinutes(1);
+    // After the first time, a tab still opens at once with what is here while newer data loads for the next visit.
+    private static readonly TimeSpan FreshTime = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan CacheTime = TimeSpan.FromMinutes(10);
+    private readonly HashSet<string> _refreshing = [];
+    private int _cacheGeneration;
     private readonly Dictionary<string, (long LoadedAt, Task Load)> _cache = [];
     private readonly SemaphoreSlim _oneLoadAtATime = new(1, 1);
     private int _selection;
@@ -93,12 +118,9 @@ public class PayrollConfigControl : UserControl
             _tabBar.Controls.Add(button);
         }
 
-        AddTab("Salary", () => BuildSettingsAsync("Salary", SettingSection.Salary, "Salary Rules",
-            "How monthly pay becomes a daily and hourly rate."));
-        AddTab("Schedule", () => BuildSettingsAsync("Schedule", SettingSection.Schedule, "Cutoffs and Paydays",
-            "Two cutoffs a month. Changes start on the 1st of a month."));
-        AddTab("Attendance", () => BuildSettingsAsync("Attendance", SettingSection.Attendance, "Shift, Overtime, Late, and Undertime",
-            "Shift hours are applied when attendance is imported or adjusted."));
+        AddTab(FirstTab, () => BuildSettingsAsync(FirstTab, SettingSection.Salary, FirstTab,
+            "Everyone is paid by daily rate, twice a month."));
+        AddTab("Attendance", BuildAttendanceAsync);
         AddTab("Premium Pay", () => BuildSettingsAsync("Premium Pay", SettingSection.Premium, "Holiday, Rest Day, and Night Pay",
             "Holidays pay the normal rate until you raise them here."));
         AddTab("Holidays", BuildHolidaysAsync);
@@ -116,8 +138,15 @@ public class PayrollConfigControl : UserControl
             bar.Height = 44;
             Controls.Add(bar);
         }
-        SelectTab("Salary");
-        PreloadOtherTabs();
+        SelectTab(FirstTab);
+        PreloadTabs();
+    }
+
+    /// <summary>Leaves the open tab alone, because it may hold values the user has not saved yet.</summary>
+    public Task RefreshDataAsync()
+    {
+        PreloadTabs();
+        return Task.CompletedTask;
     }
 
     public IReadOnlyCollection<string> TabNames => _tabs.Keys;
@@ -183,14 +212,62 @@ public class PayrollConfigControl : UserControl
     {
         string key = $"{AppSession.ActiveCompanyId}:{what}";
         if (_cache.TryGetValue(key, out var saved)
-            && Environment.TickCount64 - saved.LoadedAt < CacheTime.TotalMilliseconds
+            && Age(saved.LoadedAt) < CacheTime
             && saved.Load is Task<ServiceResult<T>> recent
             && (!recent.IsCompleted || (recent.IsCompletedSuccessfully && recent.Result.IsSuccess)))
         {
+            if (recent.IsCompleted && Age(saved.LoadedAt) >= FreshTime)
+            {
+                RefreshCache(key, call);
+            }
             return recent;
         }
 
-        Task<ServiceResult<T>> load = Task.Run(async () =>
+        Task<ServiceResult<T>> load = StartLoad(call);
+        _cache[key] = (Environment.TickCount64, load);
+        return load;
+    }
+
+    private static TimeSpan Age(long loadedAt) => TimeSpan.FromMilliseconds(Environment.TickCount64 - loadedAt);
+
+    private async void RefreshCache<T>(string key, Func<string?, long, Task<ServiceResult<T>>> call)
+    {
+        if (!_refreshing.Add(key))
+        {
+            return;
+        }
+
+        int generation = _cacheGeneration;
+        long startedAt = Environment.TickCount64;
+        _pending++;
+        try
+        {
+            Task<ServiceResult<T>> load = StartLoad(call);
+            // A save in the meantime makes this answer too old to keep.
+            if ((await load).IsSuccess && generation == _cacheGeneration)
+            {
+                _cache[key] = (startedAt, load);
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Configuration refresh failed: {ex.Message}");
+        }
+        finally
+        {
+            _pending--;
+            _refreshing.Remove(key);
+        }
+    }
+
+    private void ClearCache()
+    {
+        _cache.Clear();
+        _cacheGeneration++;
+    }
+
+    private Task<ServiceResult<T>> StartLoad<T>(Func<string?, long, Task<ServiceResult<T>>> call) =>
+        Task.Run(async () =>
         {
             await _oneLoadAtATime.WaitAsync();
             try
@@ -202,12 +279,12 @@ public class PayrollConfigControl : UserControl
                 _oneLoadAtATime.Release();
             }
         });
-        _cache[key] = (Environment.TickCount64, load);
-        return load;
-    }
 
     private Task<ServiceResult<CompanySettingsDto>> LoadSettingsAsync() =>
         LoadAsync("settings", (token, company) => AppServices.Configuration.GetSettingsAsync(token, company));
+
+    private Task<ServiceResult<IReadOnlyList<ShiftDto>>> LoadShiftsAsync() =>
+        LoadAsync("shifts", (token, company) => AppServices.Shifts.ListAsync(token, company));
 
     private Task<ServiceResult<CompanyItemsDto>> LoadItemsAsync() =>
         LoadAsync("items", (token, company) => AppServices.Configuration.ListItemsAsync(token, company));
@@ -224,13 +301,13 @@ public class PayrollConfigControl : UserControl
     private Task<ServiceResult<IReadOnlyList<ConfigurationHistoryDto>>> LoadHistoryAsync() =>
         LoadAsync("history", (token, company) => AppServices.Configuration.GetHistoryAsync(token, company));
 
-    /// <summary>Gets the other tabs ready one at a time, so opening them is instant.</summary>
-    private async void PreloadOtherTabs()
+    /// <summary>Gets every tab ready one at a time, so opening them is instant.</summary>
+    private async void PreloadTabs()
     {
         _pending++;
         try
         {
-            foreach (Func<Task> load in new Func<Task>[] { LoadSettingsAsync, LoadItemsAsync, LoadRatesAsync, LoadHolidaysAsync, LoadHistoryAsync })
+            foreach (Func<Task> load in new Func<Task>[] { LoadSettingsAsync, LoadShiftsAsync, LoadItemsAsync, LoadRatesAsync, LoadHolidaysAsync, LoadHistoryAsync })
             {
                 if (IsDisposed)
                 {
@@ -253,8 +330,9 @@ public class PayrollConfigControl : UserControl
     /// <summary>Opens a tab with fresh data after something was changed.</summary>
     private void Reload(string tab)
     {
-        _cache.Clear();
+        ClearCache();
         SelectTab(tab);
+        PreloadTabs();
     }
 
     private static Control Failed(string message) => new EmptyState
@@ -267,9 +345,14 @@ public class PayrollConfigControl : UserControl
     /// <summary>Shows a failure, or refreshes the tab after a successful change.</summary>
     private bool Finish<T>(ServiceResult<T> result, string tab, string? message = null)
     {
-        _cache.Clear();
+        ClearCache();
         if (AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
+            if (result.ErrorCode == ServiceErrorCode.StartDateChanged)
+            {
+                // A payroll was approved in the meantime. Nothing was saved; show the new date before asking again.
+                Reload(tab);
+            }
             return false;
         }
         Reload(tab);
@@ -280,36 +363,40 @@ public class PayrollConfigControl : UserControl
         return true;
     }
 
-    private static FlowLayoutPanel SaveBar(DateTimePicker effective, params Control[] actions)
+    /// <summary>The start date in words above the buttons. Nobody types one.</summary>
+    private static FlowLayoutPanel SaveBar(string note, params Control[] actions)
     {
-        Label label = UiKit.Text("Effective from", AppTheme.Typography.Label(), AppTheme.Colors.TextSecondary);
+        Label label = UiKit.Text(note, AppTheme.Typography.Label(), AppTheme.Colors.TextSecondary);
         label.Dock = DockStyle.None;
-        label.Size = new Size(112, 32);
-        effective.Dock = DockStyle.None;
-        effective.Margin = new Padding(0, 4, 12, 0);
-        FlowLayoutPanel bar = UiKit.Row([label, effective, .. actions]);
-        bar.Dock = DockStyle.Bottom;
-        bar.Padding = new Padding(0, 10, 0, 0);
-        return bar;
+        label.AutoSize = true;
+        label.Margin = new Padding(0, 0, 0, 6);
+        return new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = SaveBarHeight,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Padding = new Padding(0, 8, 0, 0),
+            Controls = { label, UiKit.Row(actions) }
+        };
     }
 
-    private static DateOnly NextMonth()
-    {
-        DateTime today = DateTime.Today;
-        return new DateOnly(today.Year, today.Month, 1).AddMonths(1);
-    }
+    private static string StartNote(string what, DateOnly start, DateOnly today) =>
+        $"{what} start on {UiKit.Date(start)}." + (start > today ? " Until then, the rules in use today apply." : string.Empty);
 
-    // Salary, Schedule, Attendance, Premium Pay
+    // Salary & Schedule, Premium Pay
     private async Task<Control> BuildSettingsAsync(string tab, SettingSection section, string title, string subtitle)
     {
         var loaded = await LoadSettingsAsync();
-        if (loaded.Data is not { } data)
-        {
-            return Failed(loaded.Message);
-        }
+        return loaded.Data is { } data ? SettingsCard(data, tab, section, title, subtitle) : Failed(loaded.Message);
+    }
 
+    private SectionCard SettingsCard(CompanySettingsDto data, string tab, SettingSection section, string title, string subtitle)
+    {
         var card = new SectionCard { Title = title, Subtitle = subtitle };
         List<SettingDto> settings = data.Settings.Where(s => s.Definition.Section == section).ToList();
+        bool sameStart = settings.Select(s => s.StartsOn).Distinct().Count() == 1;
         var inputs = new Dictionary<string, Control>();
         var grid = new TableLayoutPanel
         {
@@ -324,15 +411,14 @@ public class PayrollConfigControl : UserControl
         {
             if (i % 2 == 0)
             {
-                grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 116f));
+                grid.RowStyles.Add(new RowStyle(SizeType.Absolute, SettingRowHeight));
             }
-            grid.Controls.Add(SettingCell(settings[i], inputs), i % 2, i / 2);
+            grid.Controls.Add(SettingCell(settings[i], inputs, showStart: !sameStart), i % 2, i / 2);
         }
 
         var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = AppTheme.Colors.SurfaceWhite };
         scroll.Controls.Add(grid);
 
-        DateTimePicker effective = UiKit.DatePicker(section == SettingSection.Schedule ? NextMonth() : data.EarliestEffectiveDate);
         AppButton save = UiKit.Button("Save Changes", AppButtonVariant.CompactAction, async () =>
         {
             var values = new Dictionary<string, decimal>();
@@ -348,32 +434,52 @@ public class PayrollConfigControl : UserControl
                 values[setting.Definition.Key] = value;
             }
 
-            DateOnly from = UiKit.ValueOf(effective);
+            string when = sameStart ? $"from {UiKit.Date(settings[0].StartsOn)}" : "from the dates shown under each field";
             if (!ConfirmModal.Show(FindForm(), "Save Configuration",
-                $"Apply these rules to {AppSession.ActiveCompanyName} from {UiKit.Date(from)}? Payrolls already approved keep their amounts.",
+                $"Apply these rules to {AppSession.ActiveCompanyName} {when}? Payrolls already approved keep their amounts.",
                 confirmText: "Save Changes"))
             {
                 return;
             }
             var result = await AppServices.ForActiveCompanyAsync(
-                (token, company) => AppServices.Configuration.SaveSettingsAsync(token, company, section, values, from));
-            Finish(result, tab, result.Data ? $"The new rules apply from {UiKit.Date(from)}." : "Nothing was changed.");
+                (token, company) => AppServices.Configuration.SaveSettingsAsync(token, company, section, values, data.Starts));
+            Finish(result, tab, SavedMessage(result.Data));
         });
 
         card.BodyHost.Controls.Add(scroll);
-        card.BodyHost.Controls.Add(SaveBar(effective, save));
+        card.BodyHost.Controls.Add(SaveBar(
+            sameStart ? StartNote("Changes", settings[0].StartsOn, data.Starts.Today) : "Each change starts on the date shown under its field.",
+            save));
         return card;
     }
 
-    private static Panel SettingCell(SettingDto setting, Dictionary<string, Control> inputs)
+    private static string SavedMessage(IReadOnlyDictionary<string, DateOnly>? starts) => starts switch
+    {
+        null or { Count: 0 } => "Nothing was changed.",
+        _ when starts.Values.Distinct().Count() == 1 => $"Saved. Applies from {UiKit.Date(starts.Values.First())}.",
+        _ => "Saved.\n\n" + string.Join("\n", starts.Select(s => $"{PayrollSettingCatalog.Get(s.Key).Label}: applies from {UiKit.Date(s.Value)}"))
+    };
+
+    private static Panel SettingCell(SettingDto setting, Dictionary<string, Control> inputs, bool showStart)
     {
         SettingDefinition def = setting.Definition;
         var cell = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 18, 4), BackColor = Color.Transparent };
-        string help = setting.UpcomingFrom is { } from
-            ? $"Changes to {Format(def, setting.UpcomingValue!.Value)} on {UiKit.Date(from)}. {def.Help}"
-            : def.Help;
-        Label note = UiKit.Text(help, AppTheme.Typography.CreateFont(9f, FontStyle.Regular),
-            setting.UpcomingFrom is null ? AppTheme.Colors.TextMuted : AppTheme.Colors.PrimaryDeep, ContentAlignment.TopLeft);
+        List<string> notes = [];
+        if (setting.CurrentValue != setting.Value)
+        {
+            notes.Add($"{Format(def, setting.CurrentValue)} applies until {UiKit.Date(setting.StartsOn.AddDays(-1))}.");
+        }
+        if (setting.UpcomingFrom is { } from)
+        {
+            notes.Add($"Changes to {Format(def, setting.UpcomingValue!.Value)} on {UiKit.Date(from)}. Saving here cancels that.");
+        }
+        bool important = notes.Count > 0;
+        if (showStart)
+        {
+            notes.Add($"Changes start on {UiKit.Date(setting.StartsOn)}.");
+        }
+        Label note = UiKit.Text(string.Join(" ", [.. notes, def.Help]), AppTheme.Typography.CreateFont(9f, FontStyle.Regular),
+            important ? AppTheme.Colors.PrimaryDeep : AppTheme.Colors.TextMuted, ContentAlignment.TopLeft);
 
         Control input;
         Control box;
@@ -399,6 +505,127 @@ public class PayrollConfigControl : UserControl
         cell.Controls.Add(note);
         cell.Controls.Add(box);
         return cell;
+    }
+
+    // Attendance: the shifts on top, the rules about them below
+    private async Task<Control> BuildAttendanceAsync()
+    {
+        var loaded = await LoadSettingsAsync();
+        var shifts = await LoadShiftsAsync();
+        if (loaded.Data is not { } data || shifts.Data is not { } list)
+        {
+            return Failed(loaded.IsSuccess ? shifts.Message : loaded.Message);
+        }
+
+        SectionCard rules = SettingsCard(data, "Attendance", SettingSection.Attendance, "Overtime, Late, and Undertime",
+            "Late, undertime, and overtime follow each employee's shift.");
+        int rows = (data.Settings.Count(s => s.Definition.Section == SettingSection.Attendance) + 1) / 2;
+        rules.Dock = DockStyle.Top;
+        rules.Height = CardFrame + rows * SettingRowHeight + SaveBarHeight;
+
+        var shiftsHost = new Panel { Dock = DockStyle.Top, Padding = new Padding(0, 0, 0, 14), BackColor = AppTheme.Colors.SurfaceWhite };
+        ShowShifts(shiftsHost, list);
+        var page = new Panel { AutoScroll = true, BackColor = AppTheme.Colors.SurfaceWhite };
+        page.Controls.Add(rules);
+        page.Controls.Add(shiftsHost);
+        return page;
+    }
+
+    private void ShowShifts(Panel host, IReadOnlyList<ShiftDto> shifts)
+    {
+        var card = new SectionCard
+        {
+            Dock = DockStyle.Fill,
+            Title = "Shifts",
+            Subtitle = "Each employee works one shift, chosen in the Employees page."
+        };
+
+        // Only this card is loaded again, so rules typed below but not saved yet stay as they are.
+        async Task DoneAsync<T>(ServiceResult<T> result, string message)
+        {
+            ClearCache();
+            if (AppServices.HandleAuthorizationFailure(result, FindForm()))
+            {
+                return;
+            }
+            var fresh = await LoadShiftsAsync();
+            if (!host.IsDisposed && fresh.Data is { } list)
+            {
+                ShowShifts(host, list);
+            }
+            PreloadTabs();
+            UiKit.Info(this, message, "Shift Saved");
+        }
+
+        async Task EditAsync(ShiftDto? shift)
+        {
+            using var modal = new ShiftModal(shift, shifts.Select(s => s.Name).ToList());
+            if (modal.ShowDialog(FindForm()) == DialogResult.OK && modal.Saved is { } saved)
+            {
+                await DoneAsync(ServiceResult<bool>.Ok(true), $"Shift saved.{saved.Recalculated.Summary}");
+            }
+        }
+        card.SetHeaderAction(UiKit.Button("+ Add Shift", AppButtonVariant.CompactAction, () => EditAsync(null)));
+
+        AntdUI.Table table = MctTableHelper.CreateTable(rowHeight: ShiftRowHeight, headerHeight: 36);
+        table.Columns =
+        [
+            new AntdUI.Column("Name", "NAME", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Hours", "HOURS", AntdUI.ColumnAlign.Left) { Width = "21%", Ellipsis = true },
+            new AntdUI.Column("Break", "BREAK", AntdUI.ColumnAlign.Left) { Width = "17%", Ellipsis = true },
+            new AntdUI.Column("Working", "WORKING HOURS", AntdUI.ColumnAlign.Left) { Width = "12%", Ellipsis = true },
+            new AntdUI.Column("Employees", "EMPLOYEES", AntdUI.ColumnAlign.Left) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Default", "DEFAULT", AntdUI.ColumnAlign.Center) { Width = "12%" },
+            new AntdUI.Column("Edit", "", AntdUI.ColumnAlign.Center) { Width = "7%" },
+            new AntdUI.Column("Remove", "", AntdUI.ColumnAlign.Center) { Width = "9%" }
+        ];
+        table.DataSource = shifts.Select(s => new ShiftRow
+        {
+            Source = s,
+            Name = s.Name,
+            Hours = s.Times.Hours,
+            Break = s.Times.BreakMinutes == 0 ? "None" : $"{ShiftTimes.TimeText(s.Times.BreakStart)}, {s.Times.BreakMinutes} min",
+            Working = (s.Times.WorkingMinutes / 60m).ToString("0.##", CultureInfo.InvariantCulture),
+            Employees = s.EmployeeCount.ToString(CultureInfo.InvariantCulture),
+            Default = s.IsDefault ? MctTableHelper.CreateStatusTag("Default") : new AntdUI.CellLink("default", "Make default"),
+            Edit = new AntdUI.CellLink("edit", "Edit"),
+            Remove = new AntdUI.CellLink("remove", "Remove")
+        }).ToList();
+        table.CellButtonClick += async (_, e) =>
+        {
+            if (e.Record is not ShiftRow { Source: var shift })
+            {
+                return;
+            }
+            switch (e.Btn.Id)
+            {
+                case "edit":
+                    await EditAsync(shift);
+                    break;
+                case "default":
+                    await DoneAsync(
+                        await AppServices.ForActiveCompanyAsync((token, company) => AppServices.Shifts.SetDefaultAsync(token, company, shift.ShiftId)),
+                        $"New employees now start on {shift.Name}. Current employees keep their shift.");
+                    break;
+                case "remove" when ConfirmModal.Show(FindForm(), "Remove Shift", $"Remove {shift.Name} ({shift.Times.Hours})?", "Remove", isDestructive: true):
+                    await DoneAsync(
+                        await AppServices.ForActiveCompanyAsync((token, company) => AppServices.Shifts.RemoveAsync(token, company, shift.ShiftId)),
+                        $"{shift.Name} was removed.");
+                    break;
+            }
+        };
+        card.BodyHost.Controls.Add(table);
+
+        Control[] old = host.Controls.Cast<Control>().ToArray();
+        host.SuspendLayout();
+        host.Controls.Clear();
+        host.Height = CardFrame + 36 + shifts.Count * ShiftRowHeight + 16 + host.Padding.Bottom;
+        host.Controls.Add(card);
+        host.ResumeLayout();
+        foreach (Control control in old)
+        {
+            control.Dispose();
+        }
     }
 
     private static string Format(SettingDefinition def, decimal value) => def.Kind switch
@@ -540,10 +767,14 @@ public class PayrollConfigControl : UserControl
             List<EmployeeDto> choices = people.Data!
                 .Where(e => e.Status == "ACTIVE" || item?.EmployeeIds.Contains(e.EmployeeId) == true)
                 .ToList();
-            using var modal = new PayItemModal(item, data.EarliestEffectiveDate, choices);
+            using var modal = new PayItemModal(item, data.Starts.Cutoff, choices);
             if (modal.ShowDialog(FindForm()) == DialogResult.OK)
             {
                 Reload("Allowances & Deductions");
+                if (modal.Saved is { } saved)
+                {
+                    UiKit.Info(this, $"Saved. Applies from {UiKit.Date(saved.StartsOn)}.", "Configuration Saved");
+                }
             }
         }
         card.SetHeaderAction(UiKit.Button("+ Add Category", AppButtonVariant.CompactAction, () => EditAsync(null)));
@@ -651,9 +882,8 @@ public class PayrollConfigControl : UserControl
         }
 
         List<ContributionRateVersion> versions = data.Contributions.Where(v => v.Type == type.Type).ToList();
-        FilterDropdown versionPicker = VersionPicker(versions, v => (v.EffectiveFrom, v.IsDefault), Fill);
+        FilterDropdown versionPicker = VersionPicker(versions, data.Starts, v => (v.EffectiveFrom, v.IsDefault), Fill);
 
-        DateTimePicker effective = UiKit.DatePicker(NextMonth());
         AppButton save = UiKit.Button("Save Rates", AppButtonVariant.CompactAction, async () =>
         {
             if (!TryReadRows(grid, 4, out List<decimal[]> rows))
@@ -665,8 +895,8 @@ public class PayrollConfigControl : UserControl
                 bool percent = r[1] == 1m;
                 return new ContributionRateInput(r[0], percent ? "PERCENT" : "FIXED", percent ? r[2] / 100m : r[2], percent ? r[3] / 100m : r[3]);
             }).ToList();
-            await SaveRatesAsync("Contributions", type.Label, effective,
-                (token, company, from) => AppServices.Configuration.SaveContributionRatesAsync(token, company, type.Type, from, input));
+            await SaveRatesAsync("Contributions", $"{type.Label} rates", data.Starts.Cutoff,
+                (token, company, start) => AppServices.Configuration.SaveContributionRatesAsync(token, company, type.Type, input, start));
         });
 
         ContributionFrequencyDto? current = itemData.ContributionFrequencies.FirstOrDefault(f => f.Code == type.Code);
@@ -677,16 +907,22 @@ public class PayrollConfigControl : UserControl
         frequency.Size = new Size(180, 36);
         frequency.Margin = new Padding(0, 0, 8, 0);
         AppButton saveFrequency = UiKit.Button("Save Schedule", AppButtonVariant.SecondaryOutline, () => SaveRatesAsync(
-            "Contributions", $"{type.Label} schedule", effective,
-            (token, company, from) => AppServices.Configuration.SaveContributionFrequencyAsync(
-                token, company, type.Code, PayItemModal.CodeOf(PayItemModal.Frequencies, frequency.SelectedItem), from)));
+            "Contributions", $"{type.Label} schedule", itemData.Starts.Month,
+            (token, company, start) => AppServices.Configuration.SaveContributionFrequencyAsync(
+                token, company, type.Code, PayItemModal.CodeOf(PayItemModal.Frequencies, frequency.SelectedItem), start)));
+
+        string note = $"New rates start on {UiKit.Date(data.Starts.Cutoff)}. A new schedule starts on {UiKit.Date(itemData.Starts.Month)}.";
+        if (current is not null && current.CurrentFrequency != current.Frequency)
+        {
+            note += $" Until then: {PayItemModal.LabelOf(PayItemModal.Frequencies, current.CurrentFrequency).ToLowerInvariant()}.";
+        }
 
         card.BodyHost.Controls.Add(grid);
         card.BodyHost.Controls.Add(RateToolbar(versionPicker, grid, () => grid.Rows.Add("", "Percent", "", "")));
         Label deduct = UiKit.Text("Deduct", AppTheme.Typography.Label(), AppTheme.Colors.TextSecondary);
         deduct.Dock = DockStyle.None;
         deduct.Size = new Size(58, 32);
-        card.BodyHost.Controls.Add(SaveBar(effective, save, deduct, frequency, saveFrequency));
+        card.BodyHost.Controls.Add(SaveBar(note, save, deduct, frequency, saveFrequency));
         return card;
     }
 
@@ -702,10 +938,10 @@ public class PayrollConfigControl : UserControl
         var card = new SectionCard
         {
             Title = "Withholding Tax",
-            Subtitle = "Semi-monthly table: base tax plus the rate on pay above each row's start."
+            Subtitle = "Table for each cutoff: base tax plus the rate on pay above each row's start."
         };
         StyledDataGridView grid = RateGrid(("Taxable pay from (₱)", false), ("Base tax (₱)", false), ("Rate on the excess (%)", false));
-        FilterDropdown versionPicker = VersionPicker(data.TaxBrackets, v => (v.EffectiveFrom, v.IsDefault), version =>
+        FilterDropdown versionPicker = VersionPicker(data.TaxBrackets, data.Starts, v => (v.EffectiveFrom, v.IsDefault), version =>
         {
             grid.Rows.Clear();
             foreach (TaxBracketInput row in version.Rows)
@@ -713,56 +949,60 @@ public class PayrollConfigControl : UserControl
                 grid.Rows.Add(Number(row.BracketFrom), Number(row.BaseTax), Number(row.Rate * 100m));
             }
         });
-        DateTimePicker effective = UiKit.DatePicker(NextMonth());
         AppButton save = UiKit.Button("Save Tax Table", AppButtonVariant.CompactAction, async () =>
         {
             if (TryReadRows(grid, 3, out List<decimal[]> rows))
             {
                 var input = rows.Select(r => new TaxBracketInput(r[0], r[1], r[2] / 100m)).ToList();
-                await SaveRatesAsync("Tax", "Withholding tax", effective,
-                    (token, company, from) => AppServices.Configuration.SaveTaxBracketsAsync(token, company, from, input));
+                await SaveRatesAsync("Tax", "Withholding tax", data.Starts.Cutoff,
+                    (token, company, start) => AppServices.Configuration.SaveTaxBracketsAsync(token, company, input, start));
             }
         });
         card.BodyHost.Controls.Add(grid);
         card.BodyHost.Controls.Add(RateToolbar(versionPicker, grid, () => grid.Rows.Add("", "", "")));
-        card.BodyHost.Controls.Add(SaveBar(effective, save));
+        card.BodyHost.Controls.Add(SaveBar(StartNote("Changes", data.Starts.Cutoff, data.Starts.Today), save));
         return card;
     }
 
     private async Task SaveRatesAsync(
         string tab,
         string what,
-        DateTimePicker effective,
-        Func<string?, long, DateOnly, Task<ServiceResult<bool>>> save)
+        DateOnly start,
+        Func<string?, long, DateOnly, Task<ServiceResult<DateOnly>>> save)
     {
-        DateOnly from = UiKit.ValueOf(effective);
         if (ConfirmModal.Show(FindForm(), "Save " + what,
-            $"Use this for {AppSession.ActiveCompanyName} from {UiKit.Date(from)}? Other companies and approved payrolls do not change.",
+            $"Use this for {AppSession.ActiveCompanyName} from {UiKit.Date(start)}? Other companies and approved payrolls do not change.",
             confirmText: "Save"))
         {
-            Finish(await AppServices.ForActiveCompanyAsync((token, company) => save(token, company, from)), tab,
-                $"{what} saved. It applies from {UiKit.Date(from)}.");
+            var result = await AppServices.ForActiveCompanyAsync((token, company) => save(token, company, start));
+            Finish(result, tab, $"{what} saved. Applies from {UiKit.Date(result.Data)}.");
         }
     }
 
-    /// <summary>Lists every version and starts on the one in effect today: the company's own, or the starting rates.</summary>
-    private static FilterDropdown VersionPicker<T>(IReadOnlyList<T> versions, Func<T, (DateOnly From, bool IsDefault)> key, Action<T> show)
+    /// <summary>Lists every version. Opens on the one a save would replace, and marks the one in use today.</summary>
+    private static FilterDropdown VersionPicker<T>(
+        IReadOnlyList<T> versions,
+        RuleStarts starts,
+        Func<T, (DateOnly From, bool IsDefault)> key,
+        Action<T> show)
     {
-        var today = DateOnly.FromDateTime(DateTime.Today);
-        T? current = versions.Where(v => key(v).From <= today)
+        // The company's own rates win over the starting rates, however old they are.
+        T? At(DateOnly date) => versions.Where(v => key(v).From <= date)
             .OrderBy(v => key(v).IsDefault)
             .ThenByDescending(v => key(v).From)
             .FirstOrDefault();
+        T? current = At(starts.Today);
+        T? opened = At(starts.Cutoff);
         string Name(T version) => $"{UiKit.Date(key(version).From)}{(key(version).IsDefault ? " (starting rates)" : string.Empty)}"
             + (Equals(version, current) ? " · in use" : string.Empty);
 
-        FilterDropdown picker = UiKit.Dropdown(versions.Select(Name), current is null ? null : Name(current));
+        FilterDropdown picker = UiKit.Dropdown(versions.Select(Name), opened is null ? null : Name(opened));
         picker.Dock = DockStyle.None;
         picker.Size = new Size(280, 36);
         picker.SelectedItemChanged += (_, name) => show(versions.First(v => Name(v) == name));
-        if (current is not null)
+        if (opened is not null)
         {
-            show(current);
+            show(opened);
         }
         return picker;
     }
@@ -899,6 +1139,7 @@ public class PayrollConfigControl : UserControl
         "contribution_rates" => "Contributions",
         "tax_brackets" => "Tax",
         "holidays" => "Holidays",
+        "shifts" => "Shifts",
         _ => table
     };
 
@@ -948,6 +1189,9 @@ public class PayrollConfigControl : UserControl
             JsonValueKind.True => "Yes",
             JsonValueKind.False => "No",
             JsonValueKind.Number when def is not null => Format(def, value.GetDecimal()),
+            // Rules from before each shift had its own hours. Old changes still list them.
+            JsonValueKind.Number when key is "shift_start" or "shift_end" or "break_start" => ShiftTimes.TimeText((int)value.GetDecimal()),
+            JsonValueKind.Number when key == "move_weekend_pay_to_friday" => value.GetDecimal() == 1m ? "Yes" : "No",
             JsonValueKind.Array => $"{value.GetArrayLength()} row(s) " + string.Join(", ", value.EnumerateArray().Select(row =>
                 row.ValueKind == JsonValueKind.Object ? "[" + string.Join(" | ", row.EnumerateObject().Select(p => p.Value.ToString())) + "]" : row.ToString())),
             _ => value.ToString()

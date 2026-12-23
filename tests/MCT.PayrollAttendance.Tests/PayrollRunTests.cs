@@ -10,19 +10,8 @@ namespace MCT.PayrollAttendance.Tests;
 /// <summary>Saved payrolls: edits, approval, release, loans, and 13th month. The current cutoff is Dec 16-31, 2026.</summary>
 public sealed class PayrollRunTests : PayrollTestBase
 {
-    private async Task AddDayAsync(long companyId, long employeeId, int day, string status = "PRESENT", decimal worked = 1m)
-    {
-        await using var db = NewDb();
-        db.AttendanceRecords.Add(new AttendanceEntity
-        {
-            CompanyId = companyId,
-            EmployeeId = employeeId,
-            AttendanceDate = new DateOnly(2026, 12, day),
-            AttendanceStatus = status,
-            DaysWorked = worked
-        });
-        await db.SaveChangesAsync();
-    }
+    private Task AddDayAsync(long companyId, long employeeId, int day, string status = "PRESENT", decimal worked = 1m, int count = 1) =>
+        AddDaysAsync(companyId, employeeId, new DateOnly(2026, 12, day), count, status, worked);
 
     private async Task<PayrollSheet> SheetAsync(string token, long companyId, DateOnly? start = null)
     {
@@ -31,16 +20,18 @@ public sealed class PayrollRunTests : PayrollTestBase
         return result.Data!;
     }
 
-    private static void Ok<T>(ServiceResult<T> result) => Assert.True(result.IsSuccess, result.Message);
-
     [Fact]
     public async Task ApprovedPayroll_KeepsItsAmountsWhenSalaryRulesAndNamesChange()
     {
         World w = await SeedAsync();
-        await AddDayAsync(w.CompanyA, w.EmployeeA, 16);
-        await AddDayAsync(w.CompanyA, w.EmployeeA, 17, "ABSENT", 0m);
+        await AddDayAsync(w.CompanyA, w.EmployeeA, 16, count: 3);
+        await AddDayAsync(w.CompanyA, w.EmployeeA, 21, "ABSENT", 0m);
+        await using (var db = NewDb())
+        {
+            await db.AttendanceRecords.Where(a => a.AttendanceDate == CutoffStart).ExecuteUpdateAsync(s => s.SetProperty(x => x.LateMinutes, 60));
+        }
         Ok(await _config.SaveItemAsync(w.SupA, w.CompanyA, new SaveItemRequest(
-            null, "Uniform", false, "EVERY_PERIOD", "FIXED", 150m, "ALL", true, CutoffStart, null, [])));
+            null, "Uniform", false, "EVERY_PERIOD", "FIXED", 150m, "ALL", true, null, [])));
 
         PayrollResult before = Assert.Single((await SheetAsync(w.SupA, w.CompanyA)).Rows).Pay;
         Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
@@ -57,7 +48,7 @@ public sealed class PayrollRunTests : PayrollTestBase
             (after.GrossPay, after.TotalDeductions, after.NetPay, after.EmployerContributions, after.BasicEarned));
         Assert.Equal(before.Lines.Select(l => (l.Code, l.Label, l.Amount)), after.Lines.Select(l => (l.Code, l.Code == "BASIC" ? before.Lines[0].Label : l.Label, l.Amount)));
         Assert.Equal(150m, after.CompanyDeductions);
-        Assert.Equal(1000m, after.AttendanceDeduction);
+        Assert.Equal((3000m, 125m), (after.BasicPay, after.AttendanceDeduction));
         Assert.Equal(PayrollState.Open, (await SheetAsync(w.SupB, w.CompanyB)).State);
     }
 
@@ -65,7 +56,7 @@ public sealed class PayrollRunTests : PayrollTestBase
     public async Task Payroll_MovesFromOpenToApprovedToReleased_AndIsThenFinal()
     {
         World w = await SeedAsync();
-        await AddDayAsync(w.CompanyA, w.EmployeeA, 16);
+        await AddDayAsync(w.CompanyA, w.EmployeeA, 16, count: 3);
         Assert.False((await _runs.ReleaseAsync(w.SupA, w.CompanyA, CutoffStart)).IsSuccess);
         Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
         Assert.False((await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart)).IsSuccess);
@@ -92,7 +83,7 @@ public sealed class PayrollRunTests : PayrollTestBase
     {
         World w = await SeedAsync();
         var edits = new PayrollAdjustments(OvertimePay: 500m, AttendanceDeduction: 0m, Bonus: 250m, Remarks: "Holiday bonus");
-        await AddDayAsync(w.CompanyA, w.EmployeeA, 16, "ABSENT", 0m);
+        await AddDayAsync(w.CompanyA, w.EmployeeA, 16, count: 3);
         Assert.False((await _runs.SaveEditsAsync(w.SupA, w.CompanyA, CutoffStart, w.EmployeeA, new PayrollAdjustments(Bonus: -1m))).IsSuccess);
         Assert.False((await _runs.SaveEditsAsync(w.SupA, w.CompanyA, CutoffStart, w.EmployeeB, edits)).IsSuccess);
         Ok(await _runs.SaveEditsAsync(w.SupA, w.CompanyA, CutoffStart, w.EmployeeA, edits));
@@ -105,7 +96,7 @@ public sealed class PayrollRunTests : PayrollTestBase
         Assert.False(Assert.Single((await SheetAsync(w.SupA, w.CompanyA)).Rows).IsEdited);
         Ok(await _runs.SaveEditsAsync(w.SupA, w.CompanyA, CutoffStart, w.EmployeeA, edits));
         Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
-        Assert.Equal(750m, Assert.Single((await SheetAsync(w.SupA, w.CompanyA)).Rows).Pay.GrossPay - 11000m);
+        Assert.Equal(750m, Assert.Single((await SheetAsync(w.SupA, w.CompanyA)).Rows).Pay.GrossPay - 3000m);
     }
 
     [Fact]
@@ -139,13 +130,17 @@ public sealed class PayrollRunTests : PayrollTestBase
         Ok(await _loans.CreateAsync(w.SupA, w.CompanyA, new CreateLoanRequest(w.EmployeeA, "LOAN", "Salary loan", 1000m, 400m, false)));
         Assert.Empty((await _loans.ListAsync(w.SupB, w.CompanyB)).Data!);
 
+        DateOnly[] starts = [CutoffStart, new(2027, 1, 1), new(2027, 1, 16), new(2027, 2, 1)];
+        foreach (DateOnly start in starts)
+        {
+            await AddDaysAsync(w.CompanyA, w.EmployeeA, start, 3);
+        }
         Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
         LoanDto loan = Assert.Single((await _loans.ListAsync(w.SupA, w.CompanyA)).Data!);
         Assert.Equal(1000m, loan.Balance);
         Assert.False((await _loans.SetStatusAsync(w.SupA, w.CompanyA, loan.DeductionId, "SUSPENDED")).IsSuccess);
         Ok(await _runs.ReopenAsync(w.SupA, w.CompanyA, CutoffStart));
 
-        DateOnly[] starts = [CutoffStart, new(2027, 1, 1), new(2027, 1, 16), new(2027, 2, 1)];
         (decimal Paid, decimal Balance, string Status)[] expected = [(400m, 600m, "ACTIVE"), (400m, 200m, "ACTIVE"), (200m, 0m, "PAID"), (0m, 0m, "PAID")];
         for (int i = 0; i < starts.Length; i++)
         {
@@ -167,7 +162,7 @@ public sealed class PayrollRunTests : PayrollTestBase
         {
             Ok(await _loans.CreateAsync(token, company, new CreateLoanRequest(employee, "LOAN", "Salary loan", 1000m, 400m, false)));
             Ok(await _config.SaveHolidayAsync(token, company, new DateOnly(2026, 12, 25), "Christmas Day", HolidayType.Regular));
-            Ok(await _runs.ApproveAsync(token, company, CutoffStart));
+            await ApproveCurrentCutoffAsync(token, company, employee);
             Ok(await _runs.ReleaseAsync(token, company, CutoffStart));
         }
 
@@ -182,14 +177,15 @@ public sealed class PayrollRunTests : PayrollTestBase
     public async Task ThirteenthMonth_IsBasicPayEarnedInApprovedPayrollsDividedByTwelve()
     {
         World w = await SeedAsync();
-        await AddDayAsync(w.CompanyA, w.EmployeeA, 16, "ABSENT", 0m);
+        await AddDayAsync(w.CompanyA, w.EmployeeA, 16, count: 3);
+        await AddDayAsync(w.CompanyA, w.EmployeeA, 21, "ABSENT", 0m);
         Assert.Empty((await _runs.GetThirteenthMonthAsync(w.SupA, w.CompanyA, 2026)).Data!.Rows);
         Ok(await _runs.SaveEditsAsync(w.SupA, w.CompanyA, CutoffStart, w.EmployeeA, new PayrollAdjustments(OvertimePay: 900m, Bonus: 900m)));
         Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
 
         ThirteenthMonthReport report = (await _runs.GetThirteenthMonthAsync(w.SupA, w.CompanyA, 2026)).Data!;
         ThirteenthMonthRow row = Assert.Single(report.Rows);
-        Assert.Equal((1, 10000m, 833.33m), (report.CutoffsCovered, row.BasicEarned, row.Amount));
+        Assert.Equal((1, 3000m, 250m), (report.CutoffsCovered, row.BasicEarned, row.Amount));
         Assert.Empty((await _runs.GetThirteenthMonthAsync(w.SupA, w.CompanyA, 2025)).Data!.Rows);
     }
 

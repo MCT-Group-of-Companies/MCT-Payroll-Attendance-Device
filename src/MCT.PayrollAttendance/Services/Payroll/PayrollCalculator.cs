@@ -76,12 +76,24 @@ public static class PayrollCalculator
         adjustments ??= PayrollAdjustments.None;
         SettingsSnapshot s = rules.Settings;
         PayrollPeriod period = rules.Period;
-        bool isDaily = employee.SalaryType.Equals("DAILY", StringComparison.OrdinalIgnoreCase);
 
-        decimal workingDays = s[PayrollSettingCatalog.WorkingDaysPerMonth];
-        decimal dailyRate = isDaily ? employee.BasicSalary : employee.BasicSalary / workingDays;
-        decimal hourlyRate = dailyRate / s[PayrollSettingCatalog.HoursPerDay];
-        decimal monthlySalary = isDaily ? employee.BasicSalary * workingDays : employee.BasicSalary;
+        decimal dailyRate = employee.BasicSalary;
+        decimal monthlySalary = dailyRate * s[PayrollSettingCatalog.WorkingDaysPerMonth];
+
+        // An hour is worth the daily rate over the working hours of the shift used that day.
+        decimal TimePay(WorkDay day, decimal minutes) => dailyRate * minutes / day.Record.ScheduledMinutes;
+
+        // Unrounded pay lost to lates and undertime. Absent days are simply not paid.
+        decimal TimeLost(IEnumerable<WorkDay> source, Func<WorkDay, decimal> rate)
+        {
+            List<WorkDay> lost = source.ToList();
+            decimal grace = s[PayrollSettingCatalog.GracePeriodMinutes];
+            decimal late = lost.Where(d => d.Record.LateMinutes > grace).Sum(d => TimePay(d, d.Record.LateMinutes) * rate(d));
+
+            // On a partial day the missing time is already unpaid through DaysWorked, so only full days add undertime.
+            decimal undertime = lost.Where(d => d.Worked >= 1m).Sum(d => TimePay(d, d.Record.UndertimeMinutes) * rate(d));
+            return late * s[PayrollSettingCatalog.LateMultiplier] + undertime * s[PayrollSettingCatalog.UndertimeMultiplier];
+        }
 
         List<WorkDay> days = attendance
             .Where(a => a.EmployeeId.Equals(employee.EmployeeId, StringComparison.OrdinalIgnoreCase))
@@ -95,40 +107,37 @@ public static class PayrollCalculator
             })
             .ToList();
 
-        // Rest-day work is outside the salary and outside a daily worker's normal days, so it is paid on its own line.
-        decimal basicPay = isDaily
-            ? Money(dailyRate * days.Where(d => !d.IsRestDay).Sum(d => d.Worked))
-            : HalfOf(employee.BasicSalary, period.Cutoff);
+        // Rest day work is outside the normal days, so it is paid on its own line.
+        decimal basicPay = Money(dailyRate * days.Where(d => !d.IsRestDay).Sum(d => d.Worked));
         decimal restDayPay = Money(dailyRate * days.Where(d => d.IsRestDay).Sum(d => d.Worked * d.Multiplier));
         decimal holidayPay = Money(dailyRate * (
             days.Where(d => !d.IsRestDay && d.Holiday is not null).Sum(d => d.Worked * (d.Multiplier - 1m))
-            + (isDaily ? UnworkedHolidayDays(employee, days, rules) : 0m)));
+            + UnworkedHolidayDays(employee, days, rules)));
 
         decimal overtimeMinimum = s[PayrollSettingCatalog.OvertimeMinimumMinutes];
         decimal overtimePay = Math.Max(0m, Money(adjustments.OvertimePay ?? days
             .Where(d => d.Record.OvertimeMinutes >= overtimeMinimum)
-            .Sum(d => d.Record.OvertimeMinutes / 60m * hourlyRate * (d.Multiplier > 1m
+            .Sum(d => TimePay(d, d.Record.OvertimeMinutes) * (d.Multiplier > 1m
                 ? d.Multiplier * s[PayrollSettingCatalog.PremiumOvertimeMultiplier]
                 : s[PayrollSettingCatalog.OvertimeMultiplier]))));
         decimal nightDifferential = Money(days.Sum(d =>
-            d.Record.NightMinutes / 60m * hourlyRate * d.Multiplier * s[PayrollSettingCatalog.NightDifferentialRate]));
+            TimePay(d, d.Record.NightMinutes) * d.Multiplier * s[PayrollSettingCatalog.NightDifferentialRate]));
 
         decimal attendanceDeduction = Math.Max(0m, Money(adjustments.AttendanceDeduction
-            ?? AttendanceLoss(days, isDaily, dailyRate, hourlyRate, s, d => d.Multiplier)));
+            ?? TimeLost(days, d => d.Multiplier)));
 
-        // A monthly salary already covers every working day, so only daily staff can be advanced days not yet recorded.
-        decimal advancePay = isDaily
-            ? Money(dailyRate * Math.Min(Math.Max(0, adjustments.AdvanceDays), UnrecordedWorkingDays(employee, days, period)))
-            : 0m;
+        // Only days not yet recorded can be advanced.
+        decimal advancePay = Money(
+            dailyRate * Math.Min(Math.Max(0, adjustments.AdvanceDays), UnrecordedWorkingDays(employee, days, period)));
 
         decimal basicLoss = adjustments.AttendanceDeduction is null
-            ? Money(AttendanceLoss(days.Where(d => !d.IsRestDay).ToList(), isDaily, dailyRate, hourlyRate, s, _ => 1m))
+            ? Money(TimeLost(days.Where(d => !d.IsRestDay), _ => 1m))
             : attendanceDeduction;
         decimal basicEarned = Math.Max(0m, basicPay + advancePay - basicLoss);
 
         var lines = new List<PayLine>
         {
-            new(PayrollItemCodes.Basic, isDaily ? "Basic Pay (days worked)" : "Basic Pay (semi-monthly)", basicPay, PayLineKind.Earning)
+            new(PayrollItemCodes.Basic, "Basic Pay (days worked)", basicPay, PayLineKind.Earning)
         };
         void Add(string code, string label, decimal amount, PayLineKind kind = PayLineKind.Earning, long? deductionId = null)
         {
@@ -142,7 +151,7 @@ public static class PayrollCalculator
 
         decimal nonTaxable = 0m;
         List<CompanyItemRule> items = rules.Items
-            .Where(i => AppliesOn(i.Frequency, period.Cutoff) && IsEligible(i, employee, isDaily))
+            .Where(i => AppliesOn(i.Frequency, period.Cutoff) && IsEligible(i, employee))
             .ToList();
         decimal ItemAmount(CompanyItemRule item) =>
             Money(item.CalcMethod == "PERCENT_BASIC" ? basicPay * item.Amount : item.Amount);
@@ -202,7 +211,7 @@ public static class PayrollCalculator
         _ => s[PayrollSettingCatalog.SpecialHolidayRestDayMultiplier]
     };
 
-    /// <summary>Days of holiday pay for a daily worker who did not work the holiday, or worked only part of it.</summary>
+    /// <summary>Days of holiday pay for someone who did not work the holiday, or worked only part of it.</summary>
     private static decimal UnworkedHolidayDays(EmployeeRecord employee, List<WorkDay> days, PayrollRules rules)
     {
         if (days.All(d => d.Worked == 0m))
@@ -284,31 +293,6 @@ public static class PayrollCalculator
             : (Money(employee), Money(employer));
     }
 
-    /// <summary>Unrounded pay lost to absences, lates, and undertime. Lost time on a premium day is valued at that day's rate.</summary>
-    private static decimal AttendanceLoss(
-        IReadOnlyList<WorkDay> days,
-        bool isDaily,
-        decimal dailyRate,
-        decimal hourlyRate,
-        SettingsSnapshot s,
-        Func<WorkDay, decimal> rate)
-    {
-        decimal grace = s[PayrollSettingCatalog.GracePeriodMinutes];
-        decimal late = days.Where(d => d.Record.LateMinutes > grace).Sum(d => d.Record.LateMinutes * rate(d));
-
-        // On a partial day the missing time is already unpaid through DaysWorked, so only full days add undertime.
-        decimal undertime = days.Where(d => d.Worked >= 1m).Sum(d => d.Record.UndertimeMinutes * rate(d));
-
-        // Daily staff are simply not paid for absent days. Nobody is absent on a rest day or a holiday.
-        decimal absentDays = isDaily
-            ? 0m
-            : days.Where(d => !d.IsRestDay && d.Holiday is null && !d.Record.IsUnconfirmed).Sum(d => 1m - d.Worked);
-
-        return absentDays * dailyRate
-            + late / 60m * hourlyRate * s[PayrollSettingCatalog.LateMultiplier]
-            + undertime / 60m * hourlyRate * s[PayrollSettingCatalog.UndertimeMultiplier];
-    }
-
     private static decimal DaysWorked(AttendanceRecord day) =>
         day.DaysWorked is { } worked
             ? Math.Clamp(worked, 0m, 1m)
@@ -321,13 +305,8 @@ public static class PayrollCalculator
         _ => true
     };
 
-    private static bool IsEligible(CompanyItemRule item, EmployeeRecord employee, bool isDaily) => item.Eligibility switch
-    {
-        "MONTHLY" => !isDaily,
-        "DAILY" => isDaily,
-        "SELECTED" => employee.DatabaseId is { } id && item.EmployeeIds.Contains(id),
-        _ => true
-    };
+    private static bool IsEligible(CompanyItemRule item, EmployeeRecord employee) =>
+        item.Eligibility != "SELECTED" || (employee.DatabaseId is { } id && item.EmployeeIds.Contains(id));
 
     /// <summary>Splits a monthly amount in two so both cutoffs add up to the exact total.</summary>
     private static decimal HalfOf(decimal monthly, int cutoff)

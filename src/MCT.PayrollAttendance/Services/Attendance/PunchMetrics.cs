@@ -1,8 +1,9 @@
+using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Services.Attendance;
 
-/// <summary>What one day's punches mean against the company's shift. Late and undertime are exact; payroll applies the grace period.</summary>
+/// <summary>What one day's punches mean against the employee's shift. Late and undertime are exact; payroll applies the grace period.</summary>
 public sealed record PunchMetrics(
     string Status,
     decimal DaysWorked,
@@ -11,25 +12,31 @@ public sealed record PunchMetrics(
     int OvertimeMinutes,
     int NightMinutes)
 {
-    private const int Day = 24 * 60;
-    private const int LongestShift = 18 * 60;
+    private const int Day = ShiftTimes.Day;
 
     public static PunchMetrics Absent { get; } = new("ABSENT", 0m, 0, 0, 0, 0);
 
     /// <summary>A punch is missing or impossible, so the day needs a person to correct it.</summary>
     public static PunchMetrics Unconfirmed { get; } = new("UNCONFIRMED", 0m, 0, 0, 0, 0);
 
-    public static PunchMetrics Compute(TimeOnly? amIn, TimeOnly? amOut, TimeOnly? pmIn, TimeOnly? pmOut, SettingsSnapshot settings)
+    /// <summary>The settings are only used for the hours that earn night differential.</summary>
+    public static PunchMetrics Compute(
+        TimeOnly? amIn,
+        TimeOnly? amOut,
+        TimeOnly? pmIn,
+        TimeOnly? pmOut,
+        ShiftTimes shift,
+        SettingsSnapshot settings)
     {
         if (amIn is null && amOut is null && pmIn is null && pmOut is null)
         {
             return Absent;
         }
 
-        int start = (int)settings[PayrollSettingCatalog.ShiftStart];
-        int end = After(start, (int)settings[PayrollSettingCatalog.ShiftEnd]);
-        int breakStart = After(start, (int)settings[PayrollSettingCatalog.BreakStart]);
-        int breakEnd = breakStart + (int)settings[PayrollSettingCatalog.BreakMinutes];
+        int start = shift.Start;
+        int end = After(start, shift.End);
+        int breakStart = After(start, shift.BreakStart);
+        int breakEnd = breakStart + shift.BreakMinutes;
         if (breakEnd >= end)
         {
             breakStart = breakEnd = (start + end) / 2;
@@ -65,7 +72,7 @@ public sealed record PunchMetrics(
             [{ } a, _, _, { } d] => [(a, d)],
             _ => []
         };
-        if (spans.Count == 0 || spans[^1].Out - spans[0].In is <= 0 or > LongestShift)
+        if (spans.Count == 0 || spans[^1].Out - spans[0].In is <= 0 or > ShiftTimes.LongestShift)
         {
             return Unconfirmed;
         }
@@ -93,6 +100,18 @@ public sealed record PunchMetrics(
 
         int late = Math.Max(0, firstIn - start);
         return new PunchMetrics("PRESENT", 1m, late, Math.Max(0, scheduled - regular - late), overtime, night);
+    }
+
+    public static decimal Hours(int minutes) => Math.Round(minutes / 60m, 2, MidpointRounding.AwayFromZero);
+
+    public void ApplyTo(AttendanceEntity day)
+    {
+        day.AttendanceStatus = Status;
+        day.DaysWorked = DaysWorked;
+        day.LateMinutes = LateMinutes;
+        day.UndertimeHours = Hours(UndertimeMinutes);
+        day.OvertimeHours = Hours(OvertimeMinutes);
+        day.NightMinutes = NightMinutes;
     }
 
     private static int After(int start, int minute) => minute <= start ? minute + Day : minute;

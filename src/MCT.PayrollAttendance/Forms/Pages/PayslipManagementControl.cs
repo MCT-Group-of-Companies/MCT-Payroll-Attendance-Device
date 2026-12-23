@@ -10,7 +10,7 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 /// <summary>
 /// Payslip Management page: payslips of an approved payroll, with preview, export, and release of the whole payroll.
 /// </summary>
-public class PayslipManagementControl : UserControl
+public class PayslipManagementControl : UserControl, IRefreshablePage
 {
     private const int PageSize = 5;
 
@@ -50,6 +50,8 @@ public class PayslipManagementControl : UserControl
     private List<PayslipItem> _items = [];
     private int _currentPage = 1;
     private PayslipItem? _focusedItem;
+
+    public Task RefreshDataAsync() => _payroll.RefreshAsync();
 
     public PayslipManagementControl()
     {

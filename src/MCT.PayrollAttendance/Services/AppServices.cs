@@ -30,6 +30,7 @@ public static class AppServices
     public static IPayrollComputationService PayrollComputation { get; private set; } = new PayrollComputationService(Configuration, Employees, Attendance);
     public static IPayrollRunService PayrollRuns { get; private set; } = new PayrollRunService(Authorization, PayrollComputation);
     public static ILoanService Loans { get; private set; } = new LoanService(Authorization);
+    public static IShiftService Shifts { get; private set; } = new ShiftService(Authorization);
 
     public static event Action<string>? SessionInvalidated;
     public static event Action<ActorContext, string>? CompanyRevoked;
@@ -51,6 +52,7 @@ public static class AppServices
         PayrollComputation = new PayrollComputationService(Configuration, Employees, Attendance);
         PayrollRuns = new PayrollRunService(Authorization, PayrollComputation, contextFactory, timeProvider);
         Loans = new LoanService(Authorization, contextFactory, timeProvider);
+        Shifts = new ShiftService(Authorization, contextFactory, timeProvider);
     }
 
     /// <summary>Runs a service call for the supervisor's active company. An unreachable database becomes a normal failure.</summary>
@@ -67,6 +69,8 @@ public static class AppServices
         }
         catch (Exception ex) when (ex is DbException or DbUpdateException or TimeoutException or InvalidOperationException)
         {
+            // Pages opened while the database was away must load again on the next visit.
+            DataChanges.Mark();
             return ServiceResult<T>.Fail(ServiceErrorCode.Conflict, "The database could not be reached or refused the change. Nothing was saved. Try again.");
         }
     }
@@ -74,6 +78,19 @@ public static class AppServices
     /// <summary>Same, but does all the work away from the UI thread. For loading a screen's data.</summary>
     public static Task<ServiceResult<T>> LoadForActiveCompanyAsync<T>(Func<string?, long, Task<ServiceResult<T>>> call) =>
         Task.Run(() => ForActiveCompanyAsync(call));
+
+    /// <summary>The shifts an employee of this company can be given. Works for Admins too, who have no active company.</summary>
+    public static Task<ServiceResult<IReadOnlyList<ShiftOption>>> LoadShiftOptionsAsync(long companyId) => Task.Run(async () =>
+    {
+        try
+        {
+            return await Shifts.ListOptionsAsync(AppSession.SessionToken, companyId);
+        }
+        catch (Exception ex) when (ex is DbException or DbUpdateException or TimeoutException or InvalidOperationException)
+        {
+            return ServiceResult<IReadOnlyList<ShiftOption>>.Fail(ServiceErrorCode.Conflict, "The shifts could not be loaded.");
+        }
+    });
 
     public static bool HandleAuthorizationFailure<T>(ServiceResult<T> result, Form? owner = null)
     {

@@ -1,6 +1,7 @@
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Attendance;
 using MCT.PayrollAttendance.Services.Employees;
 using MCT.PayrollAttendance.Services.Payroll;
 
@@ -79,8 +80,6 @@ public sealed class PayItemModal : SaveModal
     public static readonly (string Code, string Label)[] Eligibilities =
     [
         ("ALL", "All employees"),
-        ("MONTHLY", "Monthly staff"),
-        ("DAILY", "Daily staff"),
         ("SELECTED", "Selected employees")
     ];
 
@@ -95,7 +94,11 @@ public sealed class PayItemModal : SaveModal
 
     public static string CodeOf((string Code, string Label)[] options, string label) => options.First(o => o.Label == label).Code;
 
-    public PayItemModal(PayrollItemDto? item, DateOnly earliest, IReadOnlyList<EmployeeDto> employees)
+    /// <summary>Null after OK means a payroll was approved in the meantime: nothing was saved and the start date moved.</summary>
+    public ItemSaved? Saved { get; private set; }
+
+    /// <param name="start">The day this change will start. The user sees it here and cannot choose it.</param>
+    public PayItemModal(PayrollItemDto? item, DateOnly start, IReadOnlyList<EmployeeDto> employees)
     {
         Size = new Size(640, 720);
         AppTextBox name = UiKit.Field("Name", item?.Name ?? string.Empty, "e.g. Rice Allowance, Uniform");
@@ -107,10 +110,15 @@ public sealed class PayItemModal : SaveModal
         FilterDropdown frequency = UiKit.Dropdown(Frequencies.Select(f => f.Label), LabelOf(Frequencies, item?.Frequency ?? "EVERY_PERIOD"));
         FilterDropdown eligibility = UiKit.Dropdown(Eligibilities.Select(e => e.Label), LabelOf(Eligibilities, item?.Eligibility ?? "ALL"));
         FilterDropdown taxable = UiKit.Dropdown(["Yes", "No"], item?.IsTaxable == false ? "No" : "Yes");
-        DateTimePicker from = UiKit.DatePicker(item is not null && item.EffectiveFrom > earliest ? item.EffectiveFrom : earliest);
-        DateTimePicker to = UiKit.DatePicker(item?.EffectiveTo ?? earliest.AddYears(1));
+        DateOnly? end = item?.EffectiveTo >= start ? item.EffectiveTo : null;
+        DateTimePicker to = UiKit.DatePicker(end ?? start.AddYears(1));
+        to.MinDate = start.ToDateTime(TimeOnly.MinValue);
         to.ShowCheckBox = true;
-        to.Checked = item?.EffectiveTo is not null;
+        to.Checked = end is not null;
+        Label starts = UiKit.Text(
+            $"{(item is null ? "Starts" : "This change starts")} on {UiKit.Date(start)}. Approved payrolls stay the same.",
+            AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular), AppTheme.Colors.TextSecondary);
+        starts.Margin = new Padding(6, 4, 6, 4);
 
         var people = new CheckedListBox
         {
@@ -141,7 +149,7 @@ public sealed class PayItemModal : SaveModal
                 (amount, UiKit.Labeled("When", frequency)),
                 (UiKit.Labeled("Who", eligibility), taxBox),
                 (peopleBox, null),
-                (UiKit.Labeled("Starts on", from), UiKit.Labeled("Ends on (optional)", to))),
+                (UiKit.Labeled("Ends on (optional)", to), starts)),
             async () =>
             {
                 if (!UiKit.TryParseNumber(amount.Text, out decimal value))
@@ -160,12 +168,101 @@ public sealed class PayItemModal : SaveModal
                     calc == "PERCENT_BASIC" ? value / 100m : value,
                     CodeOf(Eligibilities, eligibility.SelectedItem),
                     taxable.SelectedItem == "Yes",
-                    UiKit.ValueOf(from),
                     to.Checked ? UiKit.ValueOf(to) : null,
                     people.CheckedIndices.Cast<int>().Select(i => employees[i].EmployeeId).ToList());
                 var result = await AppServices.ForActiveCompanyAsync(
-                    (token, company) => AppServices.Configuration.SaveItemAsync(token, company, request));
+                    (token, company) => AppServices.Configuration.SaveItemAsync(token, company, request, start));
+                Saved = result.Data;
+                return !AppServices.HandleAuthorizationFailure(result, this) || result.ErrorCode == ServiceErrorCode.StartDateChanged;
+            });
+    }
+}
+
+/// <summary>Adds or changes one of the company's shifts, and shows the paid hours while the user types.</summary>
+public sealed class ShiftModal : SaveModal
+{
+    public ShiftSaved? Saved { get; private set; }
+
+    public ShiftModal(ShiftDto? shift, IReadOnlyCollection<string> usedNames)
+    {
+        Size = new Size(560, 520);
+        ShiftTimes times = shift?.Times ?? ShiftTimes.Standard;
+        string suggested = shift?.Name ?? NextName(usedNames);
+        AppTextBox name = UiKit.Field("Shift name", suggested, suggested);
+        AppTextBox start = UiKit.Field("Starts at", ShiftTimes.TimeText(times.Start), "e.g. 8:00 AM");
+        AppTextBox end = UiKit.Field("Ends at", ShiftTimes.TimeText(times.End), "e.g. 5:00 PM");
+        AppTextBox breakStart = UiKit.Field("Break starts at", ShiftTimes.TimeText(times.BreakStart), "e.g. 12:00 PM");
+        AppTextBox breakMinutes = UiKit.Field("Break length (minutes)", $"{times.BreakMinutes}", "0 = no unpaid break");
+        Label summary = UiKit.Text(string.Empty, AppTheme.Typography.CreateFont(10f, FontStyle.Bold), AppTheme.Colors.TextDark);
+        summary.Height = 44;
+        summary.Margin = new Padding(6, 4, 6, 0);
+        Label effect = UiKit.Text(
+            shift is { EmployeeCount: > 0 }
+                ? $"New hours also apply to days already recorded for {shift.EmployeeCount} employee(s). Approved payrolls stay the same."
+                : "Late, undertime, and overtime follow these hours.",
+            AppTheme.Typography.CreateFont(9f, FontStyle.Regular), AppTheme.Colors.TextMuted);
+        effect.Height = 40;
+        effect.Margin = new Padding(6, 0, 6, 0);
+
+        ShiftTimes? Read(out string problem)
+        {
+            problem = "Enter times such as 8:00 AM or 17:00.";
+            if (!UiKit.TryParseTime(start.Text, out TimeOnly from) || !UiKit.TryParseTime(end.Text, out TimeOnly to))
+            {
+                return null;
+            }
+            if (!UiKit.TryParseNumber(breakMinutes.Text, out decimal minutes) || minutes != Math.Truncate(minutes)
+                || minutes is < 0m or > ShiftTimes.LongestBreak)
+            {
+                problem = $"The break must be a whole number from 0 to {ShiftTimes.LongestBreak} minutes.";
+                return null;
+            }
+            // Without a break its start does not matter.
+            if (!UiKit.TryParseTime(breakStart.Text, out TimeOnly pause) && minutes > 0m)
+            {
+                return null;
+            }
+            var read = new ShiftTimes(MinuteOf(from), MinuteOf(to), MinuteOf(pause), (int)minutes);
+            problem = read.Problem() ?? string.Empty;
+            return problem.Length == 0 ? read : null;
+        }
+
+        void ShowSummary()
+        {
+            ShiftTimes? read = Read(out string problem);
+            summary.ForeColor = read is null ? AppTheme.Colors.ErrorText : AppTheme.Colors.TextDark;
+            summary.Text = read is { } ok
+                ? $"Working hours: {ok.WorkingMinutes / 60m:0.##}{(ok.EndsNextDay ? " (ends the next day)" : string.Empty)}"
+                : problem;
+        }
+        foreach (AppTextBox box in new[] { start, end, breakStart, breakMinutes })
+        {
+            box.TextChanged += (_, _) => ShowSummary();
+        }
+        ShowSummary();
+
+        Build(shift is null ? "Add Shift" : "Edit Shift", "Save Shift",
+            UiKit.FormGrid((name, null), (start, end), (breakStart, breakMinutes), (summary, null), (effect, null)),
+            async () =>
+            {
+                if (Read(out string problem) is not { } read)
+                {
+                    UiKit.Warn(this, problem);
+                    return false;
+                }
+                string chosen = string.IsNullOrWhiteSpace(name.Text) ? suggested : name.Text;
+                var result = await AppServices.ForActiveCompanyAsync((token, company) =>
+                    AppServices.Shifts.SaveAsync(token, company, new SaveShiftRequest(shift?.ShiftId, chosen, read)));
+                Saved = result.Data;
                 return !AppServices.HandleAuthorizationFailure(result, this);
             });
     }
+
+    /// <summary>The first free "Shift 1", "Shift 2", and so on.</summary>
+    public static string NextName(IReadOnlyCollection<string> usedNames) =>
+        Enumerable.Range(1, usedNames.Count + 1)
+            .Select(n => $"Shift {n}")
+            .First(n => !usedNames.Contains(n, StringComparer.OrdinalIgnoreCase));
+
+    private static int MinuteOf(TimeOnly time) => time.Hour * 60 + time.Minute;
 }

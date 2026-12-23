@@ -27,10 +27,19 @@ public static class PayrollPeriodStore
             .Where(p => p.PeriodYear == year && p.PeriodMonth == month && p.Cutoff == cutoff
                 && (p.CompanyId == companyId || p.CompanyId == null))
             .ToListAsync(ct);
+        List<long> candidateIds = candidates.Select(p => p.PayrollPeriodId).ToList();
+        PayrollEntity? payroll = await db.Payrolls
+            .FirstOrDefaultAsync(p => p.CompanyId == companyId && candidateIds.Contains(p.PayrollPeriodId), ct);
+        if (payroll is not null && LockedStatuses.Contains(payroll.Status))
+        {
+            // An approved payroll keeps the dates and payday it was approved with.
+            return candidates.First(p => p.PayrollPeriodId == payroll.PayrollPeriodId);
+        }
+
         PayrollPeriodEntity? own = candidates.FirstOrDefault(p => p.CompanyId == companyId);
         if (own is not null)
         {
-            // The schedule changed after this row was created. Schedule changes are refused once a payroll is approved.
+            // The schedule changed after this row was created.
             own.StartDate = period.Start;
             own.EndDate = period.End;
             own.PayDate = period.PayDate;
@@ -38,7 +47,8 @@ public static class PayrollPeriodStore
             return own;
         }
 
-        PayrollPeriodEntity? shared = candidates.FirstOrDefault(p => p.StartDate == period.Start && p.EndDate == period.End);
+        PayrollPeriodEntity? shared = candidates.FirstOrDefault(p =>
+            p.StartDate == period.Start && p.EndDate == period.End && p.PayDate == period.PayDate);
         if (shared is not null)
         {
             return shared;
@@ -58,6 +68,12 @@ public static class PayrollPeriodStore
         };
         db.PayrollPeriods.Add(created);
         await db.SaveChangesAsync(ct);
+        if (payroll is not null)
+        {
+            // An open payroll that used the shared period moves with its saved edits.
+            payroll.PayrollPeriodId = created.PayrollPeriodId;
+            await db.SaveChangesAsync(ct);
+        }
         return created;
     }
 

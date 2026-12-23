@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -8,15 +9,19 @@ using MCT.PayrollAttendance.Services.Auth;
 
 namespace MCT.PayrollAttendance.Services.Payroll;
 
+/// <summary>
+/// Value is what applies on StartsOn, the day a save would start. CurrentValue is what applies until then.
+/// Upcoming is a change dated after StartsOn; saving replaces it.
+/// </summary>
 public sealed record SettingDto(
     SettingDefinition Definition,
     decimal Value,
-    decimal? UpcomingValue,
-    DateOnly? UpcomingFrom);
+    DateOnly StartsOn,
+    decimal CurrentValue,
+    decimal? UpcomingValue = null,
+    DateOnly? UpcomingFrom = null);
 
-public sealed record CompanySettingsDto(
-    DateOnly EarliestEffectiveDate,
-    IReadOnlyList<SettingDto> Settings);
+public sealed record CompanySettingsDto(RuleStarts Starts, IReadOnlyList<SettingDto> Settings);
 
 public sealed record PayrollItemDto(
     long ItemTypeId,
@@ -32,10 +37,11 @@ public sealed record PayrollItemDto(
     IReadOnlyList<long> EmployeeIds,
     string Status);
 
-public sealed record ContributionFrequencyDto(string Code, string Name, string Frequency);
+/// <summary>CurrentFrequency is what applies until the month a save would start in.</summary>
+public sealed record ContributionFrequencyDto(string Code, string Name, string Frequency, string CurrentFrequency);
 
 public sealed record CompanyItemsDto(
-    DateOnly EarliestEffectiveDate,
+    RuleStarts Starts,
     IReadOnlyList<PayrollItemDto> Items,
     IReadOnlyList<ContributionFrequencyDto> ContributionFrequencies);
 
@@ -48,9 +54,10 @@ public sealed record SaveItemRequest(
     decimal Amount,
     string Eligibility,
     bool IsTaxable,
-    DateOnly EffectiveFrom,
     DateOnly? EffectiveTo,
     IReadOnlyList<long> EmployeeIds);
+
+public sealed record ItemSaved(long ItemTypeId, DateOnly StartsOn);
 
 public sealed record ContributionRateInput(decimal SalaryFrom, string RateType, decimal EmployeeShare, decimal EmployerShare);
 
@@ -62,6 +69,7 @@ public sealed record ContributionRateVersion(string Type, DateOnly EffectiveFrom
 public sealed record TaxBracketVersion(DateOnly EffectiveFrom, bool IsDefault, IReadOnlyList<TaxBracketInput> Rows);
 
 public sealed record GovernmentRatesDto(
+    RuleStarts Starts,
     IReadOnlyList<ContributionRateVersion> Contributions,
     IReadOnlyList<TaxBracketVersion> TaxBrackets);
 
@@ -75,30 +83,40 @@ public sealed record ConfigurationHistoryDto(
     string? OldValues,
     string? NewValues);
 
+/// <remarks>
+/// Saves choose their own start date (see <see cref="RuleStarts"/>) and return it. Pass the date the user was shown as the
+/// expected start: if a payroll was approved since then, nothing is saved and the result is StartDateChanged.
+/// </remarks>
 public interface IPayrollConfigurationService
 {
     Task<ServiceResult<CompanySettingsDto>> GetSettingsAsync(string? sessionToken, long companyId, CancellationToken ct = default);
 
-    Task<ServiceResult<bool>> SaveSettingsAsync(
+    /// <summary>Returns the start date of each setting that changed. Empty when nothing did.</summary>
+    Task<ServiceResult<IReadOnlyDictionary<string, DateOnly>>> SaveSettingsAsync(
         string? sessionToken,
         long companyId,
         SettingSection section,
         IReadOnlyDictionary<string, decimal> values,
-        DateOnly effectiveFrom,
+        RuleStarts? expectedStarts = null,
         CancellationToken ct = default);
 
     Task<ServiceResult<CompanyItemsDto>> ListItemsAsync(string? sessionToken, long companyId, CancellationToken ct = default);
 
-    Task<ServiceResult<long>> SaveItemAsync(string? sessionToken, long companyId, SaveItemRequest request, CancellationToken ct = default);
+    Task<ServiceResult<ItemSaved>> SaveItemAsync(
+        string? sessionToken,
+        long companyId,
+        SaveItemRequest request,
+        DateOnly? expectedStart = null,
+        CancellationToken ct = default);
 
     Task<ServiceResult<bool>> StopItemAsync(string? sessionToken, long companyId, long itemTypeId, CancellationToken ct = default);
 
-    Task<ServiceResult<bool>> SaveContributionFrequencyAsync(
+    Task<ServiceResult<DateOnly>> SaveContributionFrequencyAsync(
         string? sessionToken,
         long companyId,
         string itemCode,
         string frequency,
-        DateOnly effectiveFrom,
+        DateOnly? expectedStart = null,
         CancellationToken ct = default);
 
     /// <summary>
@@ -107,19 +125,19 @@ public interface IPayrollConfigurationService
     /// </summary>
     Task<ServiceResult<GovernmentRatesDto>> GetGovernmentRatesAsync(string? sessionToken, long companyId, CancellationToken ct = default);
 
-    Task<ServiceResult<bool>> SaveContributionRatesAsync(
+    Task<ServiceResult<DateOnly>> SaveContributionRatesAsync(
         string? sessionToken,
         long companyId,
         string type,
-        DateOnly effectiveFrom,
         IReadOnlyList<ContributionRateInput> rows,
+        DateOnly? expectedStart = null,
         CancellationToken ct = default);
 
-    Task<ServiceResult<bool>> SaveTaxBracketsAsync(
+    Task<ServiceResult<DateOnly>> SaveTaxBracketsAsync(
         string? sessionToken,
         long companyId,
-        DateOnly effectiveFrom,
         IReadOnlyList<TaxBracketInput> rows,
+        DateOnly? expectedStart = null,
         CancellationToken ct = default);
 
     Task<ServiceResult<IReadOnlyList<HolidayDto>>> ListHolidaysAsync(string? sessionToken, long companyId, int year, CancellationToken ct = default);
@@ -158,7 +176,7 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
 
     private static readonly string[] Frequencies = ["EVERY_PERIOD", "FIRST_CUTOFF", "SECOND_CUTOFF"];
     private static readonly string[] CalcMethods = ["FIXED", "PERCENT_BASIC"];
-    private static readonly string[] Eligibilities = ["ALL", "MONTHLY", "DAILY", "SELECTED"];
+    private static readonly string[] Eligibilities = ["ALL", "SELECTED"];
     private static readonly string[] ContributionTypes = ["SSS", "PHILHEALTH", "PAGIBIG"];
 
     private readonly IAuthorizationService _authorizationService;
@@ -190,8 +208,9 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
 
         await using var db = _contextFactory();
         SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        RuleStarts starts = await RuleStarts.LoadAsync(db, companyId, history, Today, ct);
         SettingsSnapshot current = history.At(Today);
-        List<PayrollSettingEntity> upcoming = await db.PayrollSettings
+        List<PayrollSettingEntity> later = await db.PayrollSettings
             .AsNoTracking()
             .Where(s => s.CompanyId == companyId && s.EffectiveFrom > Today)
             .OrderBy(s => s.EffectiveFrom)
@@ -199,117 +218,113 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
 
         var settings = PayrollSettingCatalog.All.Select(def =>
         {
-            PayrollSettingEntity? next = upcoming.FirstOrDefault(u => u.SettingKey == def.Key);
+            DateOnly start = starts.For(def.Key);
+            PayrollSettingEntity? next = later.FirstOrDefault(u => u.SettingKey == def.Key && u.EffectiveFrom > start);
             return new SettingDto(
                 def,
+                history.At(start)[def.Key],
+                start,
                 current[def.Key],
                 next is null ? null : history.At(next.EffectiveFrom)[def.Key],
                 next?.EffectiveFrom);
         }).ToList();
 
-        return ServiceResult<CompanySettingsDto>.Ok(
-            new CompanySettingsDto(PaySchedule.ForDate(Today, history).Start, settings),
-            auth);
+        return ServiceResult<CompanySettingsDto>.Ok(new CompanySettingsDto(starts, settings), auth);
     }
 
-    public async Task<ServiceResult<bool>> SaveSettingsAsync(
+    public Task<ServiceResult<IReadOnlyDictionary<string, DateOnly>>> SaveSettingsAsync(
         string? sessionToken,
         long companyId,
         SettingSection section,
         IReadOnlyDictionary<string, decimal> values,
-        DateOnly effectiveFrom,
+        RuleStarts? expectedStarts = null,
         CancellationToken ct = default)
     {
-        AuthorizationResult auth = await AuthorizeCompanyAsync(sessionToken, companyId, Permission.ManageConfiguration, ct);
-        if (!auth.IsAllowed)
-        {
-            return ServiceResult<bool>.FromAuthorizationFailure(auth);
-        }
-
+        string? invalid = null;
         foreach (var (key, value) in values)
         {
             SettingDefinition? def = PayrollSettingCatalog.All.FirstOrDefault(d => d.Key == key && d.Section == section);
             if (def is null)
             {
-                return Invalid<bool>($"Unknown setting '{key}'.");
+                invalid = $"Unknown setting '{key}'.";
+                break;
             }
             if (value < def.Min || value > def.Max || (def.WholeNumber && value != Math.Truncate(value)))
             {
                 string kind = def.WholeNumber ? "a whole number" : "a number";
-                return Invalid<bool>($"{def.Label} must be {kind} from {def.Min:0.##} to {def.Max:0.##}.");
+                invalid = $"{def.Label} must be {kind} from {def.Min:0.##} to {def.Max:0.##}.";
+                break;
             }
         }
 
-        if (section == SettingSection.Schedule && effectiveFrom.Day != 1)
+        return ChangeRulesAsync<IReadOnlyDictionary<string, DateOnly>>(sessionToken, companyId, invalid, async (db, auth, history, starts, now) =>
         {
-            return Invalid<bool>("Schedule changes must start on the 1st of a month, so a cutoff is never split.");
-        }
-
-        await using var db = _contextFactory();
-        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
-        if (CheckEffectiveDate(effectiveFrom, history) is { } dateError)
-        {
-            return Invalid<bool>(dateError);
-        }
-
-        if (section == SettingSection.Schedule
-            && (await PayrollPeriodStore.LockedRangesAsync(db, companyId, ct)).Any(l => l.End >= effectiveFrom))
-        {
-            return Invalid<bool>("A payroll on or after this date is already approved. Choose a later month.");
-        }
-
-        SettingsSnapshot before = history.At(effectiveFrom);
-        List<KeyValuePair<string, decimal>> changes = values.Where(v => before[v.Key] != v.Value).ToList();
-        if (changes.Count == 0)
-        {
-            return ServiceResult<bool>.Ok(false, auth);
-        }
-
-        DateTimeOffset now = _timeProvider.GetUtcNow();
-        List<string> changedKeys = changes.Select(c => c.Key).ToList();
-        List<PayrollSettingEntity> rows = await db.PayrollSettings
-            .Where(s => s.CompanyId == companyId && changedKeys.Contains(s.SettingKey))
-            .ToListAsync(ct);
-
-        foreach (var (key, value) in changes)
-        {
-            List<PayrollSettingEntity> chain = rows.Where(r => r.SettingKey == key).ToList();
-            PayrollSettingEntity? row = chain.FirstOrDefault(r => r.EffectiveFrom == effectiveFrom);
-            if (row is null)
+            if (expectedStarts is not null && values.Keys.FirstOrDefault(k => expectedStarts.For(k) != starts.For(k)) is { } moved)
             {
-                row = new PayrollSettingEntity
+                return StartMoved<IReadOnlyDictionary<string, DateOnly>>(starts.For(moved));
+            }
+
+            List<string> keys = values.Keys.ToList();
+            List<PayrollSettingEntity> rows = await db.PayrollSettings
+                .Where(s => s.CompanyId == companyId && keys.Contains(s.SettingKey))
+                .ToListAsync(ct);
+
+            var saved = new Dictionary<string, DateOnly>();
+            foreach (var group in values.GroupBy(v => starts.For(v.Key)))
+            {
+                DateOnly start = group.Key;
+                SettingsSnapshot before = history.At(start);
+                var oldValues = new Dictionary<string, object?>();
+                var newValues = new Dictionary<string, object?>();
+                var replaced = new List<object>();
+                foreach (var (key, value) in group)
                 {
-                    CompanyId = companyId,
-                    SettingKey = key,
-                    Description = PayrollSettingCatalog.Get(key).Label,
-                    EffectiveFrom = effectiveFrom,
-                    CreatedAt = now
-                };
-                chain.Add(row);
-                db.PayrollSettings.Add(row);
-            }
-            row.SettingValue = value.ToString(CultureInfo.InvariantCulture);
+                    List<PayrollSettingEntity> chain = rows.Where(r => r.SettingKey == key).ToList();
+                    List<PayrollSettingEntity> later = chain.Where(r => r.EffectiveFrom > start).ToList();
+                    if (before[key] == value && later.Count == 0)
+                    {
+                        continue;
+                    }
 
-            chain.Sort((a, b) => a.EffectiveFrom.CompareTo(b.EffectiveFrom));
-            for (int i = 0; i < chain.Count; i++)
-            {
-                chain[i].EffectiveTo = i + 1 < chain.Count ? chain[i + 1].EffectiveFrom.AddDays(-1) : null;
-                chain[i].UpdatedAt = now;
-            }
-        }
+                    // What the user sees on the form is what applies from now on, so changes dated later are dropped.
+                    db.PayrollSettings.RemoveRange(later);
+                    replaced.AddRange(later.Select(r => new { key, value = r.SettingValue, effective_from = r.EffectiveFrom }));
+                    foreach (PayrollSettingEntity earlier in chain.Where(r => r.EffectiveFrom < start && (r.EffectiveTo is null || r.EffectiveTo >= start)))
+                    {
+                        earlier.EffectiveTo = start.AddDays(-1);
+                        earlier.UpdatedAt = now;
+                    }
 
-        AddAudit(
-            db,
-            auth,
-            companyId,
-            "UPDATE",
-            "payroll_settings",
-            null,
-            changes.ToDictionary(c => c.Key, c => (object?)before[c.Key]),
-            WithEffectiveDate(changes.ToDictionary(c => c.Key, c => (object?)c.Value), effectiveFrom),
-            now);
-        await db.SaveChangesAsync(ct);
-        return ServiceResult<bool>.Ok(true, auth);
+                    PayrollSettingEntity? row = chain.FirstOrDefault(r => r.EffectiveFrom == start);
+                    if (row is null)
+                    {
+                        row = new PayrollSettingEntity
+                        {
+                            CompanyId = companyId,
+                            SettingKey = key,
+                            Description = PayrollSettingCatalog.Get(key).Label,
+                            EffectiveFrom = start,
+                            CreatedAt = now
+                        };
+                        db.PayrollSettings.Add(row);
+                    }
+                    row.SettingValue = value.ToString(CultureInfo.InvariantCulture);
+                    row.EffectiveTo = null;
+                    row.UpdatedAt = now;
+
+                    saved[key] = start;
+                    oldValues[key] = before[key];
+                    newValues[key] = value;
+                }
+
+                if (newValues.Count > 0)
+                {
+                    AddAudit(db, auth, companyId, "UPDATE", "payroll_settings", null,
+                        WithReplaced(oldValues, replaced), WithEffectiveDate(newValues, start), now);
+                }
+            }
+            return ServiceResult<IReadOnlyDictionary<string, DateOnly>>.Ok(saved, auth);
+        }, ct);
     }
 
     public async Task<ServiceResult<CompanyItemsDto>> ListItemsAsync(
@@ -325,6 +340,7 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
 
         await using var db = _contextFactory();
         SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        RuleStarts starts = await RuleStarts.LoadAsync(db, companyId, history, Today, ct);
         List<PayrollItemRuleEntity> rules = await LoadRulesAsync(db, companyId, ct);
 
         List<PayrollItemDto> items = rules
@@ -332,13 +348,13 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
             .GroupBy(r => r.ItemTypeId)
             .Select(g =>
             {
-                PayrollItemRuleEntity rule = g.FirstOrDefault(r => IsEffective(r, Today))
-                    ?? g.Where(r => r.EffectiveFrom > Today).MinBy(r => r.EffectiveFrom)
+                // Show the version a save would replace, else the next one, else the last one it had.
+                PayrollItemRuleEntity rule = g.FirstOrDefault(r => IsEffective(r, starts.Cutoff))
+                    ?? g.Where(r => r.EffectiveFrom > starts.Cutoff).MinBy(r => r.EffectiveFrom)
                     ?? g.MaxBy(r => r.EffectiveFrom)!;
-                bool hasUpcoming = g.Any(r => r.EffectiveFrom > Today && r != rule);
-                string status = rule.EffectiveFrom > Today ? "Scheduled"
-                    : !IsEffective(rule, Today) ? "Ended"
-                    : hasUpcoming ? "Change scheduled"
+                bool activeNow = g.Any(r => IsEffective(r, Today));
+                string status = !activeNow ? (rule.EffectiveFrom > Today ? "Scheduled" : "Ended")
+                    : g.Any(r => r.EffectiveFrom > Today) ? "Change scheduled"
                     : "Active";
                 return new PayrollItemDto(
                     g.Key,
@@ -367,149 +383,126 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
             .Select(t => new ContributionFrequencyDto(
                 t.ItemCode,
                 t.ItemName,
-                rules.FirstOrDefault(r => r.ItemTypeId == t.ItemTypeId && IsEffective(r, Today))?.Frequency ?? t.Frequency))
+                FrequencyOn(t, starts.Month),
+                FrequencyOn(t, Today)))
             .ToList();
+        string FrequencyOn(PayrollItemTypeEntity type, DateOnly date) =>
+            rules.FirstOrDefault(r => r.ItemTypeId == type.ItemTypeId && IsEffective(r, date))?.Frequency ?? type.Frequency;
 
         return ServiceResult<CompanyItemsDto>.Ok(
-            new CompanyItemsDto(PaySchedule.ForDate(Today, history).Start, items, frequencies),
+            new CompanyItemsDto(starts, items, frequencies),
             auth);
     }
 
-    public async Task<ServiceResult<long>> SaveItemAsync(
+    public Task<ServiceResult<ItemSaved>> SaveItemAsync(
         string? sessionToken,
         long companyId,
         SaveItemRequest request,
+        DateOnly? expectedStart = null,
         CancellationToken ct = default)
     {
-        AuthorizationResult auth = await AuthorizeCompanyAsync(sessionToken, companyId, Permission.ManageConfiguration, ct);
-        if (!auth.IsAllowed)
-        {
-            return ServiceResult<long>.FromAuthorizationFailure(auth);
-        }
-
         string name = (request.Name ?? string.Empty).Trim();
-        if (name.Length is 0 or > 100)
-        {
-            return Invalid<long>("Name is required and must be 100 characters or fewer.");
-        }
-        if (!Frequencies.Contains(request.Frequency)
-            || !CalcMethods.Contains(request.CalcMethod)
-            || !Eligibilities.Contains(request.Eligibility))
-        {
-            return Invalid<long>("Choose a valid schedule, computation, and eligibility.");
-        }
-        if (request.Amount <= 0m || request.Amount > 10_000_000m)
-        {
-            return Invalid<long>("Amount must be greater than zero.");
-        }
-        if (request.CalcMethod == "PERCENT_BASIC" && request.Amount > 1m)
-        {
-            return Invalid<long>("A percentage cannot be more than 100% of basic pay.");
-        }
-        if (request.EffectiveTo < request.EffectiveFrom)
-        {
-            return Invalid<long>("The end date cannot be before the start date.");
-        }
-
         List<long> employeeIds = request.Eligibility == "SELECTED" ? request.EmployeeIds.Distinct().ToList() : [];
-        if (request.Eligibility == "SELECTED" && employeeIds.Count == 0)
-        {
-            return Invalid<long>("Select at least one employee.");
-        }
+        string? invalid =
+            name.Length is 0 or > 100 ? "Name is required and must be 100 characters or fewer."
+            : !Frequencies.Contains(request.Frequency)
+                || !CalcMethods.Contains(request.CalcMethod)
+                || !Eligibilities.Contains(request.Eligibility) ? "Choose a valid schedule, computation, and eligibility."
+            : request.Amount is <= 0m or > 10_000_000m ? "Amount must be greater than zero."
+            : request.CalcMethod == "PERCENT_BASIC" && request.Amount > 1m ? "A percentage cannot be more than 100% of basic pay."
+            : request.Eligibility == "SELECTED" && employeeIds.Count == 0 ? "Select at least one employee."
+            : null;
 
-        await using var db = _contextFactory();
-        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
-        if (CheckEffectiveDate(request.EffectiveFrom, history) is { } dateError)
+        return ChangeRulesAsync<ItemSaved>(sessionToken, companyId, invalid, async (db, auth, _, starts, now) =>
         {
-            return Invalid<long>(dateError);
-        }
-
-        if (employeeIds.Count > 0)
-        {
-            int found = await db.Employees.CountAsync(
-                e => employeeIds.Contains(e.EmployeeId)
-                    && e.CompanyId == companyId
-                    && e.Role == AuthRepository.RoleEmployee,
-                ct);
-            if (found != employeeIds.Count)
+            DateOnly start = starts.Cutoff;
+            if (expectedStart is { } shown && shown != start)
             {
-                return Invalid<long>("One or more selected employees do not belong to this company.");
+                return StartMoved<ItemSaved>(start);
             }
-        }
+            if (request.EffectiveTo < start)
+            {
+                return Invalid<ItemSaved>($"The end date cannot be before {DateText(start)}, the day this change starts.");
+            }
 
-        // Only this company's own types can match, so another company's category can never be read or edited here.
-        PayrollItemTypeEntity? type = null;
-        if (request.ItemTypeId is { } requestedId)
-        {
-            type = await db.PayrollItemTypes.FirstOrDefaultAsync(t => t.ItemTypeId == requestedId && t.CompanyId == companyId, ct);
+            if (employeeIds.Count > 0)
+            {
+                int found = await db.Employees.CountAsync(
+                    e => employeeIds.Contains(e.EmployeeId)
+                        && e.CompanyId == companyId
+                        && e.Role == AuthRepository.RoleEmployee,
+                    ct);
+                if (found != employeeIds.Count)
+                {
+                    return Invalid<ItemSaved>("One or more selected employees do not belong to this company.");
+                }
+            }
+
+            // Only this company's own types can match, so another company's category can never be read or edited here.
+            PayrollItemTypeEntity? type = null;
+            if (request.ItemTypeId is { } requestedId)
+            {
+                type = await db.PayrollItemTypes.FirstOrDefaultAsync(t => t.ItemTypeId == requestedId && t.CompanyId == companyId, ct);
+                if (type is null)
+                {
+                    return ServiceResult<ItemSaved>.Fail(ServiceErrorCode.NotFound, "This category was not found in the active company.");
+                }
+            }
+
+            long currentTypeId = type?.ItemTypeId ?? 0;
+            bool duplicate = await db.PayrollItemTypes.AnyAsync(
+                t => t.ItemTypeId != currentTypeId
+                    && (t.CompanyId == companyId || t.CompanyId == null)
+                    && t.ItemName.ToLower() == name.ToLower(),
+                ct);
+            if (duplicate)
+            {
+                return ServiceResult<ItemSaved>.Fail(ServiceErrorCode.Conflict, $"'{name}' already exists in this company.");
+            }
+
+            bool isNew = type is null;
+            string? oldName = type?.ItemName;
             if (type is null)
             {
-                return ServiceResult<long>.Fail(ServiceErrorCode.NotFound, "This category was not found in the active company.");
+                type = new PayrollItemTypeEntity
+                {
+                    CompanyId = companyId,
+                    ItemCode = $"C{companyId}_{Guid.NewGuid():N}",
+                    Category = request.IsEarning ? "EARNING" : "DEDUCTION",
+                    CreatedAt = now
+                };
+                db.PayrollItemTypes.Add(type);
             }
-        }
+            type.ItemName = name;
+            type.Frequency = request.Frequency;
+            type.UpdatedAt = now;
+            await db.SaveChangesAsync(ct);
 
-        long currentTypeId = type?.ItemTypeId ?? 0;
-        bool duplicate = await db.PayrollItemTypes.AnyAsync(
-            t => t.ItemTypeId != currentTypeId
-                && (t.CompanyId == companyId || t.CompanyId == null)
-                && t.ItemName.ToLower() == name.ToLower(),
-            ct);
-        if (duplicate)
-        {
-            return ServiceResult<long>.Fail(ServiceErrorCode.Conflict, $"'{name}' already exists in this company.");
-        }
-
-        DateTimeOffset now = _timeProvider.GetUtcNow();
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-
-        bool isNew = type is null;
-        string? oldName = type?.ItemName;
-        if (type is null)
-        {
-            type = new PayrollItemTypeEntity
+            var rule = new PayrollItemRuleEntity
             {
                 CompanyId = companyId,
-                ItemCode = $"C{companyId}_{Guid.NewGuid():N}",
-                Category = request.IsEarning ? "EARNING" : "DEDUCTION",
-                CreatedAt = now
+                ItemTypeId = type.ItemTypeId,
+                Frequency = request.Frequency,
+                CalcMethod = request.CalcMethod,
+                Amount = request.Amount,
+                Eligibility = request.Eligibility,
+                IsTaxable = !request.IsEarning || request.IsTaxable,
+                EffectiveFrom = start,
+                EffectiveTo = request.EffectiveTo,
+                CreatedAt = now,
+                UpdatedAt = now,
+                Employees = employeeIds.Select(id => new PayrollItemRuleEmployeeEntity { EmployeeId = id }).ToList()
             };
-            db.PayrollItemTypes.Add(type);
-        }
-        type.ItemName = name;
-        type.Frequency = request.Frequency;
-        type.UpdatedAt = now;
-        await db.SaveChangesAsync(ct);
+            var (previous, later) = await ReplaceRuleAsync(db, rule, now, ct);
+            Dictionary<string, object?>? old = previous is null && later.Count == 0
+                ? null
+                : WithReplaced(
+                    previous is null ? [] : Describe(previous, oldName ?? name),
+                    later.Select(r => (object)Describe(r, oldName ?? name)).ToList());
 
-        var rule = new PayrollItemRuleEntity
-        {
-            CompanyId = companyId,
-            ItemTypeId = type.ItemTypeId,
-            Frequency = request.Frequency,
-            CalcMethod = request.CalcMethod,
-            Amount = request.Amount,
-            Eligibility = request.Eligibility,
-            IsTaxable = !request.IsEarning || request.IsTaxable,
-            EffectiveFrom = request.EffectiveFrom,
-            EffectiveTo = request.EffectiveTo,
-            CreatedAt = now,
-            UpdatedAt = now,
-            Employees = employeeIds.Select(id => new PayrollItemRuleEmployeeEntity { EmployeeId = id }).ToList()
-        };
-        PayrollItemRuleEntity? previous = await ReplaceRuleAsync(db, rule, now, ct);
-
-        AddAudit(
-            db,
-            auth,
-            companyId,
-            isNew ? "CREATE" : "UPDATE",
-            "payroll_item_rules",
-            type.ItemTypeId,
-            previous is null ? null : Describe(previous, oldName ?? name),
-            Describe(rule, name),
-            now);
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
-        return ServiceResult<long>.Ok(type.ItemTypeId, auth);
+            AddAudit(db, auth, companyId, isNew ? "CREATE" : "UPDATE", "payroll_item_rules", type.ItemTypeId, old, Describe(rule, name), now);
+            return ServiceResult<ItemSaved>.Ok(new ItemSaved(type.ItemTypeId, start), auth);
+        }, ct);
     }
 
     public async Task<ServiceResult<bool>> StopItemAsync(
@@ -566,68 +559,58 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
         return ServiceResult<bool>.Ok(true, auth);
     }
 
-    public async Task<ServiceResult<bool>> SaveContributionFrequencyAsync(
+    public Task<ServiceResult<DateOnly>> SaveContributionFrequencyAsync(
         string? sessionToken,
         long companyId,
         string itemCode,
         string frequency,
-        DateOnly effectiveFrom,
+        DateOnly? expectedStart = null,
         CancellationToken ct = default)
     {
-        AuthorizationResult auth = await AuthorizeCompanyAsync(sessionToken, companyId, Permission.ManageConfiguration, ct);
-        if (!auth.IsAllowed)
+        string? invalid = PayrollItemCodes.Contributions.Contains(itemCode) && Frequencies.Contains(frequency)
+            ? null
+            : "Choose a valid contribution and schedule.";
+        return ChangeRulesAsync<DateOnly>(sessionToken, companyId, invalid, async (db, auth, _, starts, now) =>
         {
-            return ServiceResult<bool>.FromAuthorizationFailure(auth);
-        }
-        if (!PayrollItemCodes.Contributions.Contains(itemCode) || !Frequencies.Contains(frequency))
-        {
-            return Invalid<bool>("Choose a valid contribution and schedule.");
-        }
+            // On the 1st of a month, so a month is never deducted twice or skipped.
+            DateOnly start = starts.Month;
+            if (expectedStart is { } shown && shown != start)
+            {
+                return StartMoved<DateOnly>(start);
+            }
 
-        await using var db = _contextFactory();
-        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
-        if (CheckEffectiveDate(effectiveFrom, history) is { } dateError)
-        {
-            return Invalid<bool>(dateError);
-        }
-        if (effectiveFrom.Day != 1)
-        {
-            return Invalid<bool>("Contribution schedule changes must start on the 1st of a month, so a month is never deducted twice or skipped.");
-        }
+            PayrollItemTypeEntity? type = await db.PayrollItemTypes
+                .AsNoTracking()
+                .FirstOrDefaultAsync(t => t.ItemCode == itemCode && t.CompanyId == null, ct);
+            if (type is null)
+            {
+                return ServiceResult<DateOnly>.Fail(ServiceErrorCode.NotFound, $"Built-in payroll item {itemCode} is missing from the database.");
+            }
 
-        PayrollItemTypeEntity? type = await db.PayrollItemTypes
-            .AsNoTracking()
-            .FirstOrDefaultAsync(t => t.ItemCode == itemCode && t.CompanyId == null, ct);
-        if (type is null)
-        {
-            return ServiceResult<bool>.Fail(ServiceErrorCode.NotFound, $"Built-in payroll item {itemCode} is missing from the database.");
-        }
-
-        DateTimeOffset now = _timeProvider.GetUtcNow();
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var rule = new PayrollItemRuleEntity
-        {
-            CompanyId = companyId,
-            ItemTypeId = type.ItemTypeId,
-            Frequency = frequency,
-            EffectiveFrom = effectiveFrom,
-            CreatedAt = now,
-            UpdatedAt = now
-        };
-        PayrollItemRuleEntity? previous = await ReplaceRuleAsync(db, rule, now, ct);
-        AddAudit(
-            db,
-            auth,
-            companyId,
-            "UPDATE",
-            "payroll_item_rules",
-            type.ItemTypeId,
-            new Dictionary<string, object?> { ["name"] = type.ItemName, ["frequency"] = previous?.Frequency ?? type.Frequency },
-            WithEffectiveDate(new Dictionary<string, object?> { ["name"] = type.ItemName, ["frequency"] = frequency }, effectiveFrom),
-            now);
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
-        return ServiceResult<bool>.Ok(true, auth);
+            var rule = new PayrollItemRuleEntity
+            {
+                CompanyId = companyId,
+                ItemTypeId = type.ItemTypeId,
+                Frequency = frequency,
+                EffectiveFrom = start,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            var (previous, later) = await ReplaceRuleAsync(db, rule, now, ct);
+            AddAudit(
+                db,
+                auth,
+                companyId,
+                "UPDATE",
+                "payroll_item_rules",
+                type.ItemTypeId,
+                WithReplaced(
+                    new Dictionary<string, object?> { ["name"] = type.ItemName, ["frequency"] = previous?.Frequency ?? type.Frequency },
+                    later.Select(r => (object)new { frequency = r.Frequency, effective_from = r.EffectiveFrom }).ToList()),
+                WithEffectiveDate(new Dictionary<string, object?> { ["name"] = type.ItemName, ["frequency"] = frequency }, start),
+                now);
+            return ServiceResult<DateOnly>.Ok(start, auth);
+        }, ct);
     }
 
     public async Task<ServiceResult<GovernmentRatesDto>> GetGovernmentRatesAsync(
@@ -644,9 +627,11 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
         await using var db = _contextFactory();
         List<ContributionRateEntity> rates = await ContributionRatesFor(db, companyId).AsNoTracking().ToListAsync(ct);
         List<TaxBracketEntity> brackets = await TaxBracketsFor(db, companyId).AsNoTracking().ToListAsync(ct);
+        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
 
         return ServiceResult<GovernmentRatesDto>.Ok(
             new GovernmentRatesDto(
+                await RuleStarts.LoadAsync(db, companyId, history, Today, ct),
                 rates.GroupBy(r => (r.ContributionType, r.EffectiveFrom, IsDefault: r.CompanyId is null))
                     .OrderByDescending(g => g.Key.EffectiveFrom)
                     .Select(g => new ContributionRateVersion(
@@ -667,144 +652,132 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
             auth);
     }
 
-    public async Task<ServiceResult<bool>> SaveContributionRatesAsync(
+    public Task<ServiceResult<DateOnly>> SaveContributionRatesAsync(
         string? sessionToken,
         long companyId,
         string type,
-        DateOnly effectiveFrom,
         IReadOnlyList<ContributionRateInput> rows,
+        DateOnly? expectedStart = null,
         CancellationToken ct = default)
     {
-        AuthorizationResult auth = await AuthorizeCompanyAsync(sessionToken, companyId, Permission.ManageConfiguration, ct);
-        if (!auth.IsAllowed)
-        {
-            return ServiceResult<bool>.FromAuthorizationFailure(auth);
-        }
-        if (!ContributionTypes.Contains(type))
-        {
-            return Invalid<bool>("Choose SSS, PhilHealth, or Pag-IBIG.");
-        }
-        if (CheckGovernmentRows(effectiveFrom, rows.Select(r => r.SalaryFrom).ToList()) is { } error)
-        {
-            return Invalid<bool>(error);
-        }
-        if (rows.Any(r => r.RateType is not ("FIXED" or "PERCENT") || r.EmployeeShare < 0m || r.EmployerShare < 0m))
-        {
-            return Invalid<bool>("Shares cannot be negative.");
-        }
-        if (rows.Any(r => r.RateType == "PERCENT" && (r.EmployeeShare > 1m || r.EmployerShare > 1m)))
-        {
-            return Invalid<bool>("A percentage share cannot be more than 100%.");
-        }
+        string? invalid =
+            !ContributionTypes.Contains(type) ? "Choose SSS, PhilHealth, or Pag-IBIG."
+            : CheckRowStarts(rows.Select(r => r.SalaryFrom).ToList()) is { } error ? error
+            : rows.Any(r => r.RateType is not ("FIXED" or "PERCENT") || r.EmployeeShare < 0m || r.EmployerShare < 0m) ? "Shares cannot be negative."
+            : rows.Any(r => r.RateType == "PERCENT" && (r.EmployeeShare > 1m || r.EmployerShare > 1m)) ? "A percentage share cannot be more than 100%."
+            : null;
 
-        DateTimeOffset now = _timeProvider.GetUtcNow();
-        await using var db = _contextFactory();
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-
-        List<ContributionRateEntity> all = await ContributionRatesFor(db, companyId).Where(r => r.ContributionType == type).ToListAsync(ct);
-        List<ContributionRateEntity> existing = all.Where(r => r.CompanyId == companyId).ToList();
-        List<ContributionRateInput> old = RatesOn(all, effectiveFrom)
-            .OrderBy(r => r.SalaryFrom)
-            .Select(r => new ContributionRateInput(r.SalaryFrom, r.RateType, r.EmployeeShare, r.EmployerShare))
-            .ToList();
-
-        db.ContributionRates.RemoveRange(existing.Where(r => r.EffectiveFrom == effectiveFrom));
-        foreach (ContributionRateEntity row in existing.Where(r => r.EffectiveFrom < effectiveFrom && (r.EffectiveTo is null || r.EffectiveTo >= effectiveFrom)))
+        return ChangeRulesAsync<DateOnly>(sessionToken, companyId, invalid, async (db, auth, _, starts, now) =>
         {
-            row.EffectiveTo = effectiveFrom.AddDays(-1);
-            row.UpdatedAt = now;
-        }
-        DateOnly? effectiveTo = DayBeforeNext(existing.Select(r => r.EffectiveFrom), effectiveFrom);
-        for (int i = 0; i < rows.Count; i++)
-        {
-            db.ContributionRates.Add(new ContributionRateEntity
+            DateOnly start = starts.Cutoff;
+            if (expectedStart is { } shown && shown != start)
             {
-                CompanyId = companyId,
-                ContributionType = type,
-                SalaryFrom = rows[i].SalaryFrom,
-                SalaryTo = i + 1 < rows.Count ? rows[i + 1].SalaryFrom - 0.01m : null,
-                RateType = rows[i].RateType,
-                EmployeeShare = rows[i].EmployeeShare,
-                EmployerShare = rows[i].EmployerShare,
-                EffectiveFrom = effectiveFrom,
-                EffectiveTo = effectiveTo,
-                CreatedAt = now,
-                UpdatedAt = now
-            });
-        }
+                return StartMoved<DateOnly>(start);
+            }
 
-        AddAudit(db, auth, companyId, "UPDATE", "contribution_rates", null,
-            new Dictionary<string, object?> { ["type"] = type, ["rows"] = old },
-            WithEffectiveDate(new Dictionary<string, object?> { ["type"] = type, ["rows"] = rows }, effectiveFrom),
-            now);
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
-        return ServiceResult<bool>.Ok(true, auth);
+            List<ContributionRateEntity> all = await ContributionRatesFor(db, companyId).Where(r => r.ContributionType == type).ToListAsync(ct);
+            List<ContributionRateEntity> existing = all.Where(r => r.CompanyId == companyId).ToList();
+            static List<ContributionRateInput> Inputs(IEnumerable<ContributionRateEntity> source) => source
+                .OrderBy(r => r.SalaryFrom)
+                .Select(r => new ContributionRateInput(r.SalaryFrom, r.RateType, r.EmployeeShare, r.EmployerShare))
+                .ToList();
+            List<ContributionRateInput> old = Inputs(RatesOn(all, start));
+            List<object> later = existing.Where(r => r.EffectiveFrom > start)
+                .GroupBy(r => r.EffectiveFrom)
+                .Select(g => (object)new { effective_from = g.Key, rows = Inputs(g) })
+                .ToList();
+
+            db.ContributionRates.RemoveRange(existing.Where(r => r.EffectiveFrom >= start));
+            foreach (ContributionRateEntity row in existing.Where(r => r.EffectiveFrom < start && (r.EffectiveTo is null || r.EffectiveTo >= start)))
+            {
+                row.EffectiveTo = start.AddDays(-1);
+                row.UpdatedAt = now;
+            }
+            for (int i = 0; i < rows.Count; i++)
+            {
+                db.ContributionRates.Add(new ContributionRateEntity
+                {
+                    CompanyId = companyId,
+                    ContributionType = type,
+                    SalaryFrom = rows[i].SalaryFrom,
+                    SalaryTo = i + 1 < rows.Count ? rows[i + 1].SalaryFrom - 0.01m : null,
+                    RateType = rows[i].RateType,
+                    EmployeeShare = rows[i].EmployeeShare,
+                    EmployerShare = rows[i].EmployerShare,
+                    EffectiveFrom = start,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                });
+            }
+
+            AddAudit(db, auth, companyId, "UPDATE", "contribution_rates", null,
+                WithReplaced(new Dictionary<string, object?> { ["type"] = type, ["rows"] = old }, later),
+                WithEffectiveDate(new Dictionary<string, object?> { ["type"] = type, ["rows"] = rows }, start),
+                now);
+            return ServiceResult<DateOnly>.Ok(start, auth);
+        }, ct);
     }
 
-    public async Task<ServiceResult<bool>> SaveTaxBracketsAsync(
+    public Task<ServiceResult<DateOnly>> SaveTaxBracketsAsync(
         string? sessionToken,
         long companyId,
-        DateOnly effectiveFrom,
         IReadOnlyList<TaxBracketInput> rows,
+        DateOnly? expectedStart = null,
         CancellationToken ct = default)
     {
-        AuthorizationResult auth = await AuthorizeCompanyAsync(sessionToken, companyId, Permission.ManageConfiguration, ct);
-        if (!auth.IsAllowed)
-        {
-            return ServiceResult<bool>.FromAuthorizationFailure(auth);
-        }
-        if (CheckGovernmentRows(effectiveFrom, rows.Select(r => r.BracketFrom).ToList()) is { } error)
-        {
-            return Invalid<bool>(error);
-        }
-        if (rows.Any(r => r.BaseTax < 0m || r.Rate is < 0m or > 1m))
-        {
-            return Invalid<bool>("Base tax cannot be negative and the rate must be from 0% to 100%.");
-        }
+        string? invalid =
+            CheckRowStarts(rows.Select(r => r.BracketFrom).ToList()) is { } error ? error
+            : rows.Any(r => r.BaseTax < 0m || r.Rate is < 0m or > 1m) ? "Base tax cannot be negative and the rate must be from 0% to 100%."
+            : null;
 
-        DateTimeOffset now = _timeProvider.GetUtcNow();
-        await using var db = _contextFactory();
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-
-        List<TaxBracketEntity> all = await TaxBracketsFor(db, companyId).ToListAsync(ct);
-        List<TaxBracketEntity> existing = all.Where(b => b.CompanyId == companyId).ToList();
-        List<TaxBracketInput> old = BracketsOn(all, effectiveFrom)
-            .OrderBy(b => b.BracketFrom)
-            .Select(b => new TaxBracketInput(b.BracketFrom, b.BaseTax, b.Rate))
-            .ToList();
-
-        db.TaxBrackets.RemoveRange(existing.Where(b => b.EffectiveFrom == effectiveFrom));
-        foreach (TaxBracketEntity row in existing.Where(b => b.EffectiveFrom < effectiveFrom && (b.EffectiveTo is null || b.EffectiveTo >= effectiveFrom)))
+        return ChangeRulesAsync<DateOnly>(sessionToken, companyId, invalid, async (db, auth, _, starts, now) =>
         {
-            row.EffectiveTo = effectiveFrom.AddDays(-1);
-            row.UpdatedAt = now;
-        }
-        DateOnly? effectiveTo = DayBeforeNext(existing.Select(b => b.EffectiveFrom), effectiveFrom);
-        for (int i = 0; i < rows.Count; i++)
-        {
-            db.TaxBrackets.Add(new TaxBracketEntity
+            DateOnly start = starts.Cutoff;
+            if (expectedStart is { } shown && shown != start)
             {
-                CompanyId = companyId,
-                PayBasis = "SEMI_MONTHLY",
-                BracketFrom = rows[i].BracketFrom,
-                BracketTo = i + 1 < rows.Count ? rows[i + 1].BracketFrom - 0.01m : null,
-                BaseTax = rows[i].BaseTax,
-                Rate = rows[i].Rate,
-                EffectiveFrom = effectiveFrom,
-                EffectiveTo = effectiveTo,
-                CreatedAt = now,
-                UpdatedAt = now
-            });
-        }
+                return StartMoved<DateOnly>(start);
+            }
 
-        AddAudit(db, auth, companyId, "UPDATE", "tax_brackets", null,
-            new Dictionary<string, object?> { ["rows"] = old },
-            WithEffectiveDate(new Dictionary<string, object?> { ["rows"] = rows }, effectiveFrom),
-            now);
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
-        return ServiceResult<bool>.Ok(true, auth);
+            List<TaxBracketEntity> all = await TaxBracketsFor(db, companyId).ToListAsync(ct);
+            List<TaxBracketEntity> existing = all.Where(b => b.CompanyId == companyId).ToList();
+            static List<TaxBracketInput> Inputs(IEnumerable<TaxBracketEntity> source) => source
+                .OrderBy(b => b.BracketFrom)
+                .Select(b => new TaxBracketInput(b.BracketFrom, b.BaseTax, b.Rate))
+                .ToList();
+            List<TaxBracketInput> old = Inputs(BracketsOn(all, start));
+            List<object> later = existing.Where(b => b.EffectiveFrom > start)
+                .GroupBy(b => b.EffectiveFrom)
+                .Select(g => (object)new { effective_from = g.Key, rows = Inputs(g) })
+                .ToList();
+
+            db.TaxBrackets.RemoveRange(existing.Where(b => b.EffectiveFrom >= start));
+            foreach (TaxBracketEntity row in existing.Where(b => b.EffectiveFrom < start && (b.EffectiveTo is null || b.EffectiveTo >= start)))
+            {
+                row.EffectiveTo = start.AddDays(-1);
+                row.UpdatedAt = now;
+            }
+            for (int i = 0; i < rows.Count; i++)
+            {
+                db.TaxBrackets.Add(new TaxBracketEntity
+                {
+                    CompanyId = companyId,
+                    PayBasis = "SEMI_MONTHLY",
+                    BracketFrom = rows[i].BracketFrom,
+                    BracketTo = i + 1 < rows.Count ? rows[i + 1].BracketFrom - 0.01m : null,
+                    BaseTax = rows[i].BaseTax,
+                    Rate = rows[i].Rate,
+                    EffectiveFrom = start,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                });
+            }
+
+            AddAudit(db, auth, companyId, "UPDATE", "tax_brackets", null,
+                WithReplaced(new Dictionary<string, object?> { ["rows"] = old }, later),
+                WithEffectiveDate(new Dictionary<string, object?> { ["rows"] = rows }, start),
+                now);
+            return ServiceResult<DateOnly>.Ok(start, auth);
+        }, ct);
     }
 
     public async Task<ServiceResult<IReadOnlyList<HolidayDto>>> ListHolidaysAsync(
@@ -1064,21 +1037,59 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
     private static ServiceResult<T> Invalid<T>(string message) =>
         ServiceResult<T>.Fail(ServiceErrorCode.ValidationError, message);
 
-    private string? CheckEffectiveDate(DateOnly effectiveFrom, SettingHistory history)
+    private delegate Task<ServiceResult<T>> RuleChange<T>(
+        PayrollDbContext db,
+        AuthorizationResult auth,
+        SettingHistory history,
+        RuleStarts starts,
+        DateTimeOffset now);
+
+    /// <summary>
+    /// Checks permission, works out the start dates, and saves in one serializable transaction, so a payroll approved at the
+    /// same moment cannot end up inside the change.
+    /// </summary>
+    private async Task<ServiceResult<T>> ChangeRulesAsync<T>(
+        string? sessionToken,
+        long companyId,
+        string? invalid,
+        RuleChange<T> change,
+        CancellationToken ct)
     {
-        DateOnly earliest = PaySchedule.ForDate(Today, history).Start;
-        return effectiveFrom < earliest
-            ? $"The effective date cannot be before {earliest:MMM d, yyyy}, the start of the current cutoff. Earlier payrolls keep their original rules."
-            : null;
+        AuthorizationResult auth = await AuthorizeCompanyAsync(sessionToken, companyId, Permission.ManageConfiguration, ct);
+        if (!auth.IsAllowed)
+        {
+            return ServiceResult<T>.FromAuthorizationFailure(auth);
+        }
+        if (invalid is not null)
+        {
+            return Invalid<T>(invalid);
+        }
+
+        return await ConcurrentWrite.RunAsync(async () =>
+        {
+            await using var db = _contextFactory();
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+            RuleStarts starts = await RuleStarts.LoadAsync(db, companyId, history, Today, ct);
+            ServiceResult<T> result = await change(db, auth, history, starts, _timeProvider.GetUtcNow());
+            if (result.IsSuccess)
+            {
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
+            return result;
+        });
     }
 
-    private string? CheckGovernmentRows(DateOnly effectiveFrom, IReadOnlyList<decimal> starts)
+    private static ServiceResult<T> StartMoved<T>(DateOnly start) =>
+        ServiceResult<T>.Fail(
+            ServiceErrorCode.StartDateChanged,
+            $"A payroll was approved while you were editing, so this change would now start on {DateText(start)}. Nothing was saved. Check it and save again.");
+
+    private static string DateText(DateOnly date) => date.ToString("MMM d, yyyy", CultureInfo.InvariantCulture);
+
+    private static string? CheckRowStarts(IReadOnlyList<decimal> starts)
     {
-        var monthStart = new DateOnly(Today.Year, Today.Month, 1);
-        if (effectiveFrom < monthStart)
-        {
-            return $"The effective date cannot be before {monthStart:MMM d, yyyy}. Earlier payrolls keep their original rates.";
-        }
         if (starts.Count == 0 || starts[0] != 0m)
         {
             return "The first row must start at 0.";
@@ -1091,12 +1102,6 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
             }
         }
         return null;
-    }
-
-    private static DateOnly? DayBeforeNext(IEnumerable<DateOnly> existingStarts, DateOnly effectiveFrom)
-    {
-        List<DateOnly> later = existingStarts.Where(d => d > effectiveFrom).ToList();
-        return later.Count == 0 ? null : later.Min().AddDays(-1);
     }
 
     private static IQueryable<ContributionRateEntity> ContributionRatesFor(PayrollDbContext db, long companyId) =>
@@ -1132,8 +1137,8 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
             .Where(r => r.CompanyId == companyId && (r.ItemType.CompanyId == null || r.ItemType.CompanyId == companyId))
             .ToListAsync(ct);
 
-    /// <summary>Adds a new version, ending the one before it and dropping versions scheduled on or after its start.</summary>
-    private static async Task<PayrollItemRuleEntity?> ReplaceRuleAsync(
+    /// <summary>Adds a new version, ending the one before it and dropping versions dated on or after its start. Returns both kinds.</summary>
+    private static async Task<(PayrollItemRuleEntity? Previous, List<PayrollItemRuleEntity> Later)> ReplaceRuleAsync(
         PayrollDbContext db,
         PayrollItemRuleEntity rule,
         DateTimeOffset now,
@@ -1153,7 +1158,7 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
         }
         await db.SaveChangesAsync(ct);
         db.PayrollItemRules.Add(rule);
-        return previous;
+        return (previous, existing.Where(r => r.EffectiveFrom > rule.EffectiveFrom).ToList());
     }
 
     private static Dictionary<string, object?> Describe(PayrollItemRuleEntity rule, string name) => new()
@@ -1171,6 +1176,16 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
     private static Dictionary<string, object?> WithEffectiveDate(Dictionary<string, object?> values, DateOnly effectiveFrom)
     {
         values["effective_from"] = effectiveFrom;
+        return values;
+    }
+
+    /// <summary>Notes the versions dated later that a save removed.</summary>
+    private static Dictionary<string, object?> WithReplaced(Dictionary<string, object?> values, IReadOnlyList<object> replaced)
+    {
+        if (replaced.Count > 0)
+        {
+            values["replaced_later_changes"] = replaced;
+        }
         return values;
     }
 

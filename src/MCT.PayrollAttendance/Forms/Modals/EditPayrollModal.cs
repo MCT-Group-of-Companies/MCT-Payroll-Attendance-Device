@@ -11,7 +11,6 @@ public class EditPayrollModal : BaseModalForm
 {
     private readonly PayrollSheet _sheet;
     private readonly PayrollRow _row;
-    private readonly bool _isDaily;
     private readonly AppTextBox _txtOvertime;
     private readonly AppTextBox _txtAttendance;
     private readonly AppTextBox _txtBonus;
@@ -23,7 +22,6 @@ public class EditPayrollModal : BaseModalForm
     {
         _sheet = sheet;
         _row = row;
-        _isDaily = row.Employee.SalaryType == "DAILY";
         bool canEdit = sheet.Preview is not null;
         Size = new Size(canEdit ? 860 : 520, 680);
 
@@ -44,15 +42,13 @@ public class EditPayrollModal : BaseModalForm
         body.Controls.Add(_breakdown);
         if (canEdit)
         {
-            (Control, Control?)[] fields = _isDaily
-                ? [(_txtOvertime, null), (_txtAttendance, null), (_txtBonus, null), (_txtAdvanceDays, null), (_txtRemarks, null)]
-                : [(_txtOvertime, null), (_txtAttendance, null), (_txtBonus, null), (_txtRemarks, null)];
             Label hint = UiKit.Text("Leave a box empty to use the automatic amount.",
                 AppTheme.Typography.CreateFont(9f, FontStyle.Regular), AppTheme.Colors.TextMuted);
             hint.Dock = DockStyle.Top;
             hint.Height = 26;
             var left = new Panel { Dock = DockStyle.Left, Width = 370, AutoScroll = true, Padding = new Padding(0, 0, 24, 0), BackColor = AppTheme.Colors.SurfaceModal };
-            left.Controls.Add(UiKit.FormGrid(fields));
+            left.Controls.Add(UiKit.FormGrid(
+                (_txtOvertime, null), (_txtAttendance, null), (_txtBonus, null), (_txtAdvanceDays, null), (_txtRemarks, null)));
             left.Controls.Add(hint);
             body.Controls.Add(left);
             foreach (AppTextBox box in new[] { _txtOvertime, _txtAttendance, _txtBonus, _txtAdvanceDays })
@@ -108,7 +104,7 @@ public class EditPayrollModal : BaseModalForm
         decimal? overtime = Read(_txtOvertime);
         decimal? attendance = Read(_txtAttendance);
         decimal? bonus = Read(_txtBonus);
-        decimal days = _isDaily ? Read(_txtAdvanceDays, whole: true) ?? 0m : 0m;
+        decimal days = Read(_txtAdvanceDays, whole: true) ?? 0m;
         return valid
             ? new PayrollAdjustments(overtime, attendance, bonus ?? 0m, (int)Math.Min(days, 31m), _txtRemarks.Text.Trim())
             : null;

@@ -8,7 +8,6 @@ namespace MCT.PayrollAttendance.Services.Payroll;
 public enum SettingSection
 {
     Salary,
-    Schedule,
     Attendance,
     Premium
 }
@@ -37,20 +36,12 @@ public sealed record SettingDefinition(
 public static class PayrollSettingCatalog
 {
     public const string WorkingDaysPerMonth = "working_days_per_month";
-    public const string HoursPerDay = "hours_per_day";
     public const string FirstCutoffEndDay = "first_cutoff_end_day";
-    public const string FirstPayDelayDays = "first_pay_delay_days";
-    public const string SecondPayDelayDays = "second_pay_delay_days";
-    public const string MoveWeekendPayToFriday = "move_weekend_pay_to_friday";
     public const string OvertimeMultiplier = "overtime_multiplier";
     public const string OvertimeMinimumMinutes = "overtime_minimum_minutes";
     public const string GracePeriodMinutes = "grace_period_minutes";
     public const string LateMultiplier = "late_multiplier";
     public const string UndertimeMultiplier = "undertime_multiplier";
-    public const string ShiftStart = "shift_start";
-    public const string ShiftEnd = "shift_end";
-    public const string BreakStart = "break_start";
-    public const string BreakMinutes = "break_minutes";
     public const string RegularHolidayMultiplier = "regular_holiday_multiplier";
     public const string SpecialHolidayMultiplier = "special_holiday_multiplier";
     public const string RestDayMultiplier = "rest_day_multiplier";
@@ -65,19 +56,10 @@ public static class PayrollSettingCatalog
 
     public static IReadOnlyList<SettingDefinition> All { get; } =
     [
-        new(WorkingDaysPerMonth, SettingSection.Salary, "Working days per month",
-            "Daily rate = monthly salary ÷ this number. Common values: 22, 26, or 26.0833 (313 ÷ 12).", 22m, 1m, 31m),
-        new(HoursPerDay, SettingSection.Salary, "Working hours per day",
-            "Hourly rate = daily rate ÷ this number.", 8m, 1m, 24m),
-
-        new(FirstCutoffEndDay, SettingSection.Schedule, "First cutoff ends on day",
-            "First cutoff runs from the 1st to this day. The second runs from the next day to month end.", 15m, 5m, 25m, true),
-        new(FirstPayDelayDays, SettingSection.Schedule, "First cutoff: days until payday",
-            "Days after the cutoff ends when salary is released. 0 = same day.", 0m, 0m, 15m, true),
-        new(SecondPayDelayDays, SettingSection.Schedule, "Second cutoff: days until payday",
-            "Days after month end when salary is released. 0 = last day of the month.", 0m, 0m, 15m, true),
-        new(MoveWeekendPayToFriday, SettingSection.Schedule, "Move weekend paydays to Friday",
-            "Release salary on the Friday before when payday is a Saturday or Sunday.", 0m, 0m, 1m, true, SettingKind.YesNo),
+        new(WorkingDaysPerMonth, SettingSection.Salary, "Working days per month (for contributions)",
+            "Daily rate x this number = the monthly salary used for SSS, PhilHealth, and Pag-IBIG. Common values: 22, 26, or 26.0833 (313 ÷ 12).", 22m, 1m, 31m),
+        new(FirstCutoffEndDay, SettingSection.Salary, "First cutoff ends on day",
+            "First cutoff runs from the 1st to this day. The second runs from the next day to month end. Salary is paid on the last day of each cutoff.", 15m, 5m, 25m, true),
 
         new(OvertimeMultiplier, SettingSection.Attendance, "Overtime rate multiplier",
             "1.25 pays 125% of the hourly rate.", 1.25m, 1m, 5m),
@@ -89,10 +71,6 @@ public static class PayrollSettingCatalog
             "1 deducts the exact time lost. 0 turns the deduction off.", 1m, 0m, 5m),
         new(UndertimeMultiplier, SettingSection.Attendance, "Undertime deduction multiplier",
             "1 deducts the exact time lost. 0 turns the deduction off.", 1m, 0m, 5m),
-        Time(ShiftStart, SettingSection.Attendance, "Shift starts", "Clocking in after this is late.", 8 * 60),
-        Time(ShiftEnd, SettingSection.Attendance, "Shift ends", "Time after this is overtime. For a night shift, enter the time the next morning.", 17 * 60),
-        Time(BreakStart, SettingSection.Attendance, "Break starts", "Start of the unpaid meal break.", 12 * 60),
-        new(BreakMinutes, SettingSection.Attendance, "Break length (minutes)", "0 = no unpaid break.", 60m, 0m, 180m, true),
 
         new(RegularHolidayMultiplier, SettingSection.Premium, "Regular holiday worked",
             "1 = normal pay. 2 = double pay.", 1m, 1m, 5m),
@@ -106,9 +84,9 @@ public static class PayrollSettingCatalog
             "Used when the holiday falls on the employee's rest day.", 1.30m, 1m, 5m),
         new(PremiumOvertimeMultiplier, SettingSection.Premium, "Overtime on a premium day",
             "Multiplies the premium day's hourly rate. Only used on days that pay more than normal.", 1.30m, 1m, 5m),
-        new(PayUnworkedRegularHoliday, SettingSection.Premium, "Pay daily staff for unworked regular holidays",
+        new(PayUnworkedRegularHoliday, SettingSection.Premium, "Pay for unworked regular holidays",
             "One day's pay if they worked at least one day in the cutoff.", 1m, 0m, 1m, true, SettingKind.YesNo),
-        new(PayUnworkedSpecialHoliday, SettingSection.Premium, "Pay daily staff for unworked special holidays",
+        new(PayUnworkedSpecialHoliday, SettingSection.Premium, "Pay for unworked special holidays",
             "One day's pay if they worked at least one day in the cutoff.", 0m, 0m, 1m, true, SettingKind.YesNo),
         new(NightDifferentialRate, SettingSection.Premium, "Night differential",
             "0.10 adds 10% of the hourly rate for each night hour. 0 = none.", 0.10m, 0m, 1m),
@@ -175,32 +153,20 @@ public sealed record PayrollPeriod(DateOnly Start, DateOnly End, DateOnly PayDat
 
 public static class PaySchedule
 {
-    /// <summary>Finds the cutoff containing a date, using the schedule in effect on the 1st of that month.</summary>
+    /// <summary>Finds the cutoff containing a date, using the schedule in effect on the 1st of that month. Payday is its last day.</summary>
     public static PayrollPeriod ForDate(DateOnly date, SettingHistory history)
     {
         var monthStart = new DateOnly(date.Year, date.Month, 1);
-        SettingsSnapshot s = history.At(monthStart);
-        var firstEnd = monthStart.AddDays((int)s[PayrollSettingCatalog.FirstCutoffEndDay] - 1);
-        bool isFirst = date <= firstEnd;
+        var firstEnd = monthStart.AddDays((int)history.At(monthStart)[PayrollSettingCatalog.FirstCutoffEndDay] - 1);
+        return date <= firstEnd
+            ? new PayrollPeriod(monthStart, firstEnd, firstEnd, 1)
+            : SecondHalf(firstEnd.AddDays(1), monthStart.AddMonths(1).AddDays(-1));
 
-        DateOnly start = isFirst ? monthStart : firstEnd.AddDays(1);
-        DateOnly end = isFirst ? firstEnd : monthStart.AddMonths(1).AddDays(-1);
-        DateOnly payDate = end.AddDays((int)s[isFirst
-            ? PayrollSettingCatalog.FirstPayDelayDays
-            : PayrollSettingCatalog.SecondPayDelayDays]);
-
-        if (s[PayrollSettingCatalog.MoveWeekendPayToFriday] == 1m)
-        {
-            payDate = payDate.DayOfWeek switch
-            {
-                DayOfWeek.Saturday => payDate.AddDays(-1),
-                DayOfWeek.Sunday => payDate.AddDays(-2),
-                _ => payDate
-            };
-        }
-
-        return new PayrollPeriod(start, end, payDate, isFirst ? 1 : 2);
+        static PayrollPeriod SecondHalf(DateOnly start, DateOnly end) => new(start, end, end, 2);
     }
+
+    /// <summary>The settings a date is computed with: those in effect on the first day of its cutoff.</summary>
+    public static SettingsSnapshot SettingsFor(DateOnly date, SettingHistory history) => history.At(ForDate(date, history).Start);
 }
 
 public static class PayrollItemCodes

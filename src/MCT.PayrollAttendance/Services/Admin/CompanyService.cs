@@ -132,7 +132,8 @@ public sealed class CompanyService : ICompanyService
             CompanyName = normalized,
             IsActive = isActive,
             CreatedAt = now,
-            UpdatedAt = now
+            UpdatedAt = now,
+            Shifts = [ShiftEntity.First(now)]
         };
 
         try

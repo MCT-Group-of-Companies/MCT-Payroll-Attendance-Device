@@ -19,13 +19,13 @@ public class DbContextModelTests
     }
 
     [Fact]
-    public void PayrollDbContext_Builds24EntitySchemaWithSupabaseAuthLinkAndNoPasswordHash()
+    public void PayrollDbContext_Builds25EntitySchemaWithSupabaseAuthLinkAndNoPasswordHash()
     {
         using var db = CreateDesignTimeContext();
         var entityTypes = db.Model.GetEntityTypes().ToList();
         var tableNames = entityTypes.Select(e => e.GetTableName()).ToHashSet(StringComparer.Ordinal);
 
-        Assert.Equal(24, entityTypes.Count);
+        Assert.Equal(25, entityTypes.Count);
 
         // Dropped tables must not exist
         Assert.DoesNotContain("users", tableNames);
@@ -42,6 +42,7 @@ public class DbContextModelTests
         Assert.Contains("auth_sessions", tableNames);
         Assert.Contains("attendance", tableNames);
         Assert.Contains("payrolls", tableNames);
+        Assert.Contains("shifts", tableNames);
         Assert.Contains("audit_logs", tableNames);
 
         // Employees dropped password_hash and added auth_user_id
@@ -162,6 +163,7 @@ public class DbContextModelTests
                 ("payroll_periods", "company_id", DeleteBehavior.SetNull),
                 ("payroll_settings", "company_id", DeleteBehavior.Cascade),
                 ("payrolls", "company_id", DeleteBehavior.Cascade),
+                ("shifts", "company_id", DeleteBehavior.Cascade),
                 ("tax_brackets", "company_id", DeleteBehavior.Cascade),
             },
             companyFks);

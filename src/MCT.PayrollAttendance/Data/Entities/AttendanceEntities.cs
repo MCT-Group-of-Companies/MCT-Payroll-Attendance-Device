@@ -115,6 +115,21 @@ public class AttendanceEntity
     [Column("late_minutes")]
     public int LateMinutes { get; set; }
 
+    [Column("night_minutes")]
+    public int NightMinutes { get; set; }
+
+    [Column("am_in")]
+    public TimeOnly? AmIn { get; set; }
+
+    [Column("am_out")]
+    public TimeOnly? AmOut { get; set; }
+
+    [Column("pm_in")]
+    public TimeOnly? PmIn { get; set; }
+
+    [Column("pm_out")]
+    public TimeOnly? PmOut { get; set; }
+
     [Column("import_id")]
     public long? ImportId { get; set; }
 

@@ -3,12 +3,13 @@ using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Auth;
 using MCT.PayrollAttendance.Services.Operations;
 
 namespace MCT.PayrollAttendance.Forms.Modals;
 
 /// <summary>
-/// Employee Attendance Details modal matching Figma FINAL UI, backed by AttendanceStore.
+/// Employee Attendance Details modal matching Figma FINAL UI, showing the active company's saved attendance.
 /// </summary>
 public class EmployeeAttendanceModal : BaseModalForm
 {
@@ -26,19 +27,18 @@ public class EmployeeAttendanceModal : BaseModalForm
     private string _statusFilter = "All";
 
     public EmployeeAttendanceModal(
-        string initials = "BB",
-        string name = "Bernadette Balagot",
-        string company = "MCT Hotel",
-        string role = "Supervisor",
-        string empId = "EMP-2026-001")
+        string initials,
+        string name,
+        string company,
+        string role,
+        string empId)
     {
         Size = new Size(774, 683);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var companyRecords = CompanyScopeLoader.LoadActiveCompanyAttendanceSync();
         _employeeRecords = companyRecords
-            .Where(r => r.EmployeeId.Equals(empId, StringComparison.OrdinalIgnoreCase)
-                        || r.EmployeeName.Equals(name, StringComparison.OrdinalIgnoreCase))
+            .Where(r => r.EmployeeId.Equals(empId, StringComparison.OrdinalIgnoreCase))
             .ToList();
         var summary = CompanyScopeLoader.ComputeAttendanceSummary(_employeeRecords);
 
@@ -86,15 +86,13 @@ public class EmployeeAttendanceModal : BaseModalForm
         };
         btnViewDetails.Click += (_, _) =>
         {
-            var emp = EmployeeDirectoryService.CreateDefaultEmployees()
-                .FirstOrDefault(e =>
-                    e.EmployeeId.Equals(empId, StringComparison.OrdinalIgnoreCase) ||
-                    e.FullName.Equals(name, StringComparison.OrdinalIgnoreCase));
-
-            using var view = emp is not null
-                ? new ViewDetailsModal(emp.Initials, emp.FullName, emp.Company, emp.Email, emp.Phone, $"₱{emp.BasicSalary:N0}", emp.WorkingDays)
-                : new ViewDetailsModal(initials, name, company);
-            view.ShowDialog(this);
+            var emp = CompanyScopeLoader.LoadActiveCompanyEmployeesSync(Permission.ManageEmployees, this)
+                .FirstOrDefault(e => e.EmployeeId.Equals(empId, StringComparison.OrdinalIgnoreCase));
+            if (emp is not null)
+            {
+                using var view = new ViewDetailsModal(emp);
+                view.ShowDialog(this);
+            }
         };
 
         var lblEmpId = new Label
@@ -183,7 +181,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         };
         AddSummaryColumn(summaryBox, 16, "Total Present Days", $"{summary.PresentDays} {(summary.PresentDays == 1 ? "day" : "days")}");
         AddSummaryColumn(summaryBox, 259, "Total Absent Days", $"{summary.AbsentDays} {(summary.AbsentDays == 1 ? "Day" : "Days")}");
-        AddSummaryColumn(summaryBox, 502, "Total Leave Days", $"{summary.LeaveDays} {(summary.LeaveDays == 1 ? "Day" : "Days")}");
+        AddSummaryColumn(summaryBox, 502, "Total Late Days", $"{summary.LateDays} {(summary.LateDays == 1 ? "Day" : "Days")}");
 
         string periodText = _employeeRecords.Count > 0
             ? _employeeRecords[0].Date.ToString("MMMM yyyy")
@@ -216,7 +214,7 @@ public class EmployeeAttendanceModal : BaseModalForm
             Size = new Size(146, 40),
             Location = new Point(606, 444)
         };
-        filterDropdown.SetItems(["All", "Early", "Late", "Absent"], "All");
+        filterDropdown.SetItems(["All", "Early", "Late", "Half Day", "Absent", "Unconfirmed"], "All");
         filterDropdown.SelectedItemChanged += (_, val) =>
         {
             _statusFilter = val;
@@ -233,7 +231,7 @@ public class EmployeeAttendanceModal : BaseModalForm
             new AntdUI.Column("Date", "Start Date", AntdUI.ColumnAlign.Left) { Width = "22%", Ellipsis = true },
             new AntdUI.Column("Clock", "Clock in - Clock Out", AntdUI.ColumnAlign.Left) { Ellipsis = true },
             new AntdUI.Column("Overtime", "Overtime", AntdUI.ColumnAlign.Left) { Width = "16%", Ellipsis = true },
-            new AntdUI.Column("Location", "Location", AntdUI.ColumnAlign.Left) { Width = "18%", Ellipsis = true },
+            new AntdUI.Column("Location", "Remarks", AntdUI.ColumnAlign.Left) { Width = "18%", Ellipsis = true },
             new AntdUI.Column("Status", "Status", AntdUI.ColumnAlign.Center) { Width = "16%" }
         ];
 
@@ -267,27 +265,15 @@ public class EmployeeAttendanceModal : BaseModalForm
 
     private void ExportEmployeeCsv(string employeeName)
     {
-        using var dialog = new SaveFileDialog
-        {
-            Title = "Export Employee Attendance CSV",
-            Filter = "CSV files (*.csv)|*.csv",
-            FileName = $"{employeeName.Replace(' ', '_')}_attendance_{DateTime.Today:yyyyMMdd}.csv"
-        };
-
-        if (dialog.ShowDialog(this) != DialogResult.OK)
-        {
-            return;
-        }
-
         var sb = new StringBuilder();
-        sb.AppendLine("EmployeeId,Name,Company,Role,Date,AmIn,AmOut,PmIn,PmOut,OvertimeMinutes,LateMinutes,WorkedHours,Location,Status");
+        sb.AppendLine("EmployeeId,Name,Company,Role,Date,AmIn,AmOut,PmIn,PmOut,OvertimeMinutes,LateMinutes,WorkedHours,Remarks,Status");
         foreach (var r in _employeeRecords)
         {
             sb.AppendLine(string.Join(",",
-                Escape(r.EmployeeId),
-                Escape(r.EmployeeName),
-                Escape(r.Company),
-                Escape(r.Role),
+                UiKit.Csv(r.EmployeeId),
+                UiKit.Csv(r.EmployeeName),
+                UiKit.Csv(r.Company),
+                UiKit.Csv(r.Role),
                 r.Date.ToString("yyyy-MM-dd"),
                 r.AmIn?.ToString(@"hh\:mm") ?? "",
                 r.AmOut?.ToString(@"hh\:mm") ?? "",
@@ -296,15 +282,12 @@ public class EmployeeAttendanceModal : BaseModalForm
                 r.OvertimeMinutes,
                 r.LateMinutes,
                 r.WorkedHours,
-                Escape(r.Location),
-                Escape(r.Status)));
+                UiKit.Csv(r.Location),
+                UiKit.Csv(r.Status)));
         }
 
-        File.WriteAllText(dialog.FileName, sb.ToString());
-        MessageBox.Show(this, $"Exported {_employeeRecords.Count} record(s).", "Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        UiKit.SaveText(this, $"{employeeName.Replace(' ', '_')}_attendance_{DateTime.Today:yyyyMMdd}.csv", sb.ToString());
     }
-
-    private static string Escape(string s) => s.Contains(',') || s.Contains('"') ? $"\"{s.Replace("\"", "\"\"")}\"" : s;
 
     private static string FormatHours(double hours)
     {

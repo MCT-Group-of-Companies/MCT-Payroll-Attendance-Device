@@ -77,6 +77,10 @@ public class EmployeeEntity
     [Column("role")]
     public string Role { get; set; } = "EMPLOYEE";
 
+    /// <summary>Weekly rest days as bits: Sunday = 1, Monday = 2 ... Saturday = 64. Default is Saturday and Sunday.</summary>
+    [Column("rest_days")]
+    public short RestDays { get; set; } = 65;
+
     [Column("auth_user_id")]
     public Guid? AuthUserId { get; set; }
 

@@ -11,21 +11,19 @@ public static class CompanyScopeLoader
         var list = records.ToList();
         if (list.Count == 0)
         {
-            return new AttendanceSummaryStats(0, 0, 0, 0, 0, 0, 0, 0, 0);
+            return new AttendanceSummaryStats(0, 0, 0, 0, 0, 0, 0, 0);
         }
 
-        int present = list.Count(r => !r.Status.Equals("Absent", StringComparison.OrdinalIgnoreCase)
-                                      && !r.Status.Equals("On Leave", StringComparison.OrdinalIgnoreCase));
+        int present = list.Count(r => !r.Status.Equals("Absent", StringComparison.OrdinalIgnoreCase) && !r.IsUnconfirmed);
         int late = list.Count(r => r.Status.Equals("Late", StringComparison.OrdinalIgnoreCase));
         int early = list.Count(r => r.Status.Equals("Early", StringComparison.OrdinalIgnoreCase));
         int absent = list.Count(r => r.Status.Equals("Absent", StringComparison.OrdinalIgnoreCase));
-        int leave = list.Count(r => r.Status.Equals("On Leave", StringComparison.OrdinalIgnoreCase));
         int totalOt = list.Sum(r => r.OvertimeMinutes);
         int totalLate = list.Sum(r => r.LateMinutes);
         double avgHours = present > 0 ? Math.Round(list.Where(r => r.WorkedHours > 0).Select(r => r.WorkedHours).DefaultIfEmpty(0).Average(), 2) : 0;
         int avgOt = present > 0 ? (int)Math.Round(totalOt / (double)present) : 0;
 
-        return new AttendanceSummaryStats(present, late, early, absent, leave, avgHours, avgOt, totalLate, totalOt);
+        return new AttendanceSummaryStats(present, late, early, absent, avgHours, avgOt, totalLate, totalOt, list.Sum(r => r.UndertimeMinutes));
     }
     public static IReadOnlyList<EmployeeRecord> LoadActiveCompanyEmployeesSync(
         Permission permission,
@@ -113,7 +111,7 @@ public static class CompanyScopeLoader
             Phone: string.Empty,
             BasicSalary: dto.BasicSalary,
             Allowances: 0m,
-            WorkingDays: [false, true, true, true, true, true, false],
+            WorkingDays: Enumerable.Range(0, 7).Select(d => (dto.RestDays & (1 << d)) == 0).ToArray(),
             SalaryType: dto.SalaryType,
             DatabaseId: dto.EmployeeId);
     }

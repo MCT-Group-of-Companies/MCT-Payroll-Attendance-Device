@@ -1,64 +1,67 @@
 using System.Globalization;
+using System.Text.Json;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Modals;
-using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Employees;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
 /// <summary>
-/// Tabbed Payroll Configuration page covering Salary Computation Rules, Schedules &amp; Periods,
-/// Overtime/Late/Undertime Rates, Allowance Configuration, Contribution Rates, and Tax Settings.
+/// Payroll Configuration for the supervisor's active company. Every change is dated: a cutoff uses the values
+/// in effect on its first day, so approved payrolls never change.
 /// </summary>
 public class PayrollConfigControl : UserControl
 {
-    private sealed class PeriodRow
-    {
-        public required PayrollPeriodRecord Source { get; init; }
-        public required string PeriodId { get; init; }
-        public required string Label { get; init; }
-        public required string CutoffType { get; init; }
-        public required string PayDate { get; init; }
-        public required AntdUI.CellTag Status { get; init; }
-    }
+    private const int HistoryPageSize = 10;
 
-    private sealed class AllowanceRow
+    private sealed class HolidayRow
     {
-        public required AllowanceRuleRecord Source { get; init; }
+        public required HolidayDto Source { get; init; }
+        public required string Date { get; init; }
+        public required string Day { get; init; }
         public required string Name { get; init; }
-        public required string Amount { get; init; }
-        public required string Taxable { get; init; }
-        public required AntdUI.CellTag Status { get; init; }
-        public required AntdUI.CellLink Action { get; init; }
+        public required string Type { get; init; }
+        public required AntdUI.CellLink Edit { get; init; }
+        public required AntdUI.CellLink Remove { get; init; }
     }
 
-    private readonly Dictionary<string, AppButton> _tabButtons = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Control> _tabPanels = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Panel _tabContentHost;
-    private string _activeTab = "Salary";
+    private sealed class ItemRow
+    {
+        public required PayrollItemDto Source { get; init; }
+        public required string Name { get; init; }
+        public required string Kind { get; init; }
+        public required string Amount { get; init; }
+        public required string When { get; init; }
+        public required string Who { get; init; }
+        public required string From { get; init; }
+        public required AntdUI.CellTag Status { get; init; }
+        public required AntdUI.CellLink Edit { get; init; }
+        public required AntdUI.CellLink Stop { get; init; }
+    }
 
-    private readonly AppTextBox _txtWorkingDays;
-    private readonly AppTextBox _txtHoursPerDay;
-    private readonly AppTextBox _txtSemiDivisor;
+    private sealed class HistoryRow
+    {
+        public required ConfigurationHistoryDto Source { get; init; }
+        public required string When { get; init; }
+        public required string Who { get; init; }
+        public required string Area { get; init; }
+        public required string Change { get; init; }
+    }
 
-    private readonly AppTextBox _txtOtMultiplier;
-    private readonly AppTextBox _txtLateMultiplier;
-    private readonly AppTextBox _txtUndertimeMultiplier;
-    private readonly AppTextBox _txtGraceMinutes;
-    private readonly AppTextBox _txtShiftStart;
-    private readonly AppTextBox _txtShiftEnd;
+    private static readonly (string Type, string Label, string Code)[] ContributionTypes =
+    [
+        ("SSS", "SSS", PayrollItemCodes.SssEmployee),
+        ("PHILHEALTH", "PhilHealth", PayrollItemCodes.PhilHealthEmployee),
+        ("PAGIBIG", "Pag-IBIG", PayrollItemCodes.PagIbigEmployee)
+    ];
 
-    private readonly AppTextBox _txtSssRate;
-    private readonly AppTextBox _txtPhilHealthRate;
-    private readonly AppTextBox _txtPagIbigFixed;
-
-    private readonly CheckBox _chkEnableTax;
-    private readonly AppTextBox _txtTaxThreshold;
-    private readonly AppTextBox _txtTaxRate;
-
-    private readonly AntdUI.Table _periodsGrid;
-    private readonly AntdUI.Table _allowancesGrid;
+    private readonly Dictionary<string, (AppButton Button, Func<Control> Build)> _tabs = [];
+    private readonly Panel _host;
+    private string _contributionType = "SSS";
+    private int _holidayYear = DateTime.Today.Year;
 
     public PayrollConfigControl()
     {
@@ -67,512 +70,765 @@ public class PayrollConfigControl : UserControl
         Dock = DockStyle.Fill;
         Padding = new Padding(AppTheme.Spacing.PagePadding, 8, AppTheme.Spacing.PagePadding, 16);
 
-        // 1. Top Action Bar (Reset + Save)
-        var actionBar = new Panel
-        {
-            Dock = DockStyle.Top,
-            Height = 46,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            Padding = new Padding(0, 0, 0, 8)
-        };
-
-        var actionFlow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Right,
-            AutoSize = true,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            BackColor = Color.Transparent
-        };
-
-        var btnReset = new AppButton
-        {
-            Variant = AppButtonVariant.SecondaryOutline,
-            Text = "Reset Defaults",
-            Size = new Size(136, 36),
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
-            Margin = new Padding(0)
-        };
-        btnReset.Click += (_, _) =>
-        {
-            if (ConfirmModal.Show(FindForm(), "Reset Configuration", "Restore all payroll computation rules, rates, and tax settings to defaults?", "Reset", isDestructive: true))
-            {
-                PayrollConfigStore.Shared.ResetToDefaults();
-                LoadFromStore();
-            }
-        };
-
-        actionFlow.Controls.Add(btnReset);
-        actionBar.Controls.Add(actionFlow);
-
-        // 2. Tab Bar
         var tabBar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 48,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
+            AutoSize = true,
             BackColor = AppTheme.Colors.SurfaceWhite,
-            Padding = new Padding(0, 2, 0, 10)
+            Padding = new Padding(0, 0, 0, 6)
         };
-
-        (string Key, string Label)[] tabs =
-        [
-            ("Salary", "Salary Rules"),
-            ("Schedules", "Schedules & Periods"),
-            ("TimeRates", "OT, Late & Undertime"),
-            ("Allowances", "Allowances"),
-            ("Contributions", "Contribution Rates"),
-            ("Tax", "Tax Settings")
-        ];
-
-        foreach (var (key, label) in tabs)
+        void AddTab(string label, Func<Control> build)
         {
-            var tabBtn = new AppButton
-            {
-                Variant = AppButtonVariant.SecondaryOutline,
-                Text = label,
-                AutoSize = false,
-                Size = new Size(TextRenderer.MeasureText(label, AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold)).Width + 28, 34),
-                Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
-                Margin = new Padding(0, 0, 8, 0)
-            };
-            tabBtn.Click += (_, _) => SelectTab(key);
-            _tabButtons[key] = tabBtn;
-            tabBar.Controls.Add(tabBtn);
+            AppButton button = UiKit.Button(label, AppButtonVariant.SecondaryOutline, () => SelectTab(label), 34);
+            button.Margin = new Padding(0, 0, 8, 6);
+            _tabs[label] = (button, build);
+            tabBar.Controls.Add(button);
         }
 
-        // 3. Tab Content Host
-        _tabContentHost = new Panel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            Padding = new Padding(0, 4, 0, 0)
-        };
+        AddTab("Salary", () => BuildSettings(SettingSection.Salary, "Salary Rules",
+            "How monthly pay becomes a daily and hourly rate."));
+        AddTab("Schedule", () => BuildSettings(SettingSection.Schedule, "Cutoffs and Paydays",
+            "Two cutoffs a month. Changes start on the 1st of a month."));
+        AddTab("Attendance", () => BuildSettings(SettingSection.Attendance, "Shift, Overtime, Late, and Undertime",
+            "Shift hours are applied when attendance is imported or adjusted."));
+        AddTab("Premium Pay", () => BuildSettings(SettingSection.Premium, "Holiday, Rest Day, and Night Pay",
+            "Holidays pay the normal rate until you raise them here."));
+        AddTab("Holidays", BuildHolidays);
+        AddTab("Allowances & Deductions", BuildItems);
+        AddTab("Contributions", BuildContributions);
+        AddTab("Tax", BuildTax);
+        AddTab("History", BuildHistory);
 
-        // Tab 1: Salary Computation Rules
-        var salaryCard = new SectionCard
-        {
-            Dock = DockStyle.Top,
-            Height = 200,
-            Title = "Salary Computation Rules",
-            Subtitle = "Monthly working days, daily hours, and semi-monthly divisor used across payroll computations."
-        };
-        var salaryGrid = Create3ColGrid();
-        _txtWorkingDays = CreateNumField("Working Days / Month");
-        _txtHoursPerDay = CreateNumField("Hours / Day");
-        _txtSemiDivisor = CreateNumField("Semi-Monthly Divisor");
-        salaryGrid.Controls.Add(_txtWorkingDays, 0, 0);
-        salaryGrid.Controls.Add(_txtHoursPerDay, 1, 0);
-        salaryGrid.Controls.Add(_txtSemiDivisor, 2, 0);
-        salaryCard.BodyHost.Controls.Add(salaryGrid);
-        salaryCard.SetHeaderAction(CreateTabSaveButton());
-        _tabPanels["Salary"] = salaryCard;
-
-        // Tab 2: Payroll Schedules & Periods
-        var periodsCard = new SectionCard
-        {
-            Dock = DockStyle.Fill,
-            Title = "Payroll Schedules & Periods",
-            Subtitle = "Semi-monthly cutoffs (15th & End of Month) shared with Payroll Processing and Payslip Management."
-        };
-        var btnAddPeriod = new AppButton
-        {
-            Variant = AppButtonVariant.SecondaryOutline,
-            Text = "+ Next Period",
-            Size = new Size(124, 32),
-            Font = AppTheme.Typography.CreateFont(9f, FontStyle.Bold),
-            Margin = new Padding(0, 0, 8, 0)
-        };
-        btnAddPeriod.Click += (_, _) => AddNextSemiMonthlyPeriod();
-        periodsCard.SetHeaderAction(CreateActionRow(btnAddPeriod, CreateTabSaveButton()));
-
-        _periodsGrid = MctTableHelper.CreateTable(rowHeight: 40, headerHeight: 36);
-        _periodsGrid.Columns =
-        [
-            new AntdUI.Column("PeriodId", "CODE", AntdUI.ColumnAlign.Left) { Width = "14%", Ellipsis = true },
-            new AntdUI.Column("Label", "PAYROLL PERIOD", AntdUI.ColumnAlign.Left) { Ellipsis = true },
-            new AntdUI.Column("CutoffType", "CUTOFF", AntdUI.ColumnAlign.Center) { Width = "18%", Ellipsis = true },
-            new AntdUI.Column("PayDate", "PAY DATE", AntdUI.ColumnAlign.Center) { Width = "18%", Ellipsis = true },
-            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "14%" }
-        ];
-        periodsCard.BodyHost.Controls.Add(_periodsGrid);
-        _tabPanels["Schedules"] = periodsCard;
-
-        // Tab 3: Overtime, Late, and Undertime Rates
-        var timeRatesCard = new SectionCard
-        {
-            Dock = DockStyle.Top,
-            Height = 276,
-            Title = "Overtime, Late & Undertime Rates",
-            Subtitle = "Multipliers, grace period, and standard shift hours."
-        };
-        var timeGrid = Create3ColGrid(2);
-        _txtOtMultiplier = CreateNumField("OT Multiplier (e.g. 1.25)");
-        _txtLateMultiplier = CreateNumField("Late Multiplier (e.g. 1.0)");
-        _txtUndertimeMultiplier = CreateNumField("Undertime Mult. (e.g. 1.0)");
-        _txtGraceMinutes = CreateNumField("Grace Period (mins)");
-        _txtShiftStart = CreateNumField("Shift Start (HH:mm)");
-        _txtShiftEnd = CreateNumField("Shift End (HH:mm)");
-        timeGrid.Controls.Add(_txtOtMultiplier, 0, 0);
-        timeGrid.Controls.Add(_txtLateMultiplier, 1, 0);
-        timeGrid.Controls.Add(_txtUndertimeMultiplier, 2, 0);
-        timeGrid.Controls.Add(_txtGraceMinutes, 0, 1);
-        timeGrid.Controls.Add(_txtShiftStart, 1, 1);
-        timeGrid.Controls.Add(_txtShiftEnd, 2, 1);
-        timeRatesCard.BodyHost.Controls.Add(timeGrid);
-        timeRatesCard.SetHeaderAction(CreateTabSaveButton());
-        _tabPanels["TimeRates"] = timeRatesCard;
-
-        // Tab 4: Allowance Configuration
-        var allowancesCard = new SectionCard
-        {
-            Dock = DockStyle.Fill,
-            Title = "Allowance Configuration",
-            Subtitle = "Standard company allowance types, default monthly amounts, and taxability."
-        };
-        var btnAddAllowance = new AppButton
-        {
-            Variant = AppButtonVariant.SecondaryOutline,
-            Text = "+ Add Allowance",
-            Size = new Size(134, 32),
-            Font = AppTheme.Typography.CreateFont(9f, FontStyle.Bold),
-            Margin = new Padding(0, 0, 8, 0)
-        };
-        btnAddAllowance.Click += (_, _) => PromptAddAllowance();
-        allowancesCard.SetHeaderAction(CreateActionRow(btnAddAllowance, CreateTabSaveButton()));
-
-        _allowancesGrid = MctTableHelper.CreateTable(rowHeight: 40, headerHeight: 36);
-        _allowancesGrid.Columns =
-        [
-            new AntdUI.Column("Name", "ALLOWANCE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
-            new AntdUI.Column("Amount", "MONTHLY", AntdUI.ColumnAlign.Left) { Width = "18%", Ellipsis = true },
-            new AntdUI.Column("Taxable", "TAXABLE", AntdUI.ColumnAlign.Center) { Width = "14%" },
-            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "14%" },
-            new AntdUI.Column("Action", "TOGGLE", AntdUI.ColumnAlign.Center) { Width = "14%" }
-        ];
-        _allowancesGrid.CellClick += (_, e) =>
-        {
-            if (e.Record is AllowanceRow row && e.Column?.Key == "Action")
-            {
-                PayrollConfigStore.Shared.ToggleAllowanceActive(row.Source.AllowanceId);
-                BindGrids();
-            }
-        };
-        allowancesCard.BodyHost.Controls.Add(_allowancesGrid);
-        _tabPanels["Allowances"] = allowancesCard;
-
-        // Tab 5: Deduction & Contribution Rates
-        var contribCard = new SectionCard
-        {
-            Dock = DockStyle.Top,
-            Height = 200,
-            Title = "Deduction & Contribution Rates",
-            Subtitle = "Default employee statutory shares (SSS, PhilHealth, Pag-IBIG)."
-        };
-        var contribGrid = Create3ColGrid();
-        _txtSssRate = CreateNumField("SSS Rate (% of Basic)");
-        _txtPhilHealthRate = CreateNumField("PhilHealth Rate (% of Basic)");
-        _txtPagIbigFixed = CreateNumField("Pag-IBIG Monthly (PHP)");
-        contribGrid.Controls.Add(_txtSssRate, 0, 0);
-        contribGrid.Controls.Add(_txtPhilHealthRate, 1, 0);
-        contribGrid.Controls.Add(_txtPagIbigFixed, 2, 0);
-        contribCard.BodyHost.Controls.Add(contribGrid);
-        contribCard.SetHeaderAction(CreateTabSaveButton());
-        _tabPanels["Contributions"] = contribCard;
-
-        // Tab 6: Tax Computation Settings
-        var taxCard = new SectionCard
-        {
-            Dock = DockStyle.Top,
-            Height = 230,
-            Title = "Tax Computation Settings",
-            Subtitle = "BIR withholding tax threshold and marginal rate."
-        };
-        var taxBody = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };
-        _chkEnableTax = new CheckBox
-        {
-            Text = "Enable Withholding Tax Computation",
-            Dock = DockStyle.Top,
-            Height = 32,
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.TextDark
-        };
-        var taxGrid = Create2ColGrid();
-        _txtTaxThreshold = CreateNumField("Tax-Exempt Threshold (PHP/mo)");
-        _txtTaxRate = CreateNumField("Withholding Tax Rate (%)");
-        taxGrid.Controls.Add(_txtTaxThreshold, 0, 0);
-        taxGrid.Controls.Add(_txtTaxRate, 1, 0);
-        taxBody.Controls.Add(taxGrid);
-        taxBody.Controls.Add(_chkEnableTax);
-        taxCard.BodyHost.Controls.Add(taxBody);
-        taxCard.SetHeaderAction(CreateTabSaveButton());
-        _tabPanels["Tax"] = taxCard;
-
-        foreach (var panel in _tabPanels.Values)
-        {
-            panel.Visible = false;
-            _tabContentHost.Controls.Add(panel);
-        }
-
-        Controls.Add(_tabContentHost);
+        _host = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };
+        Controls.Add(_host);
         Controls.Add(tabBar);
-        Controls.Add(actionBar);
-
-        LoadFromStore();
+        if (FilterDropdown.CreateSupervisorCompanyFilter(this) is { } company)
+        {
+            Panel bar = UiKit.ActionBar(null, company);
+            bar.Height = 44;
+            Controls.Add(bar);
+        }
         SelectTab("Salary");
     }
 
-    private void SelectTab(string tabKey)
+    public IReadOnlyCollection<string> TabNames => _tabs.Keys;
+
+    public void SelectTab(string label)
     {
-        _activeTab = tabKey;
-        foreach (var (key, btn) in _tabButtons)
+        foreach (var (key, tab) in _tabs)
         {
-            btn.Variant = key == _activeTab ? AppButtonVariant.PrimaryStandard : AppButtonVariant.SecondaryOutline;
-            btn.Invalidate();
+            tab.Button.Variant = key == label ? AppButtonVariant.CompactAction : AppButtonVariant.SecondaryOutline;
+            tab.Button.Height = 34;
         }
 
-        foreach (var (key, panel) in _tabPanels)
+        Control[] old = _host.Controls.Cast<Control>().ToArray();
+        Control page = _tabs[label].Build();
+        page.Dock = DockStyle.Fill;
+        _host.SuspendLayout();
+        _host.Controls.Clear();
+        _host.Controls.Add(page);
+        _host.ResumeLayout();
+        foreach (Control control in old)
         {
-            panel.Visible = key == _activeTab;
+            control.Dispose();
         }
     }
 
-    private AppButton CreateTabSaveButton()
+    private static Control Failed(string message) => new EmptyState
     {
-        var btn = new AppButton
-        {
-            Variant = AppButtonVariant.PrimaryStandard,
-            Text = "Save",
-            Size = new Size(92, 32),
-            Font = AppTheme.Typography.CreateFont(9f, FontStyle.Bold)
-        };
-        btn.Click += (_, _) => SaveConfiguration();
-        return btn;
-    }
-
-    private static FlowLayoutPanel CreateActionRow(params Control[] controls)
-    {
-        var row = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            BackColor = Color.Transparent,
-            Margin = new Padding(0)
-        };
-        foreach (var c in controls)
-        {
-            row.Controls.Add(c);
-        }
-        return row;
-    }
-
-    private static TableLayoutPanel Create3ColGrid(int rows = 1)
-    {
-        var g = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = rows, BackColor = AppTheme.Colors.SurfaceWhite };
-        for (int i = 0; i < 3; i++) g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
-        for (int r = 0; r < rows; r++) g.RowStyles.Add(new RowStyle(SizeType.Absolute, 74f));
-        return g;
-    }
-
-    private static TableLayoutPanel Create2ColGrid()
-    {
-        var g = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = AppTheme.Colors.SurfaceWhite };
-        g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        g.RowStyles.Add(new RowStyle(SizeType.Absolute, 74f));
-        return g;
-    }
-
-    private static AppTextBox CreateNumField(string label) => new()
-    {
-        LabelText = label,
-        Dock = DockStyle.Fill,
-        Height = 68,
-        BoxHeight = 36,
-        Margin = new Padding(0, 2, 12, 4)
+        Title = "Configuration is not available",
+        Description = message,
+        ActionText = string.Empty
     };
 
-    private void LoadFromStore()
+    /// <summary>Shows a failure, or refreshes the tab after a successful change.</summary>
+    private bool Finish<T>(ServiceResult<T> result, string tab, string? message = null)
     {
-        var c = PayrollConfigStore.Shared.Current;
-        _txtWorkingDays.Text = c.WorkingDaysPerMonth.ToString();
-        _txtHoursPerDay.Text = c.HoursPerDay.ToString();
-        _txtSemiDivisor.Text = c.SemiMonthlyDivisor.ToString();
-
-        _txtOtMultiplier.Text = c.OvertimeRateMultiplier.ToString("0.##", CultureInfo.InvariantCulture);
-        _txtLateMultiplier.Text = c.LateDeductionMultiplier.ToString("0.##", CultureInfo.InvariantCulture);
-        _txtUndertimeMultiplier.Text = c.UndertimeDeductionMultiplier.ToString("0.##", CultureInfo.InvariantCulture);
-        _txtGraceMinutes.Text = c.GracePeriodMinutes.ToString();
-        _txtShiftStart.Text = c.ShiftStart;
-        _txtShiftEnd.Text = c.ShiftEnd;
-
-        _txtSssRate.Text = (c.SssEmployeeRate * 100m).ToString("0.##", CultureInfo.InvariantCulture);
-        _txtPhilHealthRate.Text = (c.PhilHealthEmployeeRate * 100m).ToString("0.##", CultureInfo.InvariantCulture);
-        _txtPagIbigFixed.Text = c.PagIbigMonthlyFixed.ToString("0.##", CultureInfo.InvariantCulture);
-
-        _chkEnableTax.Checked = c.EnableWithholdingTax;
-        _txtTaxThreshold.Text = c.TaxExemptMonthlyThreshold.ToString("0.##", CultureInfo.InvariantCulture);
-        _txtTaxRate.Text = (c.WithholdingTaxRate * 100m).ToString("0.##", CultureInfo.InvariantCulture);
-
-        BindGrids();
+        if (AppServices.HandleAuthorizationFailure(result, FindForm()))
+        {
+            return false;
+        }
+        SelectTab(tab);
+        if (message is not null)
+        {
+            UiKit.Info(this, message, "Configuration Saved");
+        }
+        return true;
     }
 
-    private void BindGrids()
+    private static FlowLayoutPanel SaveBar(DateTimePicker effective, params Control[] actions)
     {
-        var periods = PayrollConfigStore.Shared.GetPeriods();
-        var allowances = PayrollConfigStore.Shared.GetAllowances();
-
-        _periodsGrid.DataSource = periods.Select(p => new PeriodRow
-        {
-            Source = p,
-            PeriodId = p.PeriodId,
-            Label = p.Label,
-            CutoffType = p.CutoffType,
-            PayDate = p.PayDate.ToString("MMM d, yyyy"),
-            Status = MctTableHelper.CreateStatusTag(p.Status == "Open" ? "Active" : p.Status)
-        }).ToList();
-
-        _allowancesGrid.DataSource = allowances.Select(a => new AllowanceRow
-        {
-            Source = a,
-            Name = a.Name,
-            Amount = $"₱{a.DefaultMonthlyAmount:N2}",
-            Taxable = a.IsTaxable ? "Yes" : "No",
-            Status = MctTableHelper.CreateStatusTag(a.IsActive ? "Active" : "Inactive"),
-            Action = new AntdUI.CellLink("toggle", a.IsActive ? "Disable" : "Enable")
-        }).ToList();
+        Label label = UiKit.Text("Effective from", AppTheme.Typography.Label(), AppTheme.Colors.TextSecondary);
+        label.Dock = DockStyle.None;
+        label.Size = new Size(112, 32);
+        effective.Dock = DockStyle.None;
+        effective.Margin = new Padding(0, 4, 12, 0);
+        FlowLayoutPanel bar = UiKit.Row([label, effective, .. actions]);
+        bar.Dock = DockStyle.Bottom;
+        bar.Padding = new Padding(0, 10, 0, 0);
+        return bar;
     }
 
-    private void SaveConfiguration()
+    private static DateOnly NextMonth()
     {
-        try
+        DateTime today = DateTime.Today;
+        return new DateOnly(today.Year, today.Month, 1).AddMonths(1);
+    }
+
+    // Salary, Schedule, Attendance, Premium Pay
+    private Control BuildSettings(SettingSection section, string title, string subtitle)
+    {
+        var loaded = AppServices.LoadForActiveCompany((token, company) => AppServices.Configuration.GetSettingsAsync(token, company));
+        if (loaded.Data is not { } data)
         {
-            int workingDays = int.Parse(_txtWorkingDays.Text, CultureInfo.InvariantCulture);
-            int hoursPerDay = int.Parse(_txtHoursPerDay.Text, CultureInfo.InvariantCulture);
-            int semiDivisor = int.Parse(_txtSemiDivisor.Text, CultureInfo.InvariantCulture);
+            return Failed(loaded.Message);
+        }
 
-            decimal otMult = decimal.Parse(_txtOtMultiplier.Text, CultureInfo.InvariantCulture);
-            decimal lateMult = decimal.Parse(_txtLateMultiplier.Text, CultureInfo.InvariantCulture);
-            decimal utMult = decimal.Parse(_txtUndertimeMultiplier.Text, CultureInfo.InvariantCulture);
-            int grace = int.Parse(_txtGraceMinutes.Text, CultureInfo.InvariantCulture);
-
-            decimal sssRate = decimal.Parse(_txtSssRate.Text, CultureInfo.InvariantCulture) / 100m;
-            decimal phRate = decimal.Parse(_txtPhilHealthRate.Text, CultureInfo.InvariantCulture) / 100m;
-            decimal piFixed = decimal.Parse(_txtPagIbigFixed.Text, CultureInfo.InvariantCulture);
-
-            decimal taxThresh = decimal.Parse(_txtTaxThreshold.Text, CultureInfo.InvariantCulture);
-            decimal taxRate = decimal.Parse(_txtTaxRate.Text, CultureInfo.InvariantCulture) / 100m;
-
-            var updated = PayrollConfigStore.Shared.Current with
+        string tab = _tabs.First(t => t.Value.Button.Variant == AppButtonVariant.CompactAction).Key;
+        var card = new SectionCard { Title = title, Subtitle = subtitle };
+        List<SettingDto> settings = data.Settings.Where(s => s.Definition.Section == section).ToList();
+        var inputs = new Dictionary<string, Control>();
+        var grid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            ColumnCount = 2,
+            BackColor = Color.Transparent
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        for (int i = 0; i < settings.Count; i++)
+        {
+            if (i % 2 == 0)
             {
-                WorkingDaysPerMonth = workingDays,
-                HoursPerDay = hoursPerDay,
-                SemiMonthlyDivisor = semiDivisor,
-                OvertimeRateMultiplier = otMult,
-                LateDeductionMultiplier = lateMult,
-                UndertimeDeductionMultiplier = utMult,
-                GracePeriodMinutes = grace,
-                ShiftStart = _txtShiftStart.Text.Trim(),
-                ShiftEnd = _txtShiftEnd.Text.Trim(),
-                SssEmployeeRate = sssRate,
-                PhilHealthEmployeeRate = phRate,
-                PagIbigMonthlyFixed = piFixed,
-                EnableWithholdingTax = _chkEnableTax.Checked,
-                TaxExemptMonthlyThreshold = taxThresh,
-                WithholdingTaxRate = taxRate
-            };
+                grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 116f));
+            }
+            grid.Controls.Add(SettingCell(settings[i], inputs), i % 2, i / 2);
+        }
 
-            if (!ConfirmModal.Show(
-                FindForm(),
-                "Save Payroll Configuration",
-                "Are you sure you want to save and apply these payroll configuration changes?",
+        var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = AppTheme.Colors.SurfaceWhite };
+        scroll.Controls.Add(grid);
+
+        DateTimePicker effective = UiKit.DatePicker(section == SettingSection.Schedule ? NextMonth() : data.EarliestEffectiveDate);
+        AppButton save = UiKit.Button("Save Changes", AppButtonVariant.CompactAction, async () =>
+        {
+            var values = new Dictionary<string, decimal>();
+            foreach (SettingDto setting in settings)
+            {
+                if (!TryRead(setting.Definition, inputs[setting.Definition.Key], out decimal value))
+                {
+                    UiKit.Warn(this, setting.Definition.Kind == SettingKind.TimeOfDay
+                        ? $"{setting.Definition.Label}: enter a time such as 8:00 AM or 17:00."
+                        : $"{setting.Definition.Label}: enter a number.");
+                    return;
+                }
+                values[setting.Definition.Key] = value;
+            }
+
+            DateOnly from = UiKit.ValueOf(effective);
+            if (!ConfirmModal.Show(FindForm(), "Save Configuration",
+                $"Apply these rules to {AppSession.ActiveCompanyName} from {UiKit.Date(from)}? Payrolls already approved keep their amounts.",
                 confirmText: "Save Changes"))
             {
                 return;
             }
+            var result = await AppServices.ForActiveCompanyAsync(
+                (token, company) => AppServices.Configuration.SaveSettingsAsync(token, company, section, values, from));
+            Finish(result, tab, result.Data ? $"The new rules apply from {UiKit.Date(from)}." : "Nothing was changed.");
+        });
 
-            PayrollConfigStore.Shared.UpdateConfiguration(updated);
-            MessageBox.Show(FindForm(), "Payroll configuration saved and applied.", "Configuration Saved", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(FindForm(), $"Please check numeric inputs.\n\n{ex.Message}", "Invalid Configuration", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
+        card.BodyHost.Controls.Add(scroll);
+        card.BodyHost.Controls.Add(SaveBar(effective, save));
+        return card;
     }
 
-    private void AddNextSemiMonthlyPeriod()
+    private static Panel SettingCell(SettingDto setting, Dictionary<string, Control> inputs)
     {
-        var latest = PayrollConfigStore.Shared.GetPeriods().FirstOrDefault();
-        DateTime nextStart = latest is not null ? latest.EndDate.AddDays(1) : new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
-        DateTime nextEnd;
-        string cutoffType;
+        SettingDefinition def = setting.Definition;
+        var cell = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 18, 4), BackColor = Color.Transparent };
+        string help = setting.UpcomingFrom is { } from
+            ? $"Changes to {Format(def, setting.UpcomingValue!.Value)} on {UiKit.Date(from)}. {def.Help}"
+            : def.Help;
+        Label note = UiKit.Text(help, AppTheme.Typography.CreateFont(9f, FontStyle.Regular),
+            setting.UpcomingFrom is null ? AppTheme.Colors.TextMuted : AppTheme.Colors.PrimaryDeep, ContentAlignment.TopLeft);
 
-        if (nextStart.Day <= 15)
+        Control input;
+        Control box;
+        if (def.Kind == SettingKind.YesNo)
         {
-            nextStart = new DateTime(nextStart.Year, nextStart.Month, 1);
-            nextEnd = new DateTime(nextStart.Year, nextStart.Month, 15);
-            cutoffType = "15th";
+            input = UiKit.Dropdown(["Yes", "No"], setting.Value == 1m ? "Yes" : "No");
+            box = UiKit.Labeled(def.Label, input);
+            box.Dock = DockStyle.Top;
+            box.Height = 66;
         }
         else
         {
-            nextStart = new DateTime(nextStart.Year, nextStart.Month, 16);
-            nextEnd = new DateTime(nextStart.Year, nextStart.Month, DateTime.DaysInMonth(nextStart.Year, nextStart.Month));
-            cutoffType = "End of Month";
+            input = box = new AppTextBox
+            {
+                LabelText = def.Label,
+                Text = Format(def, setting.Value),
+                Dock = DockStyle.Top,
+                Height = 62,
+                BoxHeight = 38
+            };
+        }
+        inputs[def.Key] = input;
+        cell.Controls.Add(note);
+        cell.Controls.Add(box);
+        return cell;
+    }
+
+    private static string Format(SettingDefinition def, decimal value) => def.Kind switch
+    {
+        SettingKind.YesNo => value == 1m ? "Yes" : "No",
+        SettingKind.TimeOfDay => TimeOnly.MinValue.AddMinutes((double)value).ToString("h:mm tt", CultureInfo.InvariantCulture),
+        _ => value.ToString("0.####", CultureInfo.InvariantCulture)
+    };
+
+    private static bool TryRead(SettingDefinition def, Control input, out decimal value)
+    {
+        if (input is FilterDropdown yesNo)
+        {
+            value = yesNo.SelectedItem == "Yes" ? 1m : 0m;
+            return true;
+        }
+        if (def.Kind == SettingKind.TimeOfDay)
+        {
+            bool ok = UiKit.TryParseTime(input.Text, out TimeOnly time);
+            value = time.Hour * 60 + time.Minute;
+            return ok;
+        }
+        return UiKit.TryParseNumber(input.Text, out value);
+    }
+
+    // Holidays
+    private Control BuildHolidays()
+    {
+        var loaded = AppServices.LoadForActiveCompany(
+            (token, company) => AppServices.Configuration.ListHolidaysAsync(token, company, _holidayYear));
+        if (loaded.Data is not { } holidays)
+        {
+            return Failed(loaded.Message);
         }
 
-        try
+        var card = new SectionCard
         {
-            PayrollConfigStore.Shared.CreatePeriod(nextStart, nextEnd, nextEnd, cutoffType);
-            BindGrids();
+            Title = "Holidays",
+            Subtitle = "Holiday pay rates are set in Premium Pay. The default is normal pay."
+        };
+        FilterDropdown year = UiKit.Dropdown(
+            Enumerable.Range(DateTime.Today.Year - 1, 3).Select(y => y.ToString(CultureInfo.InvariantCulture)),
+            _holidayYear.ToString(CultureInfo.InvariantCulture));
+        year.Dock = DockStyle.None;
+        year.Size = new Size(120, 36);
+        year.SelectedItemChanged += (_, value) =>
+        {
+            _holidayYear = int.Parse(value, CultureInfo.InvariantCulture);
+            BeginInvoke(() => SelectTab("Holidays"));
+        };
+
+        void Edit(HolidayDto? holiday)
+        {
+            var date = _holidayYear == DateTime.Today.Year ? DateOnly.FromDateTime(DateTime.Today) : new DateOnly(_holidayYear, 1, 1);
+            using var modal = new HolidayModal(holiday, date);
+            if (modal.ShowDialog(FindForm()) == DialogResult.OK)
+            {
+                SelectTab("Holidays");
+            }
         }
-        catch (Exception ex)
+        card.SetHeaderAction(UiKit.Row(year, UiKit.Button("+ Add Holiday", AppButtonVariant.CompactAction, () => Edit(null))));
+
+        if (holidays.Count == 0)
         {
-            MessageBox.Show(FindForm(), ex.Message, "Add Period", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            var empty = new EmptyState
+            {
+                Title = $"No holidays in {_holidayYear}",
+                Description = "Add the holidays announced for this company's calendar.",
+                ActionText = "Add Holiday"
+            };
+            empty.ActionClicked += (_, _) => Edit(null);
+            card.BodyHost.Controls.Add(empty);
+            return card;
+        }
+
+        AntdUI.Table table = MctTableHelper.CreateTable(rowHeight: 38, headerHeight: 36);
+        table.Columns =
+        [
+            new AntdUI.Column("Date", "DATE", AntdUI.ColumnAlign.Left) { Width = "18%", Ellipsis = true },
+            new AntdUI.Column("Day", "DAY", AntdUI.ColumnAlign.Left) { Width = "14%", Ellipsis = true },
+            new AntdUI.Column("Name", "HOLIDAY", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Type", "TYPE", AntdUI.ColumnAlign.Left) { Width = "18%", Ellipsis = true },
+            new AntdUI.Column("Edit", "", AntdUI.ColumnAlign.Center) { Width = "9%" },
+            new AntdUI.Column("Remove", "", AntdUI.ColumnAlign.Center) { Width = "10%" }
+        ];
+        table.DataSource = holidays.Select(h => new HolidayRow
+        {
+            Source = h,
+            Date = UiKit.Date(h.Date),
+            Day = h.Date.DayOfWeek.ToString(),
+            Name = h.Name,
+            Type = h.Type == HolidayType.Regular ? "Regular" : "Special",
+            Edit = new AntdUI.CellLink("edit", "Edit"),
+            Remove = new AntdUI.CellLink("remove", "Remove")
+        }).ToList();
+        table.CellButtonClick += async (_, e) =>
+        {
+            if (e.Record is not HolidayRow row)
+            {
+                return;
+            }
+            if (e.Btn.Id == "edit")
+            {
+                Edit(row.Source);
+            }
+            else if (ConfirmModal.Show(FindForm(), "Remove Holiday", $"Remove {row.Name} on {row.Date}?", "Remove", isDestructive: true))
+            {
+                Finish(await AppServices.ForActiveCompanyAsync((token, company) =>
+                    AppServices.Configuration.DeleteHolidayAsync(token, company, row.Source.HolidayId)), "Holidays");
+            }
+        };
+        card.BodyHost.Controls.Add(table);
+        return card;
+    }
+
+    // Allowances & Deductions
+    private Control BuildItems()
+    {
+        var loaded = AppServices.LoadForActiveCompany((token, company) => AppServices.Configuration.ListItemsAsync(token, company));
+        if (loaded.Data is not { } data)
+        {
+            return Failed(loaded.Message);
+        }
+
+        var card = new SectionCard
+        {
+            Title = "Allowances & Deductions",
+            Subtitle = $"Categories added here are visible only in {AppSession.ActiveCompanyName}."
+        };
+
+        async Task EditAsync(PayrollItemDto? item)
+        {
+            var people = await AppServices.ForActiveCompanyAsync((token, company) =>
+                AppServices.Employees.ListAsync(token, companyIdFilter: company, isActiveCompanyContext: true));
+            if (AppServices.HandleAuthorizationFailure(people, FindForm()))
+            {
+                return;
+            }
+            // Someone already selected stays listed even if inactive, so saving does not silently drop them.
+            List<EmployeeDto> choices = people.Data!
+                .Where(e => e.Status == "ACTIVE" || item?.EmployeeIds.Contains(e.EmployeeId) == true)
+                .ToList();
+            using var modal = new PayItemModal(item, data.EarliestEffectiveDate, choices);
+            if (modal.ShowDialog(FindForm()) == DialogResult.OK)
+            {
+                SelectTab("Allowances & Deductions");
+            }
+        }
+        card.SetHeaderAction(UiKit.Button("+ Add Category", AppButtonVariant.CompactAction, () => EditAsync(null)));
+
+        if (data.Items.Count == 0)
+        {
+            var empty = new EmptyState
+            {
+                Title = "No allowances or deductions yet",
+                Description = "Add categories such as rice allowance, transportation, or uniform.",
+                ActionText = "Add Category"
+            };
+            empty.ActionClicked += async (_, _) => await EditAsync(null);
+            card.BodyHost.Controls.Add(empty);
+            return card;
+        }
+
+        AntdUI.Table table = MctTableHelper.CreateTable(rowHeight: 38, headerHeight: 36);
+        table.Columns =
+        [
+            new AntdUI.Column("Name", "NAME", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Kind", "TYPE", AntdUI.ColumnAlign.Left) { Width = "11%", Ellipsis = true },
+            new AntdUI.Column("Amount", "AMOUNT", AntdUI.ColumnAlign.Left) { Width = "13%", Ellipsis = true },
+            new AntdUI.Column("When", "WHEN", AntdUI.ColumnAlign.Left) { Width = "14%", Ellipsis = true },
+            new AntdUI.Column("Who", "WHO", AntdUI.ColumnAlign.Left) { Width = "13%", Ellipsis = true },
+            new AntdUI.Column("From", "STARTS", AntdUI.ColumnAlign.Left) { Width = "12%", Ellipsis = true },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "13%" },
+            new AntdUI.Column("Edit", "", AntdUI.ColumnAlign.Center) { Width = "7%" },
+            new AntdUI.Column("Stop", "", AntdUI.ColumnAlign.Center) { Width = "7%" }
+        ];
+        table.DataSource = data.Items.Select(i => new ItemRow
+        {
+            Source = i,
+            Name = i.Name,
+            Kind = i.IsEarning ? "Allowance" : "Deduction",
+            Amount = i.CalcMethod == "PERCENT_BASIC" ? $"{i.Amount * 100m:0.##}% of basic" : UiKit.Peso(i.Amount),
+            When = PayItemModal.LabelOf(PayItemModal.Frequencies, i.Frequency),
+            Who = i.Eligibility == "SELECTED" ? $"{i.EmployeeIds.Count} selected" : PayItemModal.LabelOf(PayItemModal.Eligibilities, i.Eligibility),
+            From = UiKit.Date(i.EffectiveFrom),
+            Status = MctTableHelper.CreateStatusTag(i.Status),
+            Edit = new AntdUI.CellLink("edit", "Edit"),
+            Stop = new AntdUI.CellLink("stop", i.Status == "Ended" ? string.Empty : "Stop")
+        }).ToList();
+        table.CellButtonClick += async (_, e) =>
+        {
+            if (e.Record is not ItemRow row)
+            {
+                return;
+            }
+            if (e.Btn.Id == "edit")
+            {
+                await EditAsync(row.Source);
+            }
+            else if (row.Source.Status != "Ended" && ConfirmModal.Show(FindForm(), "Stop Category",
+                $"Stop {row.Name} after the current cutoff? Past payrolls keep it.", "Stop", isDestructive: true))
+            {
+                Finish(await AppServices.ForActiveCompanyAsync((token, company) =>
+                    AppServices.Configuration.StopItemAsync(token, company, row.Source.ItemTypeId)), "Allowances & Deductions");
+            }
+        };
+        card.BodyHost.Controls.Add(table);
+        return card;
+    }
+
+    // Contributions
+    private Control BuildContributions()
+    {
+        var loaded = AppServices.LoadForActiveCompany((token, company) => AppServices.Configuration.GetGovernmentRatesAsync(token, company));
+        var items = AppServices.LoadForActiveCompany((token, company) => AppServices.Configuration.ListItemsAsync(token, company));
+        if (loaded.Data is not { } data || items.Data is not { } itemData)
+        {
+            return Failed(loaded.IsSuccess ? items.Message : loaded.Message);
+        }
+
+        var type = ContributionTypes.First(t => t.Type == _contributionType);
+        var card = new SectionCard
+        {
+            Title = $"{type.Label} Contribution",
+            Subtitle = $"Monthly shares by salary. Changes apply only to {AppSession.ActiveCompanyName}."
+        };
+        FilterDropdown typePicker = UiKit.Dropdown(ContributionTypes.Select(t => t.Label), type.Label);
+        typePicker.Dock = DockStyle.None;
+        typePicker.Size = new Size(150, 36);
+        typePicker.SelectedItemChanged += (_, label) =>
+        {
+            _contributionType = ContributionTypes.First(t => t.Label == label).Type;
+            BeginInvoke(() => SelectTab("Contributions"));
+        };
+        card.SetHeaderAction(typePicker);
+
+        StyledDataGridView grid = RateGrid(
+            ("Monthly salary from (₱)", false),
+            ("Computed as", true),
+            ("Employee share (% or ₱)", false),
+            ("Employer share (% or ₱)", false));
+        void Fill(ContributionRateVersion version)
+        {
+            grid.Rows.Clear();
+            foreach (ContributionRateInput row in version.Rows)
+            {
+                decimal scale = row.RateType == "PERCENT" ? 100m : 1m;
+                grid.Rows.Add(Number(row.SalaryFrom), row.RateType == "PERCENT" ? "Percent" : "Fixed amount",
+                    Number(row.EmployeeShare * scale), Number(row.EmployerShare * scale));
+            }
+        }
+
+        List<ContributionRateVersion> versions = data.Contributions.Where(v => v.Type == type.Type).ToList();
+        FilterDropdown versionPicker = VersionPicker(versions, v => (v.EffectiveFrom, v.IsDefault), Fill);
+
+        DateTimePicker effective = UiKit.DatePicker(NextMonth());
+        AppButton save = UiKit.Button("Save Rates", AppButtonVariant.CompactAction, async () =>
+        {
+            if (!TryReadRows(grid, 4, out List<decimal[]> rows))
+            {
+                return;
+            }
+            var input = rows.Select(r =>
+            {
+                bool percent = r[1] == 1m;
+                return new ContributionRateInput(r[0], percent ? "PERCENT" : "FIXED", percent ? r[2] / 100m : r[2], percent ? r[3] / 100m : r[3]);
+            }).ToList();
+            await SaveRatesAsync("Contributions", type.Label, effective,
+                (token, company, from) => AppServices.Configuration.SaveContributionRatesAsync(token, company, type.Type, from, input));
+        });
+
+        ContributionFrequencyDto? current = itemData.ContributionFrequencies.FirstOrDefault(f => f.Code == type.Code);
+        FilterDropdown frequency = UiKit.Dropdown(
+            PayItemModal.Frequencies.Select(f => f.Label),
+            PayItemModal.LabelOf(PayItemModal.Frequencies, current?.Frequency ?? "EVERY_PERIOD"));
+        frequency.Dock = DockStyle.None;
+        frequency.Size = new Size(180, 36);
+        frequency.Margin = new Padding(0, 0, 8, 0);
+        AppButton saveFrequency = UiKit.Button("Save Schedule", AppButtonVariant.SecondaryOutline, () => SaveRatesAsync(
+            "Contributions", $"{type.Label} schedule", effective,
+            (token, company, from) => AppServices.Configuration.SaveContributionFrequencyAsync(
+                token, company, type.Code, PayItemModal.CodeOf(PayItemModal.Frequencies, frequency.SelectedItem), from)));
+
+        card.BodyHost.Controls.Add(grid);
+        card.BodyHost.Controls.Add(RateToolbar(versionPicker, grid, () => grid.Rows.Add("", "Percent", "", "")));
+        Label deduct = UiKit.Text("Deduct", AppTheme.Typography.Label(), AppTheme.Colors.TextSecondary);
+        deduct.Dock = DockStyle.None;
+        deduct.Size = new Size(58, 32);
+        card.BodyHost.Controls.Add(SaveBar(effective, save, deduct, frequency, saveFrequency));
+        return card;
+    }
+
+    // Tax
+    private Control BuildTax()
+    {
+        var loaded = AppServices.LoadForActiveCompany((token, company) => AppServices.Configuration.GetGovernmentRatesAsync(token, company));
+        if (loaded.Data is not { } data)
+        {
+            return Failed(loaded.Message);
+        }
+
+        var card = new SectionCard
+        {
+            Title = "Withholding Tax",
+            Subtitle = "Semi-monthly table: base tax plus the rate on pay above each row's start."
+        };
+        StyledDataGridView grid = RateGrid(("Taxable pay from (₱)", false), ("Base tax (₱)", false), ("Rate on the excess (%)", false));
+        FilterDropdown versionPicker = VersionPicker(data.TaxBrackets, v => (v.EffectiveFrom, v.IsDefault), version =>
+        {
+            grid.Rows.Clear();
+            foreach (TaxBracketInput row in version.Rows)
+            {
+                grid.Rows.Add(Number(row.BracketFrom), Number(row.BaseTax), Number(row.Rate * 100m));
+            }
+        });
+        DateTimePicker effective = UiKit.DatePicker(NextMonth());
+        AppButton save = UiKit.Button("Save Tax Table", AppButtonVariant.CompactAction, async () =>
+        {
+            if (TryReadRows(grid, 3, out List<decimal[]> rows))
+            {
+                var input = rows.Select(r => new TaxBracketInput(r[0], r[1], r[2] / 100m)).ToList();
+                await SaveRatesAsync("Tax", "Withholding tax", effective,
+                    (token, company, from) => AppServices.Configuration.SaveTaxBracketsAsync(token, company, from, input));
+            }
+        });
+        card.BodyHost.Controls.Add(grid);
+        card.BodyHost.Controls.Add(RateToolbar(versionPicker, grid, () => grid.Rows.Add("", "", "")));
+        card.BodyHost.Controls.Add(SaveBar(effective, save));
+        return card;
+    }
+
+    private async Task SaveRatesAsync(
+        string tab,
+        string what,
+        DateTimePicker effective,
+        Func<string?, long, DateOnly, Task<ServiceResult<bool>>> save)
+    {
+        DateOnly from = UiKit.ValueOf(effective);
+        if (ConfirmModal.Show(FindForm(), "Save " + what,
+            $"Use this for {AppSession.ActiveCompanyName} from {UiKit.Date(from)}? Other companies and approved payrolls do not change.",
+            confirmText: "Save"))
+        {
+            Finish(await AppServices.ForActiveCompanyAsync((token, company) => save(token, company, from)), tab,
+                $"{what} saved. It applies from {UiKit.Date(from)}.");
         }
     }
 
-    private void PromptAddAllowance()
+    /// <summary>Lists every version and starts on the one in effect today: the company's own, or the starting rates.</summary>
+    private static FilterDropdown VersionPicker<T>(IReadOnlyList<T> versions, Func<T, (DateOnly From, bool IsDefault)> key, Action<T> show)
     {
-        using var dlg = new Form
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        T? current = versions.Where(v => key(v).From <= today)
+            .OrderBy(v => key(v).IsDefault)
+            .ThenByDescending(v => key(v).From)
+            .FirstOrDefault();
+        string Name(T version) => $"{UiKit.Date(key(version).From)}{(key(version).IsDefault ? " (starting rates)" : string.Empty)}"
+            + (Equals(version, current) ? " · in use" : string.Empty);
+
+        FilterDropdown picker = UiKit.Dropdown(versions.Select(Name), current is null ? null : Name(current));
+        picker.Dock = DockStyle.None;
+        picker.Size = new Size(280, 36);
+        picker.SelectedItemChanged += (_, name) => show(versions.First(v => Name(v) == name));
+        if (current is not null)
         {
-            Text = "Add Allowance Rule",
-            Size = new Size(420, 290),
-            StartPosition = FormStartPosition.CenterParent,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false,
-            MinimizeBox = false,
-            BackColor = AppTheme.Colors.SurfaceModal
-        };
-        var txtName = new AppTextBox { LabelText = "Allowance Name", PlaceholderText = "e.g. Hazard Pay", Dock = DockStyle.Top, Height = 68, BoxHeight = 38 };
-        var txtAmt = new AppTextBox { LabelText = "Default Monthly Amount (PHP)", PlaceholderText = "1000", Dock = DockStyle.Top, Height = 68, BoxHeight = 38 };
-        var chkTax = new CheckBox { Text = "Taxable Allowance", Dock = DockStyle.Top, Height = 28 };
-        var btnOk = new AppButton { Variant = AppButtonVariant.PrimaryStandard, Text = "Add Allowance", Dock = DockStyle.Bottom, Height = 38 };
-        btnOk.Click += (_, _) =>
+            show(current);
+        }
+        return picker;
+    }
+
+    private static FlowLayoutPanel RateToolbar(FilterDropdown versions, DataGridView grid, Action addRow)
+    {
+        AppButton add = UiKit.Button("+ Add Row", AppButtonVariant.SecondaryOutline, addRow);
+        AppButton remove = UiKit.Button("Remove Row", AppButtonVariant.SecondaryOutline, () =>
         {
-            if (decimal.TryParse(txtAmt.Text, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal amt))
+            if (grid.CurrentRow is { } row)
             {
-                try
+                grid.Rows.Remove(row);
+            }
+        });
+        versions.Margin = new Padding(0, 0, 10, 0);
+        FlowLayoutPanel bar = UiKit.Row(versions, add, remove);
+        bar.Dock = DockStyle.Top;
+        bar.Padding = new Padding(0, 0, 0, 8);
+        return bar;
+    }
+
+    private static StyledDataGridView RateGrid(params (string Header, bool IsMethod)[] columns)
+    {
+        var grid = new StyledDataGridView
+        {
+            Dock = DockStyle.Fill,
+            SelectionMode = DataGridViewSelectionMode.CellSelect,
+            EditMode = DataGridViewEditMode.EditOnEnter
+        };
+        grid.RowTemplate.Height = 36;
+        foreach (var (header, isMethod) in columns)
+        {
+            DataGridViewColumn column = isMethod
+                ? new DataGridViewComboBoxColumn { DataSource = new[] { "Percent", "Fixed amount" }, FlatStyle = FlatStyle.Flat }
+                : new DataGridViewTextBoxColumn();
+            column.HeaderText = header;
+            column.SortMode = DataGridViewColumnSortMode.NotSortable;
+            grid.Columns.Add(column);
+        }
+        return grid;
+    }
+
+    private static string Number(decimal value) => value.ToString("0.####", CultureInfo.InvariantCulture);
+
+    /// <summary>Reads the table as numbers; the "Computed as" column becomes 1 for Percent and 0 for Fixed amount.</summary>
+    private bool TryReadRows(DataGridView grid, int columns, out List<decimal[]> rows)
+    {
+        grid.EndEdit();
+        rows = [];
+        foreach (DataGridViewRow row in grid.Rows)
+        {
+            var values = new decimal[columns];
+            for (int c = 0; c < columns; c++)
+            {
+                string? text = row.Cells[c].Value?.ToString();
+                if (grid.Columns[c] is DataGridViewComboBoxColumn)
                 {
-                    PayrollConfigStore.Shared.AddAllowanceRule(txtName.Text, amt, chkTax.Checked);
-                    dlg.DialogResult = DialogResult.OK;
-                    dlg.Close();
+                    values[c] = text == "Percent" ? 1m : 0m;
                 }
-                catch (Exception ex)
+                else if (!UiKit.TryParseNumber(text, out values[c]))
                 {
-                    MessageBox.Show(dlg, ex.Message, "Add Allowance", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    UiKit.Warn(this, $"Row {row.Index + 1}, {grid.Columns[c].HeaderText}: enter a number.");
+                    return false;
                 }
             }
-        };
-        dlg.Padding = new Padding(18);
-        dlg.Controls.Add(btnOk);
-        dlg.Controls.Add(chkTax);
-        dlg.Controls.Add(txtAmt);
-        dlg.Controls.Add(txtName);
-        if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
-        {
-            BindGrids();
+            rows.Add(values);
         }
+        return true;
+    }
+
+    // History
+    private Control BuildHistory()
+    {
+        var loaded = AppServices.LoadForActiveCompany((token, company) => AppServices.Configuration.GetHistoryAsync(token, company));
+        if (loaded.Data is not { } history)
+        {
+            return Failed(loaded.Message);
+        }
+
+        var card = new SectionCard { Title = "Change History", Subtitle = "Who changed what. Double-click a row to read all of it." };
+        if (history.Count == 0)
+        {
+            card.BodyHost.Controls.Add(new EmptyState
+            {
+                Title = "No changes yet",
+                Description = "Every configuration change will be listed here.",
+                ActionText = string.Empty
+            });
+            return card;
+        }
+
+        AntdUI.Table table = MctTableHelper.CreateTable(rowHeight: 38, headerHeight: 36);
+        table.Columns =
+        [
+            new AntdUI.Column("When", "WHEN", AntdUI.ColumnAlign.Left) { Width = "18%", Ellipsis = true },
+            new AntdUI.Column("Who", "WHO", AntdUI.ColumnAlign.Left) { Width = "16%", Ellipsis = true },
+            new AntdUI.Column("Area", "AREA", AntdUI.ColumnAlign.Left) { Width = "17%", Ellipsis = true },
+            new AntdUI.Column("Change", "CHANGE", AntdUI.ColumnAlign.Left) { Width = "48%", Ellipsis = true }
+        ];
+        table.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is HistoryRow row)
+            {
+                UiKit.Info(this, string.Join(Environment.NewLine, Changes(row.Source)), $"{row.Area} · {row.When} · {row.Who}");
+            }
+        };
+
+        int pages = (int)Math.Ceiling(history.Count / (double)HistoryPageSize);
+        var pagination = new PaginationBar { Dock = DockStyle.Bottom, Padding = new Padding(0, 6, 0, 0) };
+        void Bind(int page)
+        {
+            List<ConfigurationHistoryDto> rows = history.Skip((page - 1) * HistoryPageSize).Take(HistoryPageSize).ToList();
+            table.DataSource = rows.Select(h => new HistoryRow
+            {
+                Source = h,
+                When = h.ChangedAt.ToLocalTime().ToString("MMM d, yyyy h:mm tt", CultureInfo.InvariantCulture),
+                Who = h.ChangedBy,
+                Area = AreaName(h.Area),
+                Change = string.Join("; ", Changes(h))
+            }).ToList();
+            pagination.SetPageInfo(rows.Count, history.Count, page, pages, "changes");
+        }
+        pagination.PageChanged += (_, page) => Bind(page);
+        Bind(1);
+        card.BodyHost.Controls.Add(table);
+        card.BodyHost.Controls.Add(pagination);
+        return card;
+    }
+
+    private static string AreaName(string table) => table switch
+    {
+        "payroll_settings" => "Pay rules",
+        "payroll_item_rules" => "Allowances & deductions",
+        "contribution_rates" => "Contributions",
+        "tax_brackets" => "Tax",
+        "holidays" => "Holidays",
+        _ => table
+    };
+
+    private static List<string> Changes(ConfigurationHistoryDto entry)
+    {
+        Dictionary<string, string> before = Values(entry.OldValues);
+        Dictionary<string, string> after = Values(entry.NewValues);
+        List<string> changes = [];
+        foreach (string key in before.Keys.Union(after.Keys))
+        {
+            bool had = before.TryGetValue(key, out string? old);
+            bool has = after.TryGetValue(key, out string? now);
+            if (had && has && old == now && key is not ("name" or "type"))
+            {
+                continue;
+            }
+            string label = PayrollSettingCatalog.All.FirstOrDefault(d => d.Key == key)?.Label
+                ?? CultureInfo.InvariantCulture.TextInfo.ToTitleCase(key.Replace('_', ' '));
+            changes.Add((had, has) switch
+            {
+                (true, true) when old != now => $"{label}: {old} → {now}",
+                (true, false) => $"{label}: {old} (removed)",
+                _ => $"{label}: {now}"
+            });
+        }
+        return changes;
+    }
+
+    private static Dictionary<string, string> Values(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return [];
+        }
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.ValueKind != JsonValueKind.Object
+            ? []
+            : document.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => Readable(p.Name, p.Value));
+    }
+
+    private static string Readable(string key, JsonElement value)
+    {
+        SettingDefinition? def = PayrollSettingCatalog.All.FirstOrDefault(d => d.Key == key);
+        return value.ValueKind switch
+        {
+            JsonValueKind.Null => "none",
+            JsonValueKind.True => "Yes",
+            JsonValueKind.False => "No",
+            JsonValueKind.Number when def is not null => Format(def, value.GetDecimal()),
+            JsonValueKind.Array => $"{value.GetArrayLength()} row(s) " + string.Join(", ", value.EnumerateArray().Select(row =>
+                row.ValueKind == JsonValueKind.Object ? "[" + string.Join(" | ", row.EnumerateObject().Select(p => p.Value.ToString())) + "]" : row.ToString())),
+            _ => value.ToString()
+        };
     }
 }

@@ -101,6 +101,14 @@ public class PayrollDetailEntity
     [Column("net_salary", TypeName = "numeric(15,2)")]
     public decimal NetSalary { get; set; }
 
+    /// <summary>Basic pay less absences, lates, and undertime. 13th month pay is this, summed for the year, divided by 12.</summary>
+    [Column("basic_earned", TypeName = "numeric(15,2)")]
+    public decimal BasicEarned { get; set; }
+
+    /// <summary>JSON of the supervisor's manual edits (PayrollAdjustments); null when the row is fully computed.</summary>
+    [Column("manual_edits")]
+    public string? ManualEdits { get; set; }
+
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }
 

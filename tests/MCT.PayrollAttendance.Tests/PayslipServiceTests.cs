@@ -1,88 +1,49 @@
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Tests;
 
 public class PayslipServiceTests
 {
-    private static EmployeeRecord CreateSampleEmployee() =>
-        new(
-            "EMP-2026-001",
-            "BB",
-            "Bianca Bautista",
-            "MCT Hotel",
-            "Operations",
-            "Operations Lead",
-            "Regular",
-            "Active",
-            new DateTime(2024, 1, 15),
-            "bianca@mct.com",
-            "0917-000-0001",
-            30000m,
-            4000m,
-            [false, true, true, true, true, true, false]);
-
-    [Fact]
-    public void ComputeSemiMonthlyPayslip_CalculatesExpectedBreakdown()
+    private static Payslip Sample(PayrollState state)
     {
-        var employee = CreateSampleEmployee();
-
-        var breakdown = PayslipDocumentService.ComputeSemiMonthlyPayslip(employee);
-
-        Assert.Equal(15000m, breakdown.BasicSemi);
-        Assert.Equal(2000m, breakdown.AllowSemi);
-        Assert.Equal(17000m, breakdown.GrossSemi);
-        Assert.Equal(14535m, breakdown.NetSemi);
-        Assert.Equal(2465m, breakdown.DeductionsSemi);
+        var employee = new EmployeeRecord(
+            "EMP-2026-001", "BB", "Bianca <Bautista>", "MCT Hotel", "Operations", "Staff", "Regular", "Active",
+            new DateTime(2024, 1, 15), "bianca@mct.com", "", 30000m, 0m, [false, true, true, true, true, true, false]);
+        var period = new PayrollPeriod(new(2026, 12, 16), new(2026, 12, 31), new(2026, 12, 31), 2);
+        var pay = new PayrollResult(period, 0m, 15000m,
+        [
+            new(PayrollItemCodes.Basic, "Basic Pay", 15000m, PayLineKind.Earning),
+            new("C1", "Rice, Meal", 1000m, PayLineKind.Earning),
+            new("SSS_EE", "SSS", 750m, PayLineKind.Deduction),
+            new("SSS_ER", "SSS (employer)", 1500m, PayLineKind.Employer)
+        ]);
+        var row = new PayrollRow(employee, pay, PayrollAdjustments.None);
+        return Payslip.From(new PayrollSheet(period, state, [row]), row);
     }
 
     [Fact]
-    public void BuildPayslipCsvAndHtml_IncludeEmployeeAndPeriodDetails()
+    public void Payslip_TakesItsIdPeriodAndStatusFromThePayroll()
     {
-        var employee = CreateSampleEmployee();
-
-        string csv = PayslipDocumentService.BuildPayslipCsv(employee, "PS-2025-05A-001", "May 1 – May 15, 2025", "May 15, 2025", "Pending");
-        string html = PayslipDocumentService.BuildPayslipHtml(employee, "PS-2025-05A-001", "May 1 – May 15, 2025", "May 15, 2025", forWord: false, "Released");
-
-        Assert.Contains("PS-2025-05A-001", csv);
-        Assert.Contains("Bianca Bautista", csv);
-        Assert.Contains("14535.00", csv);
-        Assert.Contains("Pending", csv);
-
-        Assert.Contains("OFFICIAL EMPLOYEE PAYSLIP", html);
-        Assert.Contains("PS-2025-05A-001", html);
-        Assert.Contains("Bianca Bautista", html);
-        Assert.Contains("Released", html);
+        Payslip slip = Sample(PayrollState.Approved);
+        Assert.Equal(("PS-2026-12B-EMP-2026-001", "Pending"), (slip.Id, slip.Status));
+        Assert.Equal("Released", Sample(PayrollState.Released).Status);
     }
 
     [Fact]
-    public void ComputeSemiMonthlyPayslip_ReducesDeductionsWhenBenefitsOptedOut()
+    public void CsvAndHtml_ShowEveryPayLineButNotTheEmployerShare()
     {
-        var withBenefits = CreateSampleEmployee();
-        var withoutBenefits = withBenefits with { HasSss = false, HasPhilHealth = false, HasPagIbig = false };
+        Payslip slip = Sample(PayrollState.Released);
+        string csv = PayslipDocumentService.BuildPayslipCsv(slip);
+        string html = PayslipDocumentService.BuildPayslipHtml(slip, forWord: false);
 
-        var fullBreakdown = PayslipDocumentService.ComputeSemiMonthlyPayslip(withBenefits);
-        var noBenefitsBreakdown = PayslipDocumentService.ComputeSemiMonthlyPayslip(withoutBenefits);
-
-        Assert.True(noBenefitsBreakdown.DeductionsSemi < fullBreakdown.DeductionsSemi);
-        Assert.True(noBenefitsBreakdown.NetSemi > fullBreakdown.NetSemi);
-    }
-
-    [Fact]
-    public void ContributionHelpers_UseCustomAmountsAndZeroOutOptedOutBenefits()
-    {
-        var emp = CreateSampleEmployee() with
-        {
-            HasSss = true,
-            SssAmount = 900m,
-            HasPhilHealth = false,
-            PhilHealthAmount = 500m,
-            HasPagIbig = true,
-            PagIbigAmount = 150m
-        };
-
-        Assert.Equal(900m, EmployeeDirectoryService.GetSssContribution(emp));
-        Assert.Equal(0m, EmployeeDirectoryService.GetPhilHealthContribution(emp));
-        Assert.Equal(150m, EmployeeDirectoryService.GetPagIbigContribution(emp));
+        Assert.Contains("\"Rice, Meal\",1000.00", csv);
+        Assert.Contains("\"SSS\",-750.00", csv);
+        Assert.Contains("\"Net Take-Home Pay\",15250.00", csv);
+        Assert.Contains("Rice, Meal", html);
+        Assert.Contains("15,250.00", html);
+        Assert.Contains("Bianca &lt;Bautista&gt;", html);
+        Assert.DoesNotContain("employer", csv + html, StringComparison.OrdinalIgnoreCase);
     }
 }

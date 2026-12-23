@@ -216,8 +216,7 @@ public static class AttendanceCsvImportService
 
         if (isExplicitAbsentOrLeave)
         {
-            status = rawStatus.Equals("Leave", StringComparison.OrdinalIgnoreCase) ? "On Leave" :
-                     rawStatus.Equals("On Leave", StringComparison.OrdinalIgnoreCase) ? "On Leave" : "Absent";
+            status = "Absent";
         }
         else if (amIn is null && amOut is null && pmIn is null && pmOut is null)
         {

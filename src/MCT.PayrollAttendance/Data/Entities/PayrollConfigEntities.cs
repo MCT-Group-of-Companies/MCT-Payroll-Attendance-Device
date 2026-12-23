@@ -260,3 +260,33 @@ public class PayrollItemRuleEmployeeEntity
 
     public PayrollItemRuleEntity Rule { get; set; } = null!;
 }
+
+/// <summary>A holiday observed by one company.</summary>
+[Table("holidays")]
+public class HolidayEntity
+{
+    [Key]
+    [Column("holiday_id")]
+    public long HolidayId { get; set; }
+
+    [Column("company_id")]
+    public long CompanyId { get; set; }
+
+    [Column("holiday_date")]
+    public DateOnly HolidayDate { get; set; }
+
+    [Required, MaxLength(100)]
+    [Column("holiday_name")]
+    public string HolidayName { get; set; } = string.Empty;
+
+    /// <summary>REGULAR or SPECIAL (special non-working).</summary>
+    [Required, MaxLength(50)]
+    [Column("holiday_type")]
+    public string HolidayType { get; set; } = "REGULAR";
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; }
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; }
+}

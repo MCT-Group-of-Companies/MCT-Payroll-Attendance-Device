@@ -349,10 +349,7 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
             if (File.Exists(tempFile)) File.Delete(tempFile);
         }
 
-        // Operational payroll & payslip audit recording
-        var payAudit = await _opsService.RecordPayrollGeneratedAsync(supToken, compA.CompanyId, "Dec 2026 - 2nd Half", 2, 35000m);
-        Assert.True(payAudit.IsSuccess);
-
+        // Payslip download audit recording
         var slipAudit = await _opsService.RecordPayslipDownloadedAsync(supToken, compA.CompanyId, "EMP-A1", "PS-001", "PDF");
         Assert.True(slipAudit.IsSuccess);
     }

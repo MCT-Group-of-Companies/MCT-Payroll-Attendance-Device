@@ -19,7 +19,8 @@ public sealed record EmployeeDto(
     string SalaryType,
     decimal BasicSalary,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    short RestDays = 65);
 
 public sealed record CreateEmployeeRequest(
     long? CompanyId,
@@ -31,7 +32,8 @@ public sealed record CreateEmployeeRequest(
     decimal BasicSalary,
     string Status = "ACTIVE",
     string? RequestedRole = null,
-    string? RequestedPassword = null);
+    string? RequestedPassword = null,
+    short RestDays = 65);
 
 public sealed record UpdateEmployeeRequest(
     long? ActiveCompanyId,
@@ -44,7 +46,8 @@ public sealed record UpdateEmployeeRequest(
     string Status,
     long? TargetCompanyId = null,
     string? RequestedRole = null,
-    string? RequestedPassword = null);
+    string? RequestedPassword = null,
+    short? RestDays = null);
 
 public interface IEmployeeService
 {
@@ -156,7 +159,8 @@ public sealed class EmployeeService : IEmployeeService
                 e.Salary != null ? e.Salary.SalaryType : "MONTHLY",
                 e.Salary != null ? e.Salary.BasicSalary : 0m,
                 e.CreatedAt,
-                e.UpdatedAt))
+                e.UpdatedAt,
+                e.RestDays))
             .ToListAsync(ct);
 
         return ServiceResult<IReadOnlyList<EmployeeDto>>.Ok(list, auth);
@@ -218,6 +222,11 @@ public sealed class EmployeeService : IEmployeeService
             return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Employee name is required (max 100 characters).");
         }
 
+        if (request.RestDays is < 0 or > 126)
+        {
+            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Choose at least one working day.");
+        }
+
         if (request.BasicSalary < 0)
         {
             return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Basic salary cannot be negative.");
@@ -258,6 +267,7 @@ public sealed class EmployeeService : IEmployeeService
             EmployeeEmail = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim(),
             Department = string.IsNullOrWhiteSpace(request.Department) ? null : request.Department.Trim(),
             Status = status,
+            RestDays = request.RestDays,
             Role = AuthRepository.RoleEmployee,
             FailedLoginAttempts = 0,
             CreatedAt = now,
@@ -293,6 +303,7 @@ public sealed class EmployeeService : IEmployeeService
                 employee_name = employee.EmployeeName,
                 department = employee.Department,
                 status = employee.Status,
+                rest_days = employee.RestDays,
                 salary_type = salaryType,
                 basic_salary = request.BasicSalary
             }),
@@ -389,6 +400,11 @@ public sealed class EmployeeService : IEmployeeService
             return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Invalid employee details.");
         }
 
+        if (request.RestDays is < 0 or > 126)
+        {
+            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Choose at least one working day.");
+        }
+
         bool duplicateCode = await db.Employees
             .AsNoTracking()
             .AnyAsync(e => e.EmployeeId != employeeId && e.EmployeeCode.ToLower() == code.ToLower(), ct);
@@ -420,6 +436,7 @@ public sealed class EmployeeService : IEmployeeService
             employee_name = employee.EmployeeName,
             department = employee.Department,
             status = employee.Status,
+            rest_days = employee.RestDays,
             salary_type = employee.Salary?.SalaryType,
             basic_salary = employee.Salary?.BasicSalary
         });
@@ -432,6 +449,7 @@ public sealed class EmployeeService : IEmployeeService
         employee.EmployeeEmail = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim();
         employee.Department = string.IsNullOrWhiteSpace(request.Department) ? null : request.Department.Trim();
         employee.Status = status;
+        employee.RestDays = request.RestDays ?? employee.RestDays;
         employee.UpdatedAt = now;
 
         if (employee.Salary is null)
@@ -468,6 +486,7 @@ public sealed class EmployeeService : IEmployeeService
                 employee_name = employee.EmployeeName,
                 department = employee.Department,
                 status = employee.Status,
+                rest_days = employee.RestDays,
                 salary_type = salaryType,
                 basic_salary = request.BasicSalary
             }),
@@ -763,7 +782,8 @@ public sealed class EmployeeService : IEmployeeService
                 e.Salary != null ? e.Salary.SalaryType : "MONTHLY",
                 e.Salary != null ? e.Salary.BasicSalary : 0m,
                 e.CreatedAt,
-                e.UpdatedAt))
+                e.UpdatedAt,
+                e.RestDays))
             .SingleAsync(ct);
     }
 }

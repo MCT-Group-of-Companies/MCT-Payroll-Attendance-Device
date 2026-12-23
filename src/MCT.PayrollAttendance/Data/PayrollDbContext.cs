@@ -25,6 +25,7 @@ public sealed class PayrollDbContext : DbContext
     public DbSet<PayrollSettingEntity> PayrollSettings => Set<PayrollSettingEntity>();
     public DbSet<PayrollItemRuleEntity> PayrollItemRules => Set<PayrollItemRuleEntity>();
     public DbSet<PayrollItemRuleEmployeeEntity> PayrollItemRuleEmployees => Set<PayrollItemRuleEmployeeEntity>();
+    public DbSet<HolidayEntity> Holidays => Set<HolidayEntity>();
     public DbSet<EmployeeAllowanceEntity> EmployeeAllowances => Set<EmployeeAllowanceEntity>();
     public DbSet<EmployeeDeductionEntity> EmployeeDeductions => Set<EmployeeDeductionEntity>();
     public DbSet<DeductionScheduleEntity> DeductionSchedules => Set<DeductionScheduleEntity>();
@@ -128,6 +129,14 @@ public sealed class PayrollDbContext : DbContext
         modelBuilder.Entity<PayrollItemRuleEntity>()
             .HasIndex(r => new { r.CompanyId, r.ItemTypeId, r.EffectiveFrom })
             .IsUnique();
+
+        modelBuilder.Entity<HolidayEntity>(entity =>
+        {
+            entity.HasIndex(h => new { h.CompanyId, h.HolidayDate }).IsUnique();
+            entity.ToTable(t => t.HasCheckConstraint("ck_holidays_type", "holiday_type IN ('REGULAR','SPECIAL')"));
+        });
+
+        modelBuilder.Entity<EmployeeEntity>().Property(e => e.RestDays).HasDefaultValue((short)65).ValueGeneratedNever();
 
         modelBuilder.Entity<PayrollItemRuleEmployeeEntity>()
             .HasKey(e => new { e.RuleId, e.EmployeeId });
@@ -299,6 +308,12 @@ public sealed class PayrollDbContext : DbContext
             .HasOne<CompanyEntity>()
             .WithMany()
             .HasForeignKey(s => s.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<HolidayEntity>()
+            .HasOne<CompanyEntity>()
+            .WithMany()
+            .HasForeignKey(h => h.CompanyId)
             .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<PayrollPeriodEntity>()

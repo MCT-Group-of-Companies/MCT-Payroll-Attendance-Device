@@ -105,7 +105,7 @@ CREATE TABLE employee_salaries (
 
 -- ---------------------------------------------------------------------
 -- 2. PAYROLL LOOKUPS & CONFIGURATION (FR-CON-001..009)
---    New databases: after this file, also run migrations/v6_to_v7_company_configuration.sql, then v7_to_v8_company_rates.sql.
+--    New databases: after this file, also run migrations/v6_to_v7_company_configuration.sql, v7_to_v8_company_rates.sql, and v8_to_v9_payroll_runs.sql.
 -- ---------------------------------------------------------------------
 CREATE TABLE payroll_periods (
     payroll_period_id  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

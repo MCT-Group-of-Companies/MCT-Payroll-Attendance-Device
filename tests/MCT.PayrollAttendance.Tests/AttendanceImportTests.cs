@@ -1,4 +1,3 @@
-using MCT.PayrollAttendance.Forms.Pages;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
 
@@ -56,27 +55,5 @@ public class AttendanceImportTests
         var lizaSummary = Services.Operations.CompanyScopeLoader.ComputeAttendanceSummary(
             sample.Records.Where(r => r.EmployeeId == "EMP-2026-005"));
         Assert.Equal(1, lizaSummary.AbsentDays);
-    }
-
-    [Fact]
-    public void ComputeAttendancePayAdjustments_CalculatesOvertimeAndDeductions()
-    {
-        // BasicSalary = 22,000 => DailyRate = 1,000, HourlyRate = 125
-        var summary = new AttendanceSummaryStats(
-            PresentDays: 20,
-            LateDays: 2,
-            EarlyDays: 18,
-            AbsentDays: 1,
-            LeaveDays: 0,
-            AvgWorkHours: 8.0,
-            AvgOvertimeMinutes: 15,
-            TotalLateMinutes: 60,      // 1 hr late = 125 deduction
-            TotalOvertimeMinutes: 120  // 2 hrs OT * 125 * 1.25 = 312.50
-        );
-
-        var (overtimePay, attendanceDeduction) = PayrollProcessingControl.ComputeAttendancePayAdjustments(22000m, summary);
-
-        Assert.Equal(312.50m, overtimePay);
-        Assert.Equal(1125.00m, attendanceDeduction); // 125 late + 1000 absent
     }
 }

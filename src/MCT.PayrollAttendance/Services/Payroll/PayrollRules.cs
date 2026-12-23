@@ -9,7 +9,17 @@ public enum SettingSection
 {
     Salary,
     Schedule,
-    Attendance
+    Attendance,
+    Premium
+}
+
+public enum SettingKind
+{
+    Number,
+    YesNo,
+
+    /// <summary>Stored as minutes since midnight.</summary>
+    TimeOfDay
 }
 
 public sealed record SettingDefinition(
@@ -20,7 +30,8 @@ public sealed record SettingDefinition(
     decimal Default,
     decimal Min,
     decimal Max,
-    bool WholeNumber = false);
+    bool WholeNumber = false,
+    SettingKind Kind = SettingKind.Number);
 
 /// <summary>Every per-company payroll setting, with its default and allowed range.</summary>
 public static class PayrollSettingCatalog
@@ -36,6 +47,21 @@ public static class PayrollSettingCatalog
     public const string GracePeriodMinutes = "grace_period_minutes";
     public const string LateMultiplier = "late_multiplier";
     public const string UndertimeMultiplier = "undertime_multiplier";
+    public const string ShiftStart = "shift_start";
+    public const string ShiftEnd = "shift_end";
+    public const string BreakStart = "break_start";
+    public const string BreakMinutes = "break_minutes";
+    public const string RegularHolidayMultiplier = "regular_holiday_multiplier";
+    public const string SpecialHolidayMultiplier = "special_holiday_multiplier";
+    public const string RestDayMultiplier = "rest_day_multiplier";
+    public const string RegularHolidayRestDayMultiplier = "regular_holiday_rest_day_multiplier";
+    public const string SpecialHolidayRestDayMultiplier = "special_holiday_rest_day_multiplier";
+    public const string PremiumOvertimeMultiplier = "premium_overtime_multiplier";
+    public const string PayUnworkedRegularHoliday = "pay_unworked_regular_holiday";
+    public const string PayUnworkedSpecialHoliday = "pay_unworked_special_holiday";
+    public const string NightDifferentialRate = "night_differential_rate";
+    public const string NightStart = "night_start";
+    public const string NightEnd = "night_end";
 
     public static IReadOnlyList<SettingDefinition> All { get; } =
     [
@@ -51,7 +77,7 @@ public static class PayrollSettingCatalog
         new(SecondPayDelayDays, SettingSection.Schedule, "Second cutoff: days until payday",
             "Days after month end when salary is released. 0 = last day of the month.", 0m, 0m, 15m, true),
         new(MoveWeekendPayToFriday, SettingSection.Schedule, "Move weekend paydays to Friday",
-            "1 = yes, 0 = no.", 0m, 0m, 1m, true),
+            "Release salary on the Friday before when payday is a Saturday or Sunday.", 0m, 0m, 1m, true, SettingKind.YesNo),
 
         new(OvertimeMultiplier, SettingSection.Attendance, "Overtime rate multiplier",
             "1.25 pays 125% of the hourly rate.", 1.25m, 1m, 5m),
@@ -62,8 +88,36 @@ public static class PayrollSettingCatalog
         new(LateMultiplier, SettingSection.Attendance, "Late deduction multiplier",
             "1 deducts the exact time lost. 0 turns the deduction off.", 1m, 0m, 5m),
         new(UndertimeMultiplier, SettingSection.Attendance, "Undertime deduction multiplier",
-            "1 deducts the exact time lost. 0 turns the deduction off.", 1m, 0m, 5m)
+            "1 deducts the exact time lost. 0 turns the deduction off.", 1m, 0m, 5m),
+        Time(ShiftStart, SettingSection.Attendance, "Shift starts", "Clocking in after this is late.", 8 * 60),
+        Time(ShiftEnd, SettingSection.Attendance, "Shift ends", "Time after this is overtime. For a night shift, enter the time the next morning.", 17 * 60),
+        Time(BreakStart, SettingSection.Attendance, "Break starts", "Start of the unpaid meal break.", 12 * 60),
+        new(BreakMinutes, SettingSection.Attendance, "Break length (minutes)", "0 = no unpaid break.", 60m, 0m, 180m, true),
+
+        new(RegularHolidayMultiplier, SettingSection.Premium, "Regular holiday worked",
+            "1 = normal pay. 2 = double pay.", 1m, 1m, 5m),
+        new(SpecialHolidayMultiplier, SettingSection.Premium, "Special holiday worked",
+            "1 = normal pay. 1.3 = 30% more.", 1m, 1m, 5m),
+        new(RestDayMultiplier, SettingSection.Premium, "Rest day worked",
+            "1.3 pays 130% of the daily rate for working on a rest day.", 1.30m, 1m, 5m),
+        new(RegularHolidayRestDayMultiplier, SettingSection.Premium, "Regular holiday on a rest day",
+            "Used when the holiday falls on the employee's rest day.", 1.30m, 1m, 5m),
+        new(SpecialHolidayRestDayMultiplier, SettingSection.Premium, "Special holiday on a rest day",
+            "Used when the holiday falls on the employee's rest day.", 1.30m, 1m, 5m),
+        new(PremiumOvertimeMultiplier, SettingSection.Premium, "Overtime on a premium day",
+            "Multiplies the premium day's hourly rate. Only used on days that pay more than normal.", 1.30m, 1m, 5m),
+        new(PayUnworkedRegularHoliday, SettingSection.Premium, "Pay daily staff for unworked regular holidays",
+            "One day's pay if they worked at least one day in the cutoff.", 1m, 0m, 1m, true, SettingKind.YesNo),
+        new(PayUnworkedSpecialHoliday, SettingSection.Premium, "Pay daily staff for unworked special holidays",
+            "One day's pay if they worked at least one day in the cutoff.", 0m, 0m, 1m, true, SettingKind.YesNo),
+        new(NightDifferentialRate, SettingSection.Premium, "Night differential",
+            "0.10 adds 10% of the hourly rate for each night hour. 0 = none.", 0.10m, 0m, 1m),
+        Time(NightStart, SettingSection.Premium, "Night hours start", "Start of the hours that earn night differential.", 22 * 60),
+        Time(NightEnd, SettingSection.Premium, "Night hours end", "End of the hours that earn night differential.", 6 * 60)
     ];
+
+    private static SettingDefinition Time(string key, SettingSection section, string label, string help, int minutes) =>
+        new(key, section, label, help, minutes, 0m, 1439m, true, SettingKind.TimeOfDay);
 
     public static SettingDefinition Get(string key) => All.First(d => d.Key == key);
 }
@@ -154,8 +208,37 @@ public static class PayrollItemCodes
     public const string SssEmployee = "SSS_EE";
     public const string PhilHealthEmployee = "PHILHEALTH_EE";
     public const string PagIbigEmployee = "PAGIBIG_EE";
+    public const string SssEmployer = "SSS_ER";
+    public const string PhilHealthEmployer = "PHILHEALTH_ER";
+    public const string PagIbigEmployer = "PAGIBIG_ER";
+    public const string Tax = "WITHHOLDING_TAX";
+    public const string Overtime = "OVERTIME_PAY";
+    public const string Allowance = "ALLOWANCE";
+    public const string HolidayPay = "HOLIDAY_PAY";
+    public const string RestDayPay = "REST_DAY_PAY";
+    public const string NightDifferential = "NIGHT_DIFF";
+    public const string Bonus = "BONUS";
+    public const string AdvancePay = "ADVANCE_PAY";
+    public const string AttendanceDeduction = "ATTENDANCE_DED";
+    public const string Loan = "LOAN";
+    public const string CashAdvance = "CASH_ADVANCE";
+    public const string OtherDeduction = "OTHER_DEDUCTION";
+
+    /// <summary>Basic pay is a column of payroll_details, not a stored item type.</summary>
+    public const string Basic = "BASIC";
 
     public static readonly string[] Contributions = [SssEmployee, PhilHealthEmployee, PagIbigEmployee];
+
+    public static readonly string[] Loans = [Loan, CashAdvance, OtherDeduction];
+
+    private static readonly HashSet<string> BuiltIn =
+    [
+        Basic, .. Contributions, SssEmployer, PhilHealthEmployer, PagIbigEmployer, Tax, Overtime, Allowance, HolidayPay,
+        RestDayPay, NightDifferential, Bonus, AdvancePay, AttendanceDeduction, .. Loans
+    ];
+
+    /// <summary>True for an allowance or deduction category the company created itself.</summary>
+    public static bool IsCompanyItem(string code) => !BuiltIn.Contains(code);
 }
 
 /// <summary>A company allowance or deduction as it applies to one cutoff.</summary>
@@ -170,6 +253,15 @@ public sealed record CompanyItemRule(
     bool IsTaxable,
     IReadOnlySet<long> EmployeeIds);
 
+/// <summary>The part of a loan or cash advance due in one cutoff.</summary>
+public sealed record LoanInstallment(long DeductionId, long EmployeeId, string Code, string Label, decimal Amount);
+
+public enum HolidayType
+{
+    Regular,
+    Special
+}
+
 /// <summary>Everything needed to compute one cutoff for one company.</summary>
 public sealed record PayrollRules(
     PayrollPeriod Period,
@@ -177,4 +269,9 @@ public sealed record PayrollRules(
     IReadOnlyList<ContributionRateEntity> ContributionRates,
     IReadOnlyList<TaxBracketEntity> TaxBrackets,
     IReadOnlyDictionary<string, string> ContributionFrequencies,
-    IReadOnlyList<CompanyItemRule> Items);
+    IReadOnlyList<CompanyItemRule> Items)
+{
+    public IReadOnlyDictionary<DateOnly, HolidayType> Holidays { get; init; } = new Dictionary<DateOnly, HolidayType>();
+
+    public IReadOnlyList<LoanInstallment> Loans { get; init; } = [];
+}

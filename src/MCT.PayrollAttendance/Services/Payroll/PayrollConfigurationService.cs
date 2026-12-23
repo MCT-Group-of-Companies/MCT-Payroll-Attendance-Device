@@ -65,6 +65,8 @@ public sealed record GovernmentRatesDto(
     IReadOnlyList<ContributionRateVersion> Contributions,
     IReadOnlyList<TaxBracketVersion> TaxBrackets);
 
+public sealed record HolidayDto(long HolidayId, DateOnly Date, string Name, HolidayType Type);
+
 public sealed record ConfigurationHistoryDto(
     DateTimeOffset ChangedAt,
     string ChangedBy,
@@ -120,13 +122,27 @@ public interface IPayrollConfigurationService
         IReadOnlyList<TaxBracketInput> rows,
         CancellationToken ct = default);
 
+    Task<ServiceResult<IReadOnlyList<HolidayDto>>> ListHolidaysAsync(string? sessionToken, long companyId, int year, CancellationToken ct = default);
+
+    /// <summary>Adds a holiday, or changes it when the date already has one.</summary>
+    Task<ServiceResult<bool>> SaveHolidayAsync(
+        string? sessionToken,
+        long companyId,
+        DateOnly date,
+        string name,
+        HolidayType type,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<bool>> DeleteHolidayAsync(string? sessionToken, long companyId, long holidayId, CancellationToken ct = default);
+
     Task<ServiceResult<IReadOnlyList<ConfigurationHistoryDto>>> GetHistoryAsync(string? sessionToken, long companyId, CancellationToken ct = default);
 
-    /// <summary>Rules for the current cutoff and the ones before it, newest first.</summary>
+    /// <summary>Rules for the current cutoff and the ones before it, newest first. periodStart begins at an earlier cutoff.</summary>
     Task<ServiceResult<IReadOnlyList<PayrollRules>>> GetPayrollRulesAsync(
         string? sessionToken,
         long companyId,
         int periodCount = 1,
+        DateOnly? periodStart = null,
         CancellationToken ct = default);
 }
 
@@ -234,6 +250,12 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
         if (CheckEffectiveDate(effectiveFrom, history) is { } dateError)
         {
             return Invalid<bool>(dateError);
+        }
+
+        if (section == SettingSection.Schedule
+            && (await PayrollPeriodStore.LockedRangesAsync(db, companyId, ct)).Any(l => l.End >= effectiveFrom))
+        {
+            return Invalid<bool>("A payroll on or after this date is already approved. Choose a later month.");
         }
 
         SettingsSnapshot before = history.At(effectiveFrom);
@@ -785,6 +807,115 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
         return ServiceResult<bool>.Ok(true, auth);
     }
 
+    public async Task<ServiceResult<IReadOnlyList<HolidayDto>>> ListHolidaysAsync(
+        string? sessionToken,
+        long companyId,
+        int year,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await AuthorizeCompanyAsync(sessionToken, companyId, Permission.ManageConfiguration, ct);
+        if (!auth.IsAllowed)
+        {
+            return ServiceResult<IReadOnlyList<HolidayDto>>.FromAuthorizationFailure(auth);
+        }
+
+        await using var db = _contextFactory();
+        var (from, to) = (new DateOnly(year, 1, 1), new DateOnly(year, 12, 31));
+        List<HolidayEntity> rows = await db.Holidays
+            .AsNoTracking()
+            .Where(h => h.CompanyId == companyId && h.HolidayDate >= from && h.HolidayDate <= to)
+            .OrderBy(h => h.HolidayDate)
+            .ToListAsync(ct);
+        return ServiceResult<IReadOnlyList<HolidayDto>>.Ok(
+            rows.Select(h => new HolidayDto(h.HolidayId, h.HolidayDate, h.HolidayName, HolidayTypeOf(h))).ToList(),
+            auth);
+    }
+
+    public async Task<ServiceResult<bool>> SaveHolidayAsync(
+        string? sessionToken,
+        long companyId,
+        DateOnly date,
+        string name,
+        HolidayType type,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await AuthorizeCompanyAsync(sessionToken, companyId, Permission.ManageConfiguration, ct);
+        if (!auth.IsAllowed)
+        {
+            return ServiceResult<bool>.FromAuthorizationFailure(auth);
+        }
+
+        name = (name ?? string.Empty).Trim();
+        if (name.Length is 0 or > 100)
+        {
+            return Invalid<bool>("Holiday name is required and must be 100 characters or fewer.");
+        }
+
+        await using var db = _contextFactory();
+        if (await LockedHolidayErrorAsync(db, companyId, date, ct) is { } error)
+        {
+            return Invalid<bool>(error);
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        HolidayEntity? row = await db.Holidays.FirstOrDefaultAsync(h => h.CompanyId == companyId && h.HolidayDate == date, ct);
+        Dictionary<string, object?>? before = row is null ? null : DescribeHoliday(row);
+        if (row is null)
+        {
+            row = new HolidayEntity { CompanyId = companyId, HolidayDate = date, CreatedAt = now };
+            db.Holidays.Add(row);
+        }
+        row.HolidayName = name;
+        row.HolidayType = type == HolidayType.Regular ? "REGULAR" : "SPECIAL";
+        row.UpdatedAt = now;
+        AddAudit(db, auth, companyId, before is null ? "CREATE" : "UPDATE", "holidays", null, before, DescribeHoliday(row), now);
+        await db.SaveChangesAsync(ct);
+        return ServiceResult<bool>.Ok(true, auth);
+    }
+
+    public async Task<ServiceResult<bool>> DeleteHolidayAsync(
+        string? sessionToken,
+        long companyId,
+        long holidayId,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await AuthorizeCompanyAsync(sessionToken, companyId, Permission.ManageConfiguration, ct);
+        if (!auth.IsAllowed)
+        {
+            return ServiceResult<bool>.FromAuthorizationFailure(auth);
+        }
+
+        await using var db = _contextFactory();
+        HolidayEntity? row = await db.Holidays.FirstOrDefaultAsync(h => h.HolidayId == holidayId && h.CompanyId == companyId, ct);
+        if (row is null)
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorCode.NotFound, "This holiday was not found in the active company.");
+        }
+        if (await LockedHolidayErrorAsync(db, companyId, row.HolidayDate, ct) is { } error)
+        {
+            return Invalid<bool>(error);
+        }
+
+        db.Holidays.Remove(row);
+        AddAudit(db, auth, companyId, "DELETE", "holidays", holidayId, DescribeHoliday(row), [], _timeProvider.GetUtcNow());
+        await db.SaveChangesAsync(ct);
+        return ServiceResult<bool>.Ok(true, auth);
+    }
+
+    private static async Task<string?> LockedHolidayErrorAsync(PayrollDbContext db, long companyId, DateOnly date, CancellationToken ct) =>
+        (await PayrollPeriodStore.LockedRangesAsync(db, companyId, ct)).Any(l => l.Start <= date && l.End >= date)
+            ? "The payroll for this date is already approved. Reopen it to change this holiday."
+            : null;
+
+    private static HolidayType HolidayTypeOf(HolidayEntity h) => h.HolidayType == "REGULAR" ? HolidayType.Regular : HolidayType.Special;
+
+    private static Dictionary<string, object?> DescribeHoliday(HolidayEntity h) => new()
+    {
+        ["date"] = h.HolidayDate,
+        ["name"] = h.HolidayName,
+        ["type"] = h.HolidayType
+    };
+
     public async Task<ServiceResult<IReadOnlyList<ConfigurationHistoryDto>>> GetHistoryAsync(
         string? sessionToken,
         long companyId,
@@ -817,6 +948,7 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
         string? sessionToken,
         long companyId,
         int periodCount = 1,
+        DateOnly? periodStart = null,
         CancellationToken ct = default)
     {
         AuthorizationResult auth = await AuthorizeCompanyAsync(sessionToken, companyId, Permission.ManagePayroll, ct);
@@ -827,12 +959,31 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
 
         await using var db = _contextFactory();
         SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        if (periodStart is { } start && (start > Today || PaySchedule.ForDate(start, history).Start != start))
+        {
+            return Invalid<IReadOnlyList<PayrollRules>>("This is not a payroll cutoff of the active company.");
+        }
+
         List<PayrollItemRuleEntity> itemRules = await LoadRulesAsync(db, companyId, ct);
         List<ContributionRateEntity> allRates = await ContributionRatesFor(db, companyId).AsNoTracking().ToListAsync(ct);
         List<TaxBracketEntity> allBrackets = await TaxBracketsFor(db, companyId).AsNoTracking().ToListAsync(ct);
 
+        Dictionary<DateOnly, HolidayType> holidays = await db.Holidays
+            .AsNoTracking()
+            .Where(h => h.CompanyId == companyId)
+            .ToDictionaryAsync(h => h.HolidayDate, HolidayTypeOf, ct);
+        List<EmployeeDeductionEntity> loans = await db.EmployeeDeductions
+            .AsNoTracking()
+            .Include(d => d.ItemType)
+            .Include(d => d.FirstDeductionPeriod)
+            .Include(d => d.Schedules)
+                .ThenInclude(s => s.PayrollPeriod)
+            .Where(d => d.Status == "ACTIVE" && d.Employee.CompanyId == companyId)
+            .OrderBy(d => d.DeductionId)
+            .ToListAsync(ct);
+
         var result = new List<PayrollRules>();
-        DateOnly date = Today;
+        DateOnly date = periodStart ?? Today;
         for (int i = 0; i < Math.Clamp(periodCount, 1, 24); i++)
         {
             PayrollPeriod period = PaySchedule.ForDate(date, history);
@@ -849,7 +1000,7 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
             {
                 // Never compute pay with a silent zero deduction.
                 return Invalid<IReadOnlyList<PayrollRules>>(
-                    $"No {string.Join(", ", missing)} rates are set for {period.Label}. Add them under Government Rates in Configuration.");
+                    $"No {string.Join(", ", missing)} rates are set for {period.Label}. Add them in Payroll Configuration.");
             }
 
             List<PayrollItemRuleEntity> effective = itemRules.Where(r => IsEffective(r, asOf)).ToList();
@@ -874,11 +1025,37 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
                         r.Eligibility,
                         r.IsTaxable,
                         r.Employees.Select(e => e.EmployeeId).ToHashSet()))
-                    .ToList()));
+                    .ToList())
+            {
+                Holidays = holidays,
+                Loans = loans.Select(d => InstallmentFor(d, period)).OfType<LoanInstallment>().ToList()
+            });
             date = period.Start.AddDays(-1);
         }
 
         return ServiceResult<IReadOnlyList<PayrollRules>>.Ok(result, auth);
+    }
+
+    /// <summary>What is due this cutoff, never more than what is left after amounts already booked in other cutoffs.</summary>
+    private static LoanInstallment? InstallmentFor(EmployeeDeductionEntity loan, PayrollPeriod period)
+    {
+        if (loan.FirstDeductionPeriod.StartDate > period.Start)
+        {
+            return null;
+        }
+
+        decimal reserved = loan.Schedules
+            .Where(s => s.Status == "SCHEDULED" && s.PayrollPeriod.StartDate != period.Start)
+            .Sum(s => s.Amount);
+        decimal amount = Math.Min(loan.InstallmentAmount, loan.Balance - reserved);
+        return amount <= 0m
+            ? null
+            : new LoanInstallment(
+                loan.DeductionId,
+                loan.EmployeeId,
+                loan.ItemType.ItemCode,
+                string.IsNullOrWhiteSpace(loan.Remarks) ? loan.ItemType.ItemName : loan.Remarks,
+                amount);
     }
 
     private Task<AuthorizationResult> AuthorizeCompanyAsync(string? sessionToken, long companyId, Permission permission, CancellationToken ct) =>

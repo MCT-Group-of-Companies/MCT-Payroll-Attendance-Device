@@ -1,3 +1,6 @@
+using System.Data.Common;
+using Microsoft.EntityFrameworkCore;
+using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Services.Admin;
 using MCT.PayrollAttendance.Services.Attendance;
@@ -25,24 +28,51 @@ public static class AppServices
 
     public static IPayrollConfigurationService Configuration { get; private set; } = new PayrollConfigurationService(Authorization);
     public static IPayrollComputationService PayrollComputation { get; private set; } = new PayrollComputationService(Configuration, Employees, Attendance);
+    public static IPayrollRunService PayrollRuns { get; private set; } = new PayrollRunService(Authorization, PayrollComputation);
+    public static ILoanService Loans { get; private set; } = new LoanService(Authorization);
 
     public static event Action<string>? SessionInvalidated;
     public static event Action<ActorContext, string>? CompanyRevoked;
 
-    public static void InitializeDefaults()
+    /// <summary>The factory and clock are only passed by tests.</summary>
+    public static void InitializeDefaults(Func<PayrollDbContext>? contextFactory = null, TimeProvider? timeProvider = null)
     {
-        var auditRepo = new AuditLogRepository();
-        Authorization = new AuthorizationService(auditLogRepository: auditRepo);
-        Companies = new CompanyService(Authorization);
-        Users = new UserAccountService(Authorization);
-        Employees = new EmployeeService(Authorization, auditLogRepository: auditRepo);
-        AuditLogs = new AuditLogQueryService(Authorization);
-        Attendance = new AttendanceImportService(Authorization);
-        Operations = new OperationalAuditService(Authorization, auditRepo);
+        var auditRepo = new AuditLogRepository(contextFactory);
+        Authorization = new AuthorizationService(contextFactory, auditRepo, timeProvider);
+        Companies = new CompanyService(Authorization, contextFactory, timeProvider);
+        Users = new UserAccountService(Authorization, contextFactory, timeProvider);
+        Employees = new EmployeeService(Authorization, contextFactory, auditRepo, timeProvider);
+        AuditLogs = new AuditLogQueryService(Authorization, contextFactory);
+        Attendance = new AttendanceImportService(Authorization, contextFactory, timeProvider);
+        Operations = new OperationalAuditService(Authorization, auditRepo, timeProvider);
         Email = new SupabaseEmailService();
-        Configuration = new PayrollConfigurationService(Authorization);
+        Configuration = new PayrollConfigurationService(Authorization, contextFactory, timeProvider);
         PayrollComputation = new PayrollComputationService(Configuration, Employees, Attendance);
+        PayrollRuns = new PayrollRunService(Authorization, PayrollComputation, contextFactory, timeProvider);
+        Loans = new LoanService(Authorization, contextFactory, timeProvider);
     }
+
+    /// <summary>Runs a service call for the supervisor's active company. An unreachable database becomes a normal failure.</summary>
+    public static async Task<ServiceResult<T>> ForActiveCompanyAsync<T>(Func<string?, long, Task<ServiceResult<T>>> call)
+    {
+        if (!AppSession.IsSupervisor || AppSession.ActiveCompanyId is not { } companyId)
+        {
+            return ServiceResult<T>.Fail(ServiceErrorCode.Forbidden, "Sign in as a Supervisor and choose a company.");
+        }
+
+        try
+        {
+            return await call(AppSession.SessionToken, companyId);
+        }
+        catch (Exception ex) when (ex is DbException or DbUpdateException or TimeoutException or InvalidOperationException)
+        {
+            return ServiceResult<T>.Fail(ServiceErrorCode.Conflict, "The database could not be reached or refused the change. Nothing was saved. Try again.");
+        }
+    }
+
+    /// <summary>Same, but waits for the result. For pages that load while they are being built.</summary>
+    public static ServiceResult<T> LoadForActiveCompany<T>(Func<string?, long, Task<ServiceResult<T>>> call) =>
+        Task.Run(() => ForActiveCompanyAsync(call)).GetAwaiter().GetResult();
 
     public static bool HandleAuthorizationFailure<T>(ServiceResult<T> result, Form? owner = null)
     {

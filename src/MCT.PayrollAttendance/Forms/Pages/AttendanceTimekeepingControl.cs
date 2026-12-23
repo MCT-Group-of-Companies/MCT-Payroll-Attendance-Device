@@ -10,7 +10,7 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 
 /// <summary>
 /// Attendance &amp; Timekeeping page with Biometrics CSV import, shift-based Late/Early/OT calculation,
-/// and live AttendanceStore persistence.
+/// and corrections saved to the database.
 /// </summary>
 public class AttendanceTimekeepingControl : UserControl
 {
@@ -59,7 +59,7 @@ public class AttendanceTimekeepingControl : UserControl
         {
             Dock = DockStyle.Left,
             AutoSize = false,
-            Width = 520,
+            Width = 390,
             TextAlign = ContentAlignment.MiddleLeft,
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
@@ -123,7 +123,7 @@ public class AttendanceTimekeepingControl : UserControl
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, 14, 0),
-            PlaceholderText = "Search for employee, location, or status..."
+            PlaceholderText = "Search for employee, remarks, or status..."
         };
         _searchInput.SearchTextChanged += (_, _) =>
         {
@@ -165,7 +165,7 @@ public class AttendanceTimekeepingControl : UserControl
             new AntdUI.Column("ClockWindowPm", "PM IN / OUT", AntdUI.ColumnAlign.Center) { Width = "12%", Ellipsis = true },
             new AntdUI.Column("Overtime", "OT", AntdUI.ColumnAlign.Center) { Width = "6%", Ellipsis = true },
             new AntdUI.Column("Undertime", "UT", AntdUI.ColumnAlign.Center) { Width = "6%", Ellipsis = true },
-            new AntdUI.Column("Location", "LOCATION", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Location", "REMARKS", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
             new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "9%" },
             new AntdUI.Column("Action", "ADJUST", AntdUI.ColumnAlign.Center) { Width = "7%" }
         ];
@@ -180,7 +180,10 @@ public class AttendanceTimekeepingControl : UserControl
             if (e.Column?.Key == "Action")
             {
                 using var modal = new EditAttendanceModal(row.Source);
-                modal.ShowDialog(FindForm());
+                if (modal.ShowDialog(FindForm()) == DialogResult.OK)
+                {
+                    BindRows();
+                }
                 return;
             }
 

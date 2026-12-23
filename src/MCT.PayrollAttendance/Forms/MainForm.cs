@@ -330,7 +330,7 @@ public partial class MainForm : Form
                 break;
 
             case "PayrollConfig":
-                _header.SetHeader("Payroll Configuration", "Configure salary rules, cutoff periods, OT/late/undertime rates, allowances, and tax.");
+                _header.SetHeader("Payroll Configuration", $"Salary rules, cutoffs, attendance and premium pay, holidays, deductions, and tax.{companySuffix}");
                 _contentHost.Controls.Add(new PayrollConfigControl());
                 break;
 

@@ -24,8 +24,12 @@ public sealed record AttendanceRecord(
     string Source = "Biometrics CSV",
     int UndertimeMinutes = 0,
     string Remarks = "",
-    decimal? DaysWorked = null)
+    decimal? DaysWorked = null,
+    int NightMinutes = 0)
 {
+    /// <summary>A clock-in or clock-out is missing, so the day must be corrected before payroll can be approved.</summary>
+    public bool IsUnconfirmed => Status.Equals("Unconfirmed", StringComparison.OrdinalIgnoreCase);
+
     public string FormattedDate => FormatOrdinalDate(Date);
 
     public string ClockWindowAm => FormatWindow(AmIn, AmOut);
@@ -105,7 +109,6 @@ public sealed record AttendanceSummaryStats(
     int LateDays,
     int EarlyDays,
     int AbsentDays,
-    int LeaveDays,
     double AvgWorkHours,
     int AvgOvertimeMinutes,
     int TotalLateMinutes,

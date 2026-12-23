@@ -6,6 +6,7 @@ using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Admin;
 using MCT.PayrollAttendance.Services.Employees;
+using MCT.PayrollAttendance.Services.Operations;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -352,7 +353,7 @@ public class EmployeeManagementControl : UserControl
         _grid.DataSource = pageRows.Select(emp => new EmployeeTableRow
         {
             SourceDto = emp,
-            SourceRecord = ToEmployeeRecord(emp),
+            SourceRecord = CompanyScopeLoader.ToEmployeeRecord(emp),
             Employee = $"{emp.EmployeeName} ({emp.EmployeeCode})",
             Department = emp.Department ?? "General",
             Company = emp.CompanyName,
@@ -411,9 +412,10 @@ public class EmployeeManagementControl : UserControl
                 created.FullName,
                 created.Email,
                 created.Department,
-                "MONTHLY",
+                created.SalaryType,
                 created.BasicSalary,
-                created.Status.ToUpperInvariant()));
+                created.Status.ToUpperInvariant(),
+                RestDays: RestDaysOf(created)));
 
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
@@ -447,10 +449,11 @@ public class EmployeeManagementControl : UserControl
                 updated.FullName,
                 updated.Email,
                 updated.Department,
-                dto.SalaryType,
+                updated.SalaryType,
                 updated.BasicSalary,
                 updated.Status.ToUpperInvariant(),
-                targetCompanyId));
+                targetCompanyId,
+                RestDays: RestDaysOf(updated)));
 
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
@@ -556,21 +559,9 @@ public class EmployeeManagementControl : UserControl
         MessageBox.Show(FindForm(), $"Exported {_lastFiltered.Count} employee record(s) to CSV.", "Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
-    private static EmployeeRecord ToEmployeeRecord(EmployeeDto dto) => new(
-        EmployeeId: dto.EmployeeCode,
-        Initials: EmployeeDirectoryService.ComputeInitials(dto.EmployeeName),
-        FullName: dto.EmployeeName,
-        Company: dto.CompanyName,
-        Department: dto.Department ?? "General",
-        Position: dto.SalaryType == "DAILY" ? "Daily Staff" : "Staff",
-        EmploymentType: "Regular",
-        Status: FormatStatusLabel(dto.Status),
-        DateHired: dto.CreatedAt.LocalDateTime.Date,
-        Email: dto.Email ?? string.Empty,
-        Phone: string.Empty,
-        BasicSalary: dto.BasicSalary,
-        Allowances: 0m,
-        WorkingDays: [false, true, true, true, true, true, false]);
+    /// <summary>Bit 0 is Sunday; a set bit is a rest day.</summary>
+    private static short RestDaysOf(EmployeeRecord employee) =>
+        (short)Enumerable.Range(0, 7).Where(day => !employee.WorkingDays[day]).Sum(day => 1 << day);
 
     private static string FormatStatusLabel(string status) =>
         string.IsNullOrWhiteSpace(status)

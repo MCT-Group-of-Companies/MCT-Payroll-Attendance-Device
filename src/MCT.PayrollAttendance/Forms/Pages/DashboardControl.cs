@@ -5,6 +5,7 @@ using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Auth;
 using MCT.PayrollAttendance.Services.Operations;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -28,13 +29,18 @@ public class DashboardControl : UserControl
     private readonly List<RecentScan> _recentScans;
     private readonly IReadOnlyList<EmployeeRecord> _scopedEmployees;
     private readonly IReadOnlyList<AttendanceRecord> _scopedAttendance;
+    private readonly PayrollSheet? _payroll;
 
     public event EventHandler<string>? NavigateRequested;
 
     public DashboardControl()
     {
         _scopedEmployees = CompanyScopeLoader.LoadActiveCompanyEmployeesSync(Permission.ViewDashboard);
-        _scopedAttendance = CompanyScopeLoader.LoadActiveCompanyAttendanceSync();
+        _payroll = AppServices.LoadForActiveCompany((token, company) => AppServices.PayrollRuns.GetAsync(token, company)).Data;
+        IReadOnlyList<AttendanceRecord> attendance = CompanyScopeLoader.LoadActiveCompanyAttendanceSync();
+        _scopedAttendance = _payroll is null
+            ? attendance
+            : attendance.Where(r => DateOnly.FromDateTime(r.Date) >= _payroll.Period.Start && DateOnly.FromDateTime(r.Date) <= _payroll.Period.End).ToList();
 
         int totalStaff = Math.Max(1, _scopedEmployees.Count);
         Color[] palette =
@@ -50,13 +56,13 @@ public class DashboardControl : UserControl
             new CompanyMetric(activeCompanyName, _scopedEmployees.Count, totalStaff, palette[0])
         ];
 
-        _recentScans = _scopedAttendance
+        _recentScans = attendance
             .Take(10)
             .Select(r => new RecentScan(
                 r.Initials,
                 r.EmployeeName,
                 r.Company,
-                r.AmIn is not null ? AttendanceRecord.FormatTime(r.AmIn.Value) : "-",
+                $"{r.Date:MMM d}, {r.ClockWindowCombined}",
                 r.Status))
             .ToList();
 
@@ -129,14 +135,10 @@ public class DashboardControl : UserControl
         int totalEmployees = _scopedEmployees.Count;
         int activeEmployees = _scopedEmployees.Count(e => e.Status.Equals("Active", StringComparison.OrdinalIgnoreCase));
         int presentCount = _scopedAttendance.Count(r =>
-            !r.Status.Equals("Absent", StringComparison.OrdinalIgnoreCase) &&
-            !r.Status.Equals("On Leave", StringComparison.OrdinalIgnoreCase));
+            !r.Status.Equals("Absent", StringComparison.OrdinalIgnoreCase) && !r.IsUnconfirmed);
         int lateOrAbsentCount = _scopedAttendance.Count(r =>
             r.Status.Equals("Late", StringComparison.OrdinalIgnoreCase) ||
             r.Status.Equals("Absent", StringComparison.OrdinalIgnoreCase));
-        decimal estGross = _scopedEmployees
-            .Where(e => e.Status.Equals("Active", StringComparison.OrdinalIgnoreCase))
-            .Sum(e => e.BasicSalary + e.Allowances);
         string scopeLabel = AppSession.IsSupervisor && !string.IsNullOrWhiteSpace(AppSession.ActiveCompanyName)
             ? $"{AppSession.ActiveCompanyName} only"
             : "Active company scope";
@@ -156,9 +158,9 @@ public class DashboardControl : UserControl
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(4, 0, 8, 0),
-            Title = "Attendance Logs",
+            Title = "Days Present",
             Value = presentCount.ToString(),
-            Subtext = $"{activeEmployees} active staff",
+            Subtext = $"This cutoff, {activeEmployees} active staff",
             Icon = StatCardIcon.Present,
             AccentColor = AppTheme.Colors.StatusActiveFg
         }, 1, 0);
@@ -169,7 +171,7 @@ public class DashboardControl : UserControl
             Margin = new Padding(8, 0, 4, 0),
             Title = "Late / Absent",
             Value = lateOrAbsentCount.ToString(),
-            Subtext = "Flagged attendance logs",
+            Subtext = "Days in this cutoff",
             Icon = StatCardIcon.Alert,
             AccentColor = AppTheme.Colors.ErrorBorder
         }, 2, 0);
@@ -178,9 +180,9 @@ public class DashboardControl : UserControl
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(12, 0, 0, 0),
-            Title = "Next Payroll Run",
-            Value = "May 15",
-            Subtext = $"Est. ₱{estGross:N0} gross",
+            Title = "Next Payday",
+            Value = _payroll?.Period.PayDate.ToString("MMM d") ?? "-",
+            Subtext = _payroll is null ? "Payroll is not available" : $"₱{_payroll.Rows.Sum(r => r.Pay.GrossPay):N0} gross so far",
             Icon = StatCardIcon.Payroll,
             AccentColor = AppTheme.Colors.PrimaryDeep
         }, 3, 0);
@@ -207,7 +209,7 @@ public class DashboardControl : UserControl
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, 8, 0),
             Title = "Workforce by Company",
-            Subtitle = "Active headcount across MCT Group"
+            Subtitle = "Headcount of the active company"
         };
 
         var btnStaff = new AppButton
@@ -231,14 +233,15 @@ public class DashboardControl : UserControl
             Dock = DockStyle.Fill,
             Margin = new Padding(8, 0, 0, 0),
             Title = "Payroll Cycle Overview",
-            Subtitle = "May 1 – May 15, 2025 cutoff"
+            Subtitle = _payroll is null ? "Payroll is not available" : $"{_payroll.Period.Label} cutoff"
         };
 
+        int toFix = _payroll?.Rows.Count(r => r.Problem is not null) ?? 0;
         var statusPill = new StatusPill
         {
-            Kind = StatusPillKind.Active,
-            Text = "On Track",
-            Size = new Size(88, 26)
+            Kind = toFix > 0 ? StatusPillKind.Late : StatusPillKind.Active,
+            Text = toFix > 0 ? "Needs Fix" : _payroll?.State.ToString() ?? "-",
+            Size = new Size(96, 26)
         };
         payrollCard.SetHeaderAction(statusPill);
 
@@ -255,8 +258,8 @@ public class DashboardControl : UserControl
         cycleLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34f));
         cycleLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        AddCycleRow(cycleLayout, 0, "RFID Logs Validated", "116 / 128 employees");
-        AddCycleRow(cycleLayout, 1, "Pending Approvals", "3 overtime requests");
+        AddCycleRow(cycleLayout, 0, "Estimated Net Pay", _payroll is null ? "-" : UiKit.Peso(_payroll.Rows.Sum(r => r.Pay.NetPay)));
+        AddCycleRow(cycleLayout, 1, "To Fix Before Approval", $"{toFix} employee(s)");
 
         var actionFlow = new FlowLayoutPanel
         {
@@ -303,8 +306,8 @@ public class DashboardControl : UserControl
         var card = new SectionCard
         {
             Dock = DockStyle.Fill,
-            Title = "Recent Attendance Scans",
-            Subtitle = "Latest RFID check-ins across all branches",
+            Title = "Recent Attendance",
+            Subtitle = "Latest imported fingerprint records",
             BorderThickness = 0f
         };
 
@@ -323,7 +326,7 @@ public class DashboardControl : UserControl
         [
             new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
             new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "22%", Ellipsis = true },
-            new AntdUI.Column("Time", "CLOCK IN", AntdUI.ColumnAlign.Left) { Width = "20%", Ellipsis = true },
+            new AntdUI.Column("Time", "DATE AND TIME", AntdUI.ColumnAlign.Left) { Width = "28%", Ellipsis = true },
             new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "18%" }
         ];
 

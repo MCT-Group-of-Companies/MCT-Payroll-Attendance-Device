@@ -19,13 +19,13 @@ public class DbContextModelTests
     }
 
     [Fact]
-    public void PayrollDbContext_Builds23EntitySchemaWithSupabaseAuthLinkAndNoPasswordHash()
+    public void PayrollDbContext_Builds24EntitySchemaWithSupabaseAuthLinkAndNoPasswordHash()
     {
         using var db = CreateDesignTimeContext();
         var entityTypes = db.Model.GetEntityTypes().ToList();
         var tableNames = entityTypes.Select(e => e.GetTableName()).ToHashSet(StringComparer.Ordinal);
 
-        Assert.Equal(23, entityTypes.Count);
+        Assert.Equal(24, entityTypes.Count);
 
         // Dropped tables must not exist
         Assert.DoesNotContain("users", tableNames);
@@ -155,6 +155,7 @@ public class DbContextModelTests
                 ("contribution_rates", "company_id", DeleteBehavior.Cascade),
                 ("employee_companies", "company_id", DeleteBehavior.Cascade),
                 ("employees", "company_id", DeleteBehavior.SetNull),
+                ("holidays", "company_id", DeleteBehavior.Cascade),
                 ("payroll_item_rules", "company_id", DeleteBehavior.Cascade),
                 ("payroll_item_types", "company_id", DeleteBehavior.Cascade),
                 ("payroll_periods", "company_id", DeleteBehavior.SetNull),

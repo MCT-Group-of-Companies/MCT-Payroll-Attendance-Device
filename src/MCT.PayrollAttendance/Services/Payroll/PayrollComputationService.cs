@@ -21,6 +21,7 @@ public interface IPayrollComputationService
         string? sessionToken,
         long companyId,
         int periodCount = 1,
+        DateOnly? periodStart = null,
         CancellationToken ct = default);
 }
 
@@ -34,9 +35,10 @@ public sealed class PayrollComputationService(
         string? sessionToken,
         long companyId,
         int periodCount = 1,
+        DateOnly? periodStart = null,
         CancellationToken ct = default)
     {
-        var rules = await configuration.GetPayrollRulesAsync(sessionToken, companyId, periodCount, ct);
+        var rules = await configuration.GetPayrollRulesAsync(sessionToken, companyId, periodCount, periodStart, ct);
         if (!rules.IsSuccess || rules.Data is null)
         {
             return ServiceResult<PayrollRun>.Fail(rules.ErrorCode, rules.Message, rules.Authorization);

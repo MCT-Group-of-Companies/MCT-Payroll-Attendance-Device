@@ -1,0 +1,149 @@
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using MCT.PayrollAttendance.Data;
+using MCT.PayrollAttendance.Data.Entities;
+using MCT.PayrollAttendance.Data.Repositories;
+using MCT.PayrollAttendance.Models;
+using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Admin;
+using MCT.PayrollAttendance.Services.Attendance;
+using MCT.PayrollAttendance.Services.Auth;
+using MCT.PayrollAttendance.Services.Employees;
+using MCT.PayrollAttendance.Services.Payroll;
+using MCT.PayrollAttendance.Utils;
+
+namespace MCT.PayrollAttendance.Tests;
+
+/// <summary>Two companies with one Supervisor and one employee each, on an in-memory database.</summary>
+public abstract class PayrollTestBase : IDisposable
+{
+    // Clock is Dec 22, 2026, so the current cutoff is Dec 16-31.
+    protected static readonly DateOnly CutoffStart = new(2026, 12, 16);
+    protected static readonly DateOnly NextMonth = new(2027, 1, 1);
+
+    protected readonly SqliteConnection _connection = new("Data Source=:memory:");
+    protected readonly DbContextOptions<PayrollDbContext> _options;
+    protected readonly FixedClock _clock = new();
+    private protected readonly FakeSupabaseAuthClient _supabaseAuth = new();
+    protected readonly AuthenticationService _auth;
+    protected readonly AuthorizationService _authz;
+    protected readonly CompanyService _companies;
+    protected readonly UserAccountService _users;
+    protected readonly EmployeeService _employees;
+    protected readonly PayrollConfigurationService _config;
+    protected readonly PayrollComputationService _payroll;
+    protected readonly AttendanceImportService _attendance;
+    protected readonly PayrollRunService _runs;
+    protected readonly LoanService _loans;
+
+    protected PayrollTestBase()
+    {
+        _connection.Open();
+        _connection.CreateFunction("btrim", (string? value) => value?.Trim());
+        _options = new DbContextOptionsBuilder<PayrollDbContext>().UseSqlite(_connection).Options;
+        using (var db = NewDb())
+        {
+            db.Database.EnsureCreated();
+            foreach (string code in PayrollItemCodes.Contributions.Concat(PayrollItemCodes.Loans))
+            {
+                db.PayrollItemTypes.Add(new PayrollItemTypeEntity { ItemCode = code, ItemName = code, Category = "DEDUCTION" });
+            }
+            db.ContributionRates.AddRange(Rates());
+            db.TaxBrackets.AddRange(Brackets());
+            db.SaveChanges();
+        }
+
+        var audit = new AuditLogRepository(NewDb);
+        _auth = new AuthenticationService(new AuthRepository(NewDb), new SessionRepository(NewDb), audit, _clock, new AuthSecurityOptions(), _supabaseAuth);
+        _authz = new AuthorizationService(NewDb, audit, _clock);
+        _companies = new CompanyService(_authz, NewDb, _clock);
+        _users = new UserAccountService(_authz, NewDb, _clock, _supabaseAuth, () => "fake-admin-jwt");
+        _employees = new EmployeeService(_authz, NewDb, audit, _clock);
+        _config = new PayrollConfigurationService(_authz, NewDb, _clock);
+        _attendance = new AttendanceImportService(_authz, NewDb, _clock);
+        _payroll = new PayrollComputationService(_config, _employees, _attendance);
+        _runs = new PayrollRunService(_authz, _payroll, NewDb, _clock);
+        _loans = new LoanService(_authz, NewDb, _clock);
+    }
+
+    public virtual void Dispose()
+    {
+        _connection.Dispose();
+        GC.SuppressFinalize(this);
+    }
+
+    protected PayrollDbContext NewDb() => DbContextFactory.Create(_options);
+
+    protected static List<ContributionRateEntity> Rates() =>
+    [
+        new() { ContributionType = "SSS", RateType = "PERCENT", EmployeeShare = 0.05m, EmployerShare = 0.10m, EffectiveFrom = new(2025, 1, 1) },
+        new() { ContributionType = "PHILHEALTH", RateType = "PERCENT", EmployeeShare = 0.025m, EmployerShare = 0.025m, EffectiveFrom = new(2025, 1, 1) },
+        new() { ContributionType = "PAGIBIG", RateType = "FIXED", EmployeeShare = 200m, EmployerShare = 200m, EffectiveFrom = new(2025, 1, 1) }
+    ];
+
+    protected static List<TaxBracketEntity> Brackets() =>
+    [
+        new() { PayBasis = "SEMI_MONTHLY", BracketFrom = 0m, BaseTax = 0m, Rate = 0m, EffectiveFrom = new(2023, 1, 1) },
+        new() { PayBasis = "SEMI_MONTHLY", BracketFrom = 10417m, BaseTax = 0m, Rate = 0.15m, EffectiveFrom = new(2023, 1, 1) },
+        new() { PayBasis = "SEMI_MONTHLY", BracketFrom = 16667m, BaseTax = 937.50m, Rate = 0.20m, EffectiveFrom = new(2023, 1, 1) }
+    ];
+
+    protected sealed record World(string Admin, string SupA, string SupB, long CompanyA, long CompanyB, long EmployeeA, long EmployeeB);
+
+    protected async Task<World> SeedAsync()
+    {
+        Guid authId = _supabaseAuth.Register("admin@mct.local", "Password123!");
+        await using (var db = NewDb())
+        {
+            db.Employees.Add(new EmployeeEntity
+            {
+                EmployeeCode = "ADM-001",
+                EmployeeName = "Admin",
+                EmployeeEmail = "admin@mct.local",
+                Role = AuthRepository.RoleAdmin,
+                AuthUserId = authId
+            });
+            await db.SaveChangesAsync();
+        }
+        string admin = await LoginAsync("admin@mct.local");
+        long a = (await _companies.CreateAsync(admin, "Company A")).Data!.CompanyId;
+        long b = (await _companies.CreateAsync(admin, "Company B")).Data!.CompanyId;
+        await _users.CreateAsync(admin, new CreateUserRequest(null, "Sup A", "a@mct.local", "SUPERVISOR", "Password123!", [a]));
+        await _users.CreateAsync(admin, new CreateUserRequest(null, "Sup B", "b@mct.local", "SUPERVISOR", "Password123!", [b]));
+        long empA = (await _employees.CreateAsync(admin, new CreateEmployeeRequest(a, "EMP-A", "Ana", null, "Ops", "MONTHLY", 22000m))).Data!.EmployeeId;
+        long empB = (await _employees.CreateAsync(admin, new CreateEmployeeRequest(b, "EMP-B", "Ben", null, "Ops", "MONTHLY", 22000m))).Data!.EmployeeId;
+        return new World(admin, await LoginAsync("a@mct.local"), await LoginAsync("b@mct.local"), a, b, empA, empB);
+    }
+
+    protected async Task<string> LoginAsync(string email) =>
+        (await _auth.LoginAsync(new LoginRequest(email, "Password123!"))).SessionToken!;
+
+    protected async Task<PayrollRules> RulesAsync(string token, long companyId)
+    {
+        var result = await _config.GetPayrollRulesAsync(token, companyId);
+        Assert.True(result.IsSuccess, result.Message);
+        return result.Data![0];
+    }
+
+    protected static PayrollRules Rules(params CompanyItemRule[] items) => new(
+        new PayrollPeriod(CutoffStart, new(2026, 12, 31), new(2026, 12, 31), 2),
+        SettingsSnapshot.Defaults,
+        Rates(),
+        Brackets(),
+        new Dictionary<string, string>(),
+        items);
+
+    protected static EmployeeRecord Employee(string salaryType, decimal salary) => new(
+        "EMP-1", "E", "Employee", "Company", "Ops", "Staff", "Regular", "Active", DateTime.MinValue, "", "",
+        salary, 0m, [], SalaryType: salaryType, DatabaseId: 1);
+
+    protected static AttendanceRecord Day(int day, decimal worked = 1m, int late = 0, int overtime = 0, int undertime = 0) => new(
+        "EMP-1", "E", "Employee", "Staff", "Company", new DateTime(2026, 12, day), null, null, null, null,
+        overtime, late, 0, "", worked == 0m ? "Absent" : "Early", DaysWorked: worked, UndertimeMinutes: undertime);
+
+    protected sealed class FixedClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 12, 22, 4, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+}

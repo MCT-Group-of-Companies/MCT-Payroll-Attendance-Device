@@ -33,7 +33,8 @@ public sealed class AuthorizationService : IAuthorizationService
         Permission.ManageAttendance,
         Permission.ManageDeductions,
         Permission.ManagePayroll,
-        Permission.ManagePayslips
+        Permission.ManagePayslips,
+        Permission.ManageConfiguration
     ];
 
     private static readonly HashSet<string> AdminModules = new(StringComparer.OrdinalIgnoreCase)
@@ -49,7 +50,8 @@ public sealed class AuthorizationService : IAuthorizationService
         "Attendance",
         "Deductions",
         "Payroll",
-        "Payslips"
+        "Payslips",
+        "Configuration"
     };
 
     private readonly Func<PayrollDbContext> _contextFactory;

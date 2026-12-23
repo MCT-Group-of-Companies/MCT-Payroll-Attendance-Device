@@ -113,6 +113,8 @@ public static class CompanyScopeLoader
             Phone: string.Empty,
             BasicSalary: dto.BasicSalary,
             Allowances: 0m,
-            WorkingDays: [false, true, true, true, true, true, false]);
+            WorkingDays: [false, true, true, true, true, true, false],
+            SalaryType: dto.SalaryType,
+            DatabaseId: dto.EmployeeId);
     }
 }

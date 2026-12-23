@@ -403,6 +403,14 @@ public sealed class CompanyService : ICompanyService
             .Distinct()
             .ToListAsync(ct);
 
+        // Remove rows that point at this company's own payroll categories before those categories cascade away.
+        await db.Payrolls.Where(p => p.CompanyId == companyId).ExecuteDeleteAsync(ct);
+        IQueryable<long> ownedItemTypes = db.PayrollItemTypes
+            .Where(t => t.CompanyId == companyId)
+            .Select(t => t.ItemTypeId);
+        await db.EmployeeAllowances.Where(a => ownedItemTypes.Contains(a.ItemTypeId)).ExecuteDeleteAsync(ct);
+        await db.EmployeeDeductions.Where(d => ownedItemTypes.Contains(d.ItemTypeId)).ExecuteDeleteAsync(ct);
+
         db.Companies.Remove(entity);
         await db.SaveChangesAsync(ct);
 

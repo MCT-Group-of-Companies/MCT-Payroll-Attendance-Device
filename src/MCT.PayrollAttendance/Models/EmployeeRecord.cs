@@ -23,7 +23,9 @@ public sealed record EmployeeRecord(
     bool HasPagIbig = true,
     decimal? SssAmount = null,
     decimal? PhilHealthAmount = null,
-    decimal? PagIbigAmount = null);
+    decimal? PagIbigAmount = null,
+    string SalaryType = "MONTHLY",
+    long? DatabaseId = null);
 
 public sealed record EmployeeFilterCriteria(
     string Query = "",

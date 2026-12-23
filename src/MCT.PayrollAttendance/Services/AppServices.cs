@@ -4,6 +4,7 @@ using MCT.PayrollAttendance.Services.Attendance;
 using MCT.PayrollAttendance.Services.Auth;
 using MCT.PayrollAttendance.Services.Employees;
 using MCT.PayrollAttendance.Services.Operations;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Services;
 
@@ -20,6 +21,9 @@ public static class AppServices
     public static IAttendanceImportService Attendance { get; private set; } = new AttendanceImportService(Authorization);
     public static IOperationalAuditService Operations { get; private set; } = new OperationalAuditService(Authorization);
 
+    public static IPayrollConfigurationService Configuration { get; private set; } = new PayrollConfigurationService(Authorization);
+    public static IPayrollComputationService PayrollComputation { get; private set; } = new PayrollComputationService(Configuration, Employees, Attendance);
+
     public static event Action<string>? SessionInvalidated;
     public static event Action<ActorContext, string>? CompanyRevoked;
 
@@ -33,6 +37,8 @@ public static class AppServices
         AuditLogs = new AuditLogQueryService(Authorization);
         Attendance = new AttendanceImportService(Authorization);
         Operations = new OperationalAuditService(Authorization, auditRepo);
+        Configuration = new PayrollConfigurationService(Authorization);
+        PayrollComputation = new PayrollComputationService(Configuration, Employees, Attendance);
     }
 
     public static bool HandleAuthorizationFailure<T>(ServiceResult<T> result, Form? owner = null)

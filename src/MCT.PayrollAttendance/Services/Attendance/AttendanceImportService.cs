@@ -8,6 +8,7 @@ using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services.Auth;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Services.Attendance;
 
@@ -127,6 +128,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
 
         long resolvedPeriodId = await ResolveOrCreatePayrollPeriodAsync(
             db,
+            companyId,
             payrollPeriodId,
             parsedRows.FirstOrDefault(r => r.AttendanceDate.HasValue)?.AttendanceDate ?? DateOnly.FromDateTime(now.UtcDateTime),
             now,
@@ -356,7 +358,9 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 WorkedHours: Math.Round((double)(a.DaysWorked * 8m + a.OvertimeHours), 2),
                 Location: a.Remarks ?? "Imported Attendance",
                 Status: uiStatus,
-                Source: a.ImportId.HasValue ? "Excel / CSV Import" : "Manual");
+                Source: a.ImportId.HasValue ? "Excel / CSV Import" : "Manual",
+                DaysWorked: a.DaysWorked,
+                UndertimeMinutes: (int)Math.Round(a.UndertimeHours * 60m));
         }).ToList();
 
         return ServiceResult<IReadOnlyList<AttendanceRecord>>.Ok(records, auth);
@@ -568,6 +572,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
 
     private static async Task<long> ResolveOrCreatePayrollPeriodAsync(
         PayrollDbContext db,
+        long companyId,
         long? requestedPeriodId,
         DateOnly referenceDate,
         DateTimeOffset now,
@@ -577,41 +582,43 @@ public sealed class AttendanceImportService : IAttendanceImportService
         {
             bool exists = await db.PayrollPeriods
                 .AsNoTracking()
-                .AnyAsync(p => p.PayrollPeriodId == requestedPeriodId.Value, ct);
+                .AnyAsync(p => p.PayrollPeriodId == requestedPeriodId.Value
+                    && (p.CompanyId == null || p.CompanyId == companyId), ct);
             if (exists)
             {
                 return requestedPeriodId.Value;
             }
         }
 
-        short year = (short)referenceDate.Year;
-        short month = (short)referenceDate.Month;
-        short cutoff = (short)(referenceDate.Day <= 15 ? 1 : 2);
+        SettingHistory settings = await SettingHistory.LoadAsync(db, companyId, ct);
+        PayrollPeriod period = PaySchedule.ForDate(referenceDate, settings);
+        short year = (short)period.Start.Year;
+        short month = (short)period.Start.Month;
+        short cutoff = (short)period.Cutoff;
 
+        // Prefer the company's own period; reuse an older shared one only when its dates still match.
         PayrollPeriodEntity? existing = await db.PayrollPeriods
-            .FirstOrDefaultAsync(p => p.PeriodYear == year && p.PeriodMonth == month && p.Cutoff == cutoff, ct);
+            .Where(p => p.PeriodYear == year && p.PeriodMonth == month && p.Cutoff == cutoff
+                && p.StartDate == period.Start && p.EndDate == period.End
+                && (p.CompanyId == companyId || p.CompanyId == null))
+            .OrderBy(p => p.CompanyId == null)
+            .FirstOrDefaultAsync(ct);
 
         if (existing is not null)
         {
             return existing.PayrollPeriodId;
         }
 
-        DateOnly startDate = cutoff == 1
-            ? new DateOnly(year, month, 1)
-            : new DateOnly(year, month, 16);
-        DateOnly endDate = cutoff == 1
-            ? new DateOnly(year, month, 15)
-            : new DateOnly(year, month, DateTime.DaysInMonth(year, month));
-
         var created = new PayrollPeriodEntity
         {
-            PeriodName = $"{startDate:MMM yyyy} - {(cutoff == 1 ? "1st Half" : "2nd Half")}",
+            CompanyId = companyId,
+            PeriodName = $"{period.Start.ToString("MMM yyyy", CultureInfo.InvariantCulture)} - {(cutoff == 1 ? "1st Half" : "2nd Half")}",
             PeriodYear = year,
             PeriodMonth = month,
             Cutoff = cutoff,
-            StartDate = startDate,
-            EndDate = endDate,
-            PayDate = endDate,
+            StartDate = period.Start,
+            EndDate = period.End,
+            PayDate = period.PayDate,
             CreatedAt = now
         };
 

@@ -21,7 +21,9 @@ public sealed record AttendanceRecord(
     double WorkedHours,
     string Location,
     string Status,
-    string Source = "Biometrics CSV")
+    string Source = "Biometrics CSV",
+    decimal? DaysWorked = null,
+    int UndertimeMinutes = 0)
 {
     public string FormattedDate => FormatOrdinalDate(Date);
 

@@ -23,6 +23,8 @@ public sealed class PayrollDbContext : DbContext
     public DbSet<ContributionRateEntity> ContributionRates => Set<ContributionRateEntity>();
     public DbSet<TaxBracketEntity> TaxBrackets => Set<TaxBracketEntity>();
     public DbSet<PayrollSettingEntity> PayrollSettings => Set<PayrollSettingEntity>();
+    public DbSet<PayrollItemRuleEntity> PayrollItemRules => Set<PayrollItemRuleEntity>();
+    public DbSet<PayrollItemRuleEmployeeEntity> PayrollItemRuleEmployees => Set<PayrollItemRuleEmployeeEntity>();
     public DbSet<EmployeeAllowanceEntity> EmployeeAllowances => Set<EmployeeAllowanceEntity>();
     public DbSet<EmployeeDeductionEntity> EmployeeDeductions => Set<EmployeeDeductionEntity>();
     public DbSet<DeductionScheduleEntity> DeductionSchedules => Set<DeductionScheduleEntity>();
@@ -121,7 +123,7 @@ public sealed class PayrollDbContext : DbContext
 
         // Payroll lookups & configuration
         modelBuilder.Entity<PayrollPeriodEntity>()
-            .HasIndex(p => new { p.PeriodYear, p.PeriodMonth, p.Cutoff })
+            .HasIndex(p => new { p.CompanyId, p.PeriodYear, p.PeriodMonth, p.Cutoff })
             .IsUnique();
 
         modelBuilder.Entity<PayrollItemTypeEntity>()
@@ -129,8 +131,15 @@ public sealed class PayrollDbContext : DbContext
             .IsUnique();
 
         modelBuilder.Entity<PayrollSettingEntity>()
-            .HasIndex(s => new { s.SettingKey, s.EffectiveFrom })
+            .HasIndex(s => new { s.CompanyId, s.SettingKey, s.EffectiveFrom })
             .IsUnique();
+
+        modelBuilder.Entity<PayrollItemRuleEntity>()
+            .HasIndex(r => new { r.CompanyId, r.ItemTypeId, r.EffectiveFrom })
+            .IsUnique();
+
+        modelBuilder.Entity<PayrollItemRuleEmployeeEntity>()
+            .HasKey(e => new { e.RuleId, e.EmployeeId });
 
         // Employee allowances & deductions
         modelBuilder.Entity<EmployeeAllowanceEntity>()
@@ -274,6 +283,61 @@ public sealed class PayrollDbContext : DbContext
             .HasOne(ec => ec.Company)
             .WithMany(c => c.EmployeeCompanies)
             .HasForeignKey(ec => ec.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Company-owned configuration disappears with its company and is never re-homed to a shared (NULL) row.
+        modelBuilder.Entity<PayrollItemTypeEntity>()
+            .HasOne<CompanyEntity>()
+            .WithMany()
+            .HasForeignKey(t => t.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<ContributionRateEntity>()
+            .HasOne<CompanyEntity>()
+            .WithMany()
+            .HasForeignKey(r => r.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<TaxBracketEntity>()
+            .HasOne<CompanyEntity>()
+            .WithMany()
+            .HasForeignKey(r => r.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollSettingEntity>()
+            .HasOne<CompanyEntity>()
+            .WithMany()
+            .HasForeignKey(s => s.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollPeriodEntity>()
+            .HasOne<CompanyEntity>()
+            .WithMany()
+            .HasForeignKey(p => p.CompanyId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<PayrollItemRuleEntity>()
+            .HasOne<CompanyEntity>()
+            .WithMany()
+            .HasForeignKey(r => r.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollItemRuleEntity>()
+            .HasOne(r => r.ItemType)
+            .WithMany()
+            .HasForeignKey(r => r.ItemTypeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollItemRuleEmployeeEntity>()
+            .HasOne(e => e.Rule)
+            .WithMany(r => r.Employees)
+            .HasForeignKey(e => e.RuleId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollItemRuleEmployeeEntity>()
+            .HasOne<EmployeeEntity>()
+            .WithMany()
+            .HasForeignKey(e => e.EmployeeId)
             .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<EmployeeSalaryEntity>()

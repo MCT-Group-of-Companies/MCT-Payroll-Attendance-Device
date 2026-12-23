@@ -305,4 +305,15 @@ public class DbContextModelTests
         const string verifyFullConn = "Host=db.example.com;Port=5432;Database=mct_payroll;Username=postgres;SSL Mode=VerifyFull";
         Assert.Equal(verifyFullConn, DbContextFactory.ResolveReachableHost(verifyFullConn));
     }
+
+    [Fact]
+    public void PayrollDbContext_HasEfCoreMigrationsWithNoPendingModelChanges()
+    {
+        using var db = CreateDesignTimeContext();
+        var migrations = db.Database.GetMigrations().ToList();
+
+        Assert.NotEmpty(migrations);
+        Assert.Contains(migrations, m => m.EndsWith("_InitialCreate", StringComparison.Ordinal));
+        Assert.False(db.Database.HasPendingModelChanges());
+    }
 }

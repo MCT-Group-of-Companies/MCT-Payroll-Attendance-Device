@@ -80,10 +80,7 @@ public sealed class SupabaseEmailService : IEmailService
                 return await SendWithClientAsync(_httpClient, request, ct);
             }
 
-            using var ownedClient = new HttpClient
-            {
-                Timeout = TimeSpan.FromMilliseconds(options.TimeoutMs)
-            };
+            using var ownedClient = SupabaseHttpClientFactory.CreateClient(options.TimeoutMs);
             return await SendWithClientAsync(ownedClient, request, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

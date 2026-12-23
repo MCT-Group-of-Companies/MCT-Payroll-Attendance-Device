@@ -14,6 +14,7 @@ public sealed class PayrollDbContext : DbContext
     }
 
     public DbSet<CompanyEntity> Companies => Set<CompanyEntity>();
+    public DbSet<ShiftEntity> Shifts => Set<ShiftEntity>();
     public DbSet<EmployeeCompanyEntity> EmployeeCompanies => Set<EmployeeCompanyEntity>();
     public DbSet<EmployeeEntity> Employees => Set<EmployeeEntity>();
     public DbSet<AuthSessionEntity> AuthSessions => Set<AuthSessionEntity>();
@@ -23,6 +24,9 @@ public sealed class PayrollDbContext : DbContext
     public DbSet<ContributionRateEntity> ContributionRates => Set<ContributionRateEntity>();
     public DbSet<TaxBracketEntity> TaxBrackets => Set<TaxBracketEntity>();
     public DbSet<PayrollSettingEntity> PayrollSettings => Set<PayrollSettingEntity>();
+    public DbSet<PayrollItemRuleEntity> PayrollItemRules => Set<PayrollItemRuleEntity>();
+    public DbSet<PayrollItemRuleEmployeeEntity> PayrollItemRuleEmployees => Set<PayrollItemRuleEmployeeEntity>();
+    public DbSet<HolidayEntity> Holidays => Set<HolidayEntity>();
     public DbSet<EmployeeAllowanceEntity> EmployeeAllowances => Set<EmployeeAllowanceEntity>();
     public DbSet<EmployeeDeductionEntity> EmployeeDeductions => Set<EmployeeDeductionEntity>();
     public DbSet<DeductionScheduleEntity> DeductionSchedules => Set<DeductionScheduleEntity>();
@@ -34,6 +38,36 @@ public sealed class PayrollDbContext : DbContext
     public DbSet<PayrollAdjustmentEntity> PayrollAdjustments => Set<PayrollAdjustmentEntity>();
     public DbSet<PayrollItemEntity> PayrollItems => Set<PayrollItemEntity>();
     public DbSet<AuditLogEntity> AuditLogs => Set<AuditLogEntity>();
+
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) =>
+        optionsBuilder.AddInterceptors(DataChanges.CommitInterceptor.Instance);
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        bool changesPages = ChangesPages();
+        int saved = base.SaveChanges(acceptAllChangesOnSuccess);
+        if (changesPages)
+        {
+            DataChanges.Mark();
+        }
+        return saved;
+    }
+
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        bool changesPages = ChangesPages();
+        int saved = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        if (changesPages)
+        {
+            DataChanges.Mark();
+        }
+        return saved;
+    }
+
+    /// <summary>Sessions and audit logs are written all the time and do not change what the pages show.</summary>
+    private bool ChangesPages() => ChangeTracker.Entries().Any(e =>
+        e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted
+        && e.Entity is not (AuthSessionEntity or AuditLogEntity));
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -110,9 +144,33 @@ public sealed class PayrollDbContext : DbContext
             .HasIndex(s => s.EmployeeId)
             .IsUnique();
 
+        modelBuilder.Entity<EmployeeSalaryEntity>(entity =>
+        {
+            entity.Property(s => s.SalaryType).HasDefaultValue("DAILY").ValueGeneratedNever();
+            entity.ToTable(t => t.HasCheckConstraint("ck_employee_salaries_salary_type", "salary_type = 'DAILY'"));
+        });
+
+        modelBuilder.Entity<ShiftEntity>(entity =>
+        {
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint(
+                    "ck_shifts_times",
+                    "start_minute BETWEEN 0 AND 1439 AND end_minute BETWEEN 0 AND 1439 AND break_start_minute BETWEEN 0 AND 1439 AND start_minute <> end_minute");
+                t.HasCheckConstraint("ck_shifts_break", "break_minutes BETWEEN 0 AND 180");
+            });
+
+            // The migration also adds a unique index on the lower case name, which EF Core cannot describe.
+            entity.HasAlternateKey(s => new { s.CompanyId, s.ShiftId }).HasName("ak_shifts_company_shift");
+            entity.HasIndex(s => s.CompanyId)
+                .HasDatabaseName("ux_shifts_company_default")
+                .IsUnique()
+                .HasFilter("is_default");
+        });
+
         // Payroll lookups & configuration
         modelBuilder.Entity<PayrollPeriodEntity>()
-            .HasIndex(p => new { p.PeriodYear, p.PeriodMonth, p.Cutoff })
+            .HasIndex(p => new { p.CompanyId, p.PeriodYear, p.PeriodMonth, p.Cutoff })
             .IsUnique();
 
         modelBuilder.Entity<PayrollItemTypeEntity>()
@@ -120,8 +178,26 @@ public sealed class PayrollDbContext : DbContext
             .IsUnique();
 
         modelBuilder.Entity<PayrollSettingEntity>()
-            .HasIndex(s => new { s.SettingKey, s.EffectiveFrom })
+            .HasIndex(s => new { s.CompanyId, s.SettingKey, s.EffectiveFrom })
             .IsUnique();
+
+        modelBuilder.Entity<PayrollItemRuleEntity>()
+            .HasIndex(r => new { r.CompanyId, r.ItemTypeId, r.EffectiveFrom })
+            .IsUnique();
+
+        modelBuilder.Entity<PayrollItemRuleEntity>()
+            .ToTable(t => t.HasCheckConstraint("ck_payroll_item_rules_eligibility", "eligibility IN ('ALL','SELECTED')"));
+
+        modelBuilder.Entity<HolidayEntity>(entity =>
+        {
+            entity.HasIndex(h => new { h.CompanyId, h.HolidayDate }).IsUnique();
+            entity.ToTable(t => t.HasCheckConstraint("ck_holidays_type", "holiday_type IN ('REGULAR','SPECIAL')"));
+        });
+
+        modelBuilder.Entity<EmployeeEntity>().Property(e => e.RestDays).HasDefaultValue((short)65).ValueGeneratedNever();
+
+        modelBuilder.Entity<PayrollItemRuleEmployeeEntity>()
+            .HasKey(e => new { e.RuleId, e.EmployeeId });
 
         // Employee allowances & deductions
         modelBuilder.Entity<EmployeeAllowanceEntity>()
@@ -173,6 +249,9 @@ public sealed class PayrollDbContext : DbContext
         {
             entity.HasIndex(a => new { a.EmployeeId, a.AttendanceDate })
                 .IsUnique();
+
+            entity.Property(a => a.ScheduledMinutes).HasDefaultValue(480).ValueGeneratedNever();
+            entity.ToTable(t => t.HasCheckConstraint("ck_attendance_scheduled_minutes", "scheduled_minutes BETWEEN 60 AND 1440"));
 
             entity.HasOne(a => a.Employee)
                 .WithMany(e => e.AttendanceRecords)
@@ -255,6 +334,25 @@ public sealed class PayrollDbContext : DbContext
             .HasForeignKey(e => e.CompanyId)
             .OnDelete(DeleteBehavior.SetNull);
 
+        modelBuilder.Entity<ShiftEntity>()
+            .HasOne(s => s.Company)
+            .WithMany(c => c.Shifts)
+            .HasForeignKey(s => s.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // The company is part of the key, so the database refuses a shift from another company.
+        modelBuilder.Entity<EmployeeEntity>(entity =>
+        {
+            entity.HasOne(e => e.Shift)
+                .WithMany(s => s.Employees)
+                .HasForeignKey(e => new { e.CompanyId, e.ShiftId })
+                .HasPrincipalKey(s => new { s.CompanyId, s.ShiftId })
+                .HasConstraintName("fk_employees_shift")
+                .IsRequired(false)
+                .OnDelete(DeleteBehavior.NoAction);
+            entity.HasIndex(e => new { e.CompanyId, e.ShiftId }).HasDatabaseName("ix_employees_company_shift");
+        });
+
         modelBuilder.Entity<EmployeeCompanyEntity>()
             .HasOne(ec => ec.Employee)
             .WithMany(e => e.EmployeeCompanies)
@@ -265,6 +363,67 @@ public sealed class PayrollDbContext : DbContext
             .HasOne(ec => ec.Company)
             .WithMany(c => c.EmployeeCompanies)
             .HasForeignKey(ec => ec.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Company-owned configuration disappears with its company and is never re-homed to a shared (NULL) row.
+        modelBuilder.Entity<PayrollItemTypeEntity>()
+            .HasOne<CompanyEntity>()
+            .WithMany()
+            .HasForeignKey(t => t.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<ContributionRateEntity>()
+            .HasOne<CompanyEntity>()
+            .WithMany()
+            .HasForeignKey(r => r.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<TaxBracketEntity>()
+            .HasOne<CompanyEntity>()
+            .WithMany()
+            .HasForeignKey(r => r.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollSettingEntity>()
+            .HasOne<CompanyEntity>()
+            .WithMany()
+            .HasForeignKey(s => s.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<HolidayEntity>()
+            .HasOne<CompanyEntity>()
+            .WithMany()
+            .HasForeignKey(h => h.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollPeriodEntity>()
+            .HasOne<CompanyEntity>()
+            .WithMany()
+            .HasForeignKey(p => p.CompanyId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<PayrollItemRuleEntity>()
+            .HasOne<CompanyEntity>()
+            .WithMany()
+            .HasForeignKey(r => r.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollItemRuleEntity>()
+            .HasOne(r => r.ItemType)
+            .WithMany()
+            .HasForeignKey(r => r.ItemTypeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollItemRuleEmployeeEntity>()
+            .HasOne(e => e.Rule)
+            .WithMany(r => r.Employees)
+            .HasForeignKey(e => e.RuleId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<PayrollItemRuleEmployeeEntity>()
+            .HasOne<EmployeeEntity>()
+            .WithMany()
+            .HasForeignKey(e => e.EmployeeId)
             .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<EmployeeSalaryEntity>()

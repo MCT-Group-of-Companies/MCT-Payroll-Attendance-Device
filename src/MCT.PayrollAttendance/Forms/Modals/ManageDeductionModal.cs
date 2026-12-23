@@ -1,177 +1,56 @@
-using System.Globalization;
-using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
-using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
-using MCT.PayrollAttendance.Services.Auth;
-using MCT.PayrollAttendance.Services.Operations;
+using MCT.PayrollAttendance.Services.Employees;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Forms.Modals;
 
-/// <summary>
-/// Modal to add an Employee Loan, Cash Advance, or Other Company Deduction.
-/// </summary>
-public class ManageDeductionModal : BaseModalForm
+/// <summary>Adds an employee loan, cash advance, or other amount that payroll deducts until it is paid.</summary>
+public class ManageDeductionModal : SaveModal
 {
-    private readonly IReadOnlyList<EmployeeRecord> _employees;
-    private readonly FilterDropdown _cmbEmployee;
-    private readonly FilterDropdown _cmbCategory;
-    private readonly AppTextBox _txtDescription;
-    private readonly AppTextBox _txtAmount;
-    private readonly AppTextBox _txtBalance;
-    private readonly Label _lblError;
+    private static readonly (string Code, string Label)[] Types =
+    [
+        (PayrollItemCodes.Loan, "Employee Loan"),
+        (PayrollItemCodes.CashAdvance, "Cash Advance"),
+        (PayrollItemCodes.OtherDeduction, "Other Deduction")
+    ];
 
-    public EmployeeDeductionItem? CreatedItem { get; private set; }
-
-    public ManageDeductionModal()
+    public ManageDeductionModal(IReadOnlyList<EmployeeDto> employees)
     {
-        Text = "Add Employee Deduction";
-        Size = new Size(520, 480);
-        Padding = new Padding(1);
+        Size = new Size(620, 540);
+        string Name(EmployeeDto e) => $"{e.EmployeeName} ({e.EmployeeCode})";
+        FilterDropdown employee = UiKit.Dropdown(employees.Select(Name));
+        FilterDropdown type = UiKit.Dropdown(Types.Select(t => t.Label));
+        FilterDropdown start = UiKit.Dropdown(["This cutoff", "Next cutoff"]);
+        AppTextBox description = UiKit.Field("Description (shown on the payslip)", placeholder: "e.g. Emergency cash advance");
+        AppTextBox balance = UiKit.Field("Total to repay (₱)", placeholder: "2000.00");
+        AppTextBox amount = UiKit.Field("Deduct each payroll (₱)", placeholder: "500.00");
 
-        _employees = CompanyScopeLoader.LoadActiveCompanyEmployeesSync(Permission.ManageDeductions)
-            .Where(e => e.Status.Equals("Active", StringComparison.OrdinalIgnoreCase))
-            .ToList();
-
-        var header = BuildUnifiedHeader("Add Loan / Cash Advance / Deduction");
-
-        var btnCancel = new AppButton
-        {
-            Variant = AppButtonVariant.SecondaryOutline,
-            Text = "Cancel",
-            Size = new Size(110, 40)
-        };
-        btnCancel.Click += (_, _) =>
-        {
-            DialogResult = DialogResult.Cancel;
-            Close();
-        };
-
-        var btnSave = new AppButton
-        {
-            Variant = AppButtonVariant.PrimaryStandard,
-            Text = "Add Deduction",
-            Size = new Size(150, 40),
-            Margin = new Padding(10, 0, 0, 0)
-        };
-        btnSave.Click += (_, _) => Save();
-
-        var footer = BuildUnifiedFooter(btnCancel, btnSave);
-
-        var body = new Panel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = AppTheme.Colors.SurfaceModal,
-            Padding = new Padding(24, 14, 24, 12)
-        };
-
-        _cmbEmployee = new FilterDropdown { Dock = DockStyle.Top, Height = 40 };
-        _cmbEmployee.SetItems(_employees.Select(e => $"{e.FullName} ({e.EmployeeId})").ToArray());
-
-        _cmbCategory = new FilterDropdown { Dock = DockStyle.Top, Height = 40 };
-        _cmbCategory.SetItems(["Employee Loan", "Cash Advance", "Other Company Deduction"], "Employee Loan");
-
-        _txtDescription = new AppTextBox
-        {
-            LabelText = "Description",
-            PlaceholderText = "e.g. Emergency Cash Advance, SSS Loan, Uniform",
-            Dock = DockStyle.Top,
-            Height = 68,
-            BoxHeight = 40
-        };
-
-        _txtAmount = new AppTextBox
-        {
-            LabelText = "Amount Per Payroll (PHP)",
-            PlaceholderText = "500.00",
-            Dock = DockStyle.Top,
-            Height = 68,
-            BoxHeight = 40
-        };
-
-        _txtBalance = new AppTextBox
-        {
-            LabelText = "Total Loan / Advance Balance (PHP)",
-            PlaceholderText = "2000.00",
-            Dock = DockStyle.Top,
-            Height = 68,
-            BoxHeight = 40
-        };
-
-        _lblError = new Label
-        {
-            Dock = DockStyle.Top,
-            Height = 24,
-            Font = AppTheme.Typography.CreateFont(9f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.ErrorText,
-            UseCompatibleTextRendering = true
-        };
-
-        body.Controls.Add(_lblError);
-        body.Controls.Add(_txtBalance);
-        body.Controls.Add(_txtAmount);
-        body.Controls.Add(_txtDescription);
-        body.Controls.Add(WrapDropdown("Deduction Type", _cmbCategory));
-        body.Controls.Add(WrapDropdown("Employee", _cmbEmployee));
-
-        Controls.Add(body);
-        Controls.Add(footer);
-        Controls.Add(header);
-
-        AcceptButton = btnSave;
-    }
-
-    private static Panel WrapDropdown(string label, FilterDropdown dd)
-    {
-        var p = new Panel { Dock = DockStyle.Top, Height = 68, BackColor = AppTheme.Colors.SurfaceModal };
-        var lbl = new Label
-        {
-            Text = label,
-            Dock = DockStyle.Top,
-            Height = 22,
-            Font = AppTheme.Typography.Label(),
-            ForeColor = AppTheme.Colors.TextSecondary,
-            UseCompatibleTextRendering = true
-        };
-        p.Controls.Add(dd);
-        p.Controls.Add(lbl);
-        return p;
-    }
-
-    private void Save()
-    {
-        _lblError.Text = string.Empty;
-        if (_employees.Count == 0)
-        {
-            _lblError.Text = "No active employees available.";
-            return;
-        }
-
-        var emp = _employees.FirstOrDefault(e => $"{e.FullName} ({e.EmployeeId})" == _cmbEmployee.SelectedItem) ?? _employees[0];
-
-        if (!decimal.TryParse(_txtAmount.Text, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal amount) || amount <= 0)
-        {
-            _lblError.Text = "Enter a valid positive amount per payroll.";
-            return;
-        }
-
-        decimal.TryParse(_txtBalance.Text, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal balance);
-
-        var category = _cmbCategory.SelectedItem switch
-        {
-            "Employee Loan" => DeductionCategory.EmployeeLoan,
-            "Cash Advance" => DeductionCategory.CashAdvance,
-            _ => DeductionCategory.OtherCompanyDeduction
-        };
-
-        CreatedItem = DeductionStore.Shared.AddDeduction(
-            emp,
-            category,
-            string.IsNullOrWhiteSpace(_txtDescription.Text) ? _cmbCategory.SelectedItem : _txtDescription.Text,
-            amount,
-            balance > 0 ? balance : amount);
-
-        DialogResult = DialogResult.OK;
-        Close();
+        Build("Add Loan or Cash Advance", "Add",
+            UiKit.FormGrid(
+                (UiKit.Labeled("Employee", employee), null),
+                (UiKit.Labeled("Type", type), UiKit.Labeled("First deduction", start)),
+                (description, null),
+                (balance, amount)),
+            async () =>
+            {
+                bool hasBalance = UiKit.TryParseNumber(balance.Text, out decimal total);
+                bool hasAmount = UiKit.TryParseNumber(amount.Text, out decimal installment);
+                balance.ErrorMessage = hasBalance ? string.Empty : "Enter an amount.";
+                amount.ErrorMessage = hasAmount ? string.Empty : "Enter an amount.";
+                if (!hasBalance || !hasAmount)
+                {
+                    return false;
+                }
+                var request = new CreateLoanRequest(
+                    employees.First(e => Name(e) == employee.SelectedItem).EmployeeId,
+                    Types.First(t => t.Label == type.SelectedItem).Code,
+                    description.Text,
+                    total,
+                    installment,
+                    start.SelectedItem == "Next cutoff");
+                var result = await AppServices.ForActiveCompanyAsync((token, company) => AppServices.Loans.CreateAsync(token, company, request));
+                return !AppServices.HandleAuthorizationFailure(result, this);
+            });
     }
 }

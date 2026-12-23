@@ -92,7 +92,7 @@ CREATE INDEX ix_password_reset_tokens_employee_expires
     ON password_reset_tokens (employee_id, expires_at);
 
 -- One current salary record per employee (change history lives in audit_logs).
--- basic_salary = monthly salary if MONTHLY, daily rate if DAILY.
+-- basic_salary = daily rate. Migration v10 removes the MONTHLY type.
 CREATE TABLE employee_salaries (
     salary_info_id  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     employee_id     BIGINT        NOT NULL UNIQUE REFERENCES employees(employee_id) ON DELETE CASCADE,
@@ -105,6 +105,7 @@ CREATE TABLE employee_salaries (
 
 -- ---------------------------------------------------------------------
 -- 2. PAYROLL LOOKUPS & CONFIGURATION (FR-CON-001..009)
+--    New databases: after this file, also run migrations/v6_to_v7_company_configuration.sql, v7_to_v8_company_rates.sql, v8_to_v9_payroll_runs.sql, and v9_to_v10_daily_pay_and_shifts.sql.
 -- ---------------------------------------------------------------------
 CREATE TABLE payroll_periods (
     payroll_period_id  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

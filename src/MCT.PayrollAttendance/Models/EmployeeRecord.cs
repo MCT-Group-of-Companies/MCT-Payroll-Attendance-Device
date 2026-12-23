@@ -2,6 +2,7 @@ namespace MCT.PayrollAttendance.Models;
 
 /// <summary>
 /// Core employee domain model used across Employee Management, Employee Details Hub, and Profile Pages.
+/// BasicSalary is the daily rate.
 /// </summary>
 public sealed record EmployeeRecord(
     string EmployeeId,
@@ -22,7 +23,9 @@ public sealed record EmployeeRecord(
     bool HasPagIbig = true,
     decimal? SssAmount = null,
     decimal? PhilHealthAmount = null,
-    decimal? PagIbigAmount = null);
+    decimal? PagIbigAmount = null,
+    long? DatabaseId = null,
+    string ShiftName = "");
 
 public sealed record EmployeeFilterCriteria(
     string Query = "",
@@ -52,20 +55,20 @@ public static class EmployeeDirectoryService
 
     public static List<EmployeeRecord> CreateDefaultEmployees() =>
     [
-        new("EMP-2026-001", "BB", "Bernadette Balagot", "MCT Hotel", "Supervisor", "Regular", "Active", new DateTime(2023, 3, 15), "balagotbernadette@gmail.com", "209 555-0104", 28000m, 4000m, [false, true, true, true, true, true, false]),
-        new("EMP-2026-002", "JD", "John Doe", "MCT Hotel", "Front Desk Lead", "Regular", "Active", new DateTime(2023, 6, 1), "john.doe@mct.com", "209 555-0118", 24000m, 3000m, [false, true, true, true, true, true, false]),
-        new("EMP-2026-003", "MS", "Maria Santos", "MCT Corp", "HR Specialist", "Regular", "Active", new DateTime(2024, 1, 10), "maria.santos@mct.com", "209 555-0142", 30000m, 4500m, [false, true, true, true, true, true, false]),
-        new("EMP-2026-004", "AR", "Angelo Reyes", "MCT Tech", "IT Administrator", "Regular", "Active", new DateTime(2022, 11, 20), "angelo.reyes@mct.com", "209 555-0177", 42000m, 6000m, [false, true, true, true, true, true, true]),
-        new("EMP-2026-005", "LC", "Liza Cruz", "MCT Corp", "Payroll Officer", "Regular", "Active", new DateTime(2024, 4, 8), "liza.cruz@mct.com", "209 555-0190", 34000m, 5000m, [false, true, true, true, true, false, false]),
-        new("EMP-2026-006", "KT", "Kevin Tan", "MCT Logistics", "Warehouse Lead", "Regular", "Active", new DateTime(2023, 9, 12), "kevin.tan@mct.com", "209 555-0211", 26500m, 3500m, [false, true, true, true, true, true, true]),
-        new("EMP-2026-007", "RG", "Rafael Garcia", "MCT Hotel", "Concierge", "Probationary", "Active", DateTime.Today.AddDays(-25), "rafael.garcia@mct.com", "209 555-0234", 19500m, 2000m, [false, true, true, true, true, true, false]),
-        new("EMP-2026-008", "CM", "Camille Mendoza", "MCT Corp", "Senior Accountant", "Regular", "Active", new DateTime(2023, 2, 14), "camille.mendoza@mct.com", "209 555-0258", 38000m, 5500m, [false, true, true, true, true, true, false]),
-        new("EMP-2026-009", "DL", "Daniel Lim", "MCT Tech", "Systems Engineer", "Probationary", "Active", DateTime.Today.AddDays(-40), "daniel.lim@mct.com", "209 555-0279", 45000m, 6000m, [false, true, true, true, true, true, false]),
-        new("EMP-2026-010", "EV", "Elena Villanueva", "MCT Logistics", "Fleet Coordinator", "Contractual", "Inactive", new DateTime(2024, 8, 5), "elena.villanueva@mct.com", "209 555-0302", 23000m, 2500m, [true, true, true, true, true, false, false]),
-        new("EMP-2026-011", "JR", "Jerome Ramos", "MCT Hotel", "Housekeeping Lead", "Regular", "Resigned", new DateTime(2021, 7, 19), "jerome.ramos@mct.com", "209 555-0319", 22500m, 2500m, [false, true, true, true, true, true, true]),
-        new("EMP-2026-012", "NP", "Nicole Pascual", "MCT Corp", "Recruitment Associate", "Probationary", "Active", DateTime.Today.AddDays(-14), "nicole.pascual@mct.com", "209 555-0345", 24000m, 3000m, [false, true, true, true, true, true, false]),
-        new("EMP-2026-013", "MR", "Marco Rivera", "MCT Tech", "QA Analyst", "Contractual", "Terminated", new DateTime(2024, 5, 11), "marco.rivera@mct.com", "209 555-0378", 29000m, 3000m, [false, true, true, true, true, true, false]),
-        new("EMP-2026-014", "AT", "Andrea Torres", "MCT Logistics", "Billing Specialist", "Regular", "Active", DateTime.Today.AddDays(-62), "andrea.torres@mct.com", "209 555-0399", 27500m, 3500m, [false, true, true, true, true, true, false])
+        new("EMP-2026-001", "BB", "Bernadette Balagot", "MCT Hotel", "Supervisor", "Regular", "Active", new DateTime(2023, 3, 15), "balagotbernadette@gmail.com", "209 555-0104", 1270m, 4000m, [false, true, true, true, true, true, false]),
+        new("EMP-2026-002", "JD", "John Doe", "MCT Hotel", "Front Desk Lead", "Regular", "Active", new DateTime(2023, 6, 1), "john.doe@mct.com", "209 555-0118", 1090m, 3000m, [false, true, true, true, true, true, false]),
+        new("EMP-2026-003", "MS", "Maria Santos", "MCT Corp", "HR Specialist", "Regular", "Active", new DateTime(2024, 1, 10), "maria.santos@mct.com", "209 555-0142", 1360m, 4500m, [false, true, true, true, true, true, false]),
+        new("EMP-2026-004", "AR", "Angelo Reyes", "MCT Tech", "IT Administrator", "Regular", "Active", new DateTime(2022, 11, 20), "angelo.reyes@mct.com", "209 555-0177", 1910m, 6000m, [false, true, true, true, true, true, true]),
+        new("EMP-2026-005", "LC", "Liza Cruz", "MCT Corp", "Payroll Officer", "Regular", "Active", new DateTime(2024, 4, 8), "liza.cruz@mct.com", "209 555-0190", 1550m, 5000m, [false, true, true, true, true, false, false]),
+        new("EMP-2026-006", "KT", "Kevin Tan", "MCT Logistics", "Warehouse Lead", "Regular", "Active", new DateTime(2023, 9, 12), "kevin.tan@mct.com", "209 555-0211", 1200m, 3500m, [false, true, true, true, true, true, true]),
+        new("EMP-2026-007", "RG", "Rafael Garcia", "MCT Hotel", "Concierge", "Probationary", "Active", DateTime.Today.AddDays(-25), "rafael.garcia@mct.com", "209 555-0234", 890m, 2000m, [false, true, true, true, true, true, false]),
+        new("EMP-2026-008", "CM", "Camille Mendoza", "MCT Corp", "Senior Accountant", "Regular", "Active", new DateTime(2023, 2, 14), "camille.mendoza@mct.com", "209 555-0258", 1730m, 5500m, [false, true, true, true, true, true, false]),
+        new("EMP-2026-009", "DL", "Daniel Lim", "MCT Tech", "Systems Engineer", "Probationary", "Active", DateTime.Today.AddDays(-40), "daniel.lim@mct.com", "209 555-0279", 2050m, 6000m, [false, true, true, true, true, true, false]),
+        new("EMP-2026-010", "EV", "Elena Villanueva", "MCT Logistics", "Fleet Coordinator", "Contractual", "Inactive", new DateTime(2024, 8, 5), "elena.villanueva@mct.com", "209 555-0302", 1050m, 2500m, [true, true, true, true, true, false, false]),
+        new("EMP-2026-011", "JR", "Jerome Ramos", "MCT Hotel", "Housekeeping Lead", "Regular", "Resigned", new DateTime(2021, 7, 19), "jerome.ramos@mct.com", "209 555-0319", 1020m, 2500m, [false, true, true, true, true, true, true]),
+        new("EMP-2026-012", "NP", "Nicole Pascual", "MCT Corp", "Recruitment Associate", "Probationary", "Active", DateTime.Today.AddDays(-14), "nicole.pascual@mct.com", "209 555-0345", 1090m, 3000m, [false, true, true, true, true, true, false]),
+        new("EMP-2026-013", "MR", "Marco Rivera", "MCT Tech", "QA Analyst", "Contractual", "Terminated", new DateTime(2024, 5, 11), "marco.rivera@mct.com", "209 555-0378", 1320m, 3000m, [false, true, true, true, true, true, false]),
+        new("EMP-2026-014", "AT", "Andrea Torres", "MCT Logistics", "Billing Specialist", "Regular", "Active", DateTime.Today.AddDays(-62), "andrea.torres@mct.com", "209 555-0399", 1250m, 3500m, [false, true, true, true, true, true, false])
     ];
 
     public static IReadOnlyList<EmployeeRecord> Filter(IEnumerable<EmployeeRecord> source, EmployeeFilterCriteria criteria)
@@ -101,15 +104,6 @@ public static class EmployeeDirectoryService
 
         return new EmployeeSummaryStats(total, active, inactive, recent);
     }
-
-    public static decimal GetSssContribution(EmployeeRecord employee) =>
-        !employee.HasSss ? 0m : (employee.SssAmount ?? Math.Round(employee.BasicSalary * Services.PayrollConfigStore.Shared.Current.SssEmployeeRate, 2));
-
-    public static decimal GetPhilHealthContribution(EmployeeRecord employee) =>
-        !employee.HasPhilHealth ? 0m : (employee.PhilHealthAmount ?? Math.Round(employee.BasicSalary * Services.PayrollConfigStore.Shared.Current.PhilHealthEmployeeRate, 2));
-
-    public static decimal GetPagIbigContribution(EmployeeRecord employee) =>
-        !employee.HasPagIbig ? 0m : (employee.PagIbigAmount ?? Services.PayrollConfigStore.Shared.Current.PagIbigMonthlyFixed);
 
     public static string ComputeInitials(string fullName)
     {

@@ -50,9 +50,9 @@ public static class MctTableHelper
 
     public static AntdUI.CellTag CreateStatusTag(string status) => status switch
     {
-        "Active" or "Early" or "Approved" or "Released" => new AntdUI.CellTag(status, AntdUI.TTypeMini.Success),
-        "Late" or "Absent" or "Inactive" or "Resigned" or "Terminated" => new AntdUI.CellTag(status, AntdUI.TTypeMini.Error),
-        "Advanced" => new AntdUI.CellTag(status, AntdUI.TTypeMini.Primary),
+        "Active" or "Early" or "Approved" or "Released" or "Paid" or "Ready" => new AntdUI.CellTag(status, AntdUI.TTypeMini.Success),
+        "Late" or "Absent" or "Unconfirmed" or "Needs Fix" or "Inactive" or "Resigned" or "Terminated" or "Ended" or "Cancelled" => new AntdUI.CellTag(status, AntdUI.TTypeMini.Error),
+        "Edited" or "Half Day" => new AntdUI.CellTag(status, AntdUI.TTypeMini.Primary),
         _ => new AntdUI.CellTag(status, AntdUI.TTypeMini.Info)
     };
 }

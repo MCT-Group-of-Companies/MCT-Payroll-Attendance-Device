@@ -33,6 +33,14 @@ namespace MCT.PayrollAttendance.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("AttendanceId"));
 
+                    b.Property<TimeOnly?>("AmIn")
+                        .HasColumnType("time without time zone")
+                        .HasColumnName("am_in");
+
+                    b.Property<TimeOnly?>("AmOut")
+                        .HasColumnType("time without time zone")
+                        .HasColumnName("am_out");
+
                     b.Property<DateOnly>("AttendanceDate")
                         .HasColumnType("date")
                         .HasColumnName("attendance_date");
@@ -71,9 +79,21 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("late_minutes");
 
+                    b.Property<int>("NightMinutes")
+                        .HasColumnType("integer")
+                        .HasColumnName("night_minutes");
+
                     b.Property<decimal>("OvertimeHours")
                         .HasColumnType("numeric(7,2)")
                         .HasColumnName("overtime_hours");
+
+                    b.Property<TimeOnly?>("PmIn")
+                        .HasColumnType("time without time zone")
+                        .HasColumnName("pm_in");
+
+                    b.Property<TimeOnly?>("PmOut")
+                        .HasColumnType("time without time zone")
+                        .HasColumnName("pm_out");
 
                     b.Property<long?>("RecordedBy")
                         .HasColumnType("bigint")
@@ -373,6 +393,10 @@ namespace MCT.PayrollAttendance.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("ContributionRateId"));
 
+                    b.Property<long?>("CompanyId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("company_id");
+
                     b.Property<string>("ContributionType")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -418,6 +442,8 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .HasColumnName("updated_at");
 
                     b.HasKey("ContributionRateId");
+
+                    b.HasIndex("CompanyId");
 
                     b.ToTable("contribution_rates");
                 });
@@ -674,6 +700,11 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("locked_until");
 
+                    b.Property<short>("RestDays")
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((short)65)
+                        .HasColumnName("rest_days");
+
                     b.Property<string>("Role")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -755,6 +786,54 @@ namespace MCT.PayrollAttendance.Data.Migrations
                     b.ToTable("employee_salaries");
                 });
 
+            modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.HolidayEntity", b =>
+                {
+                    b.Property<long>("HolidayId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("holiday_id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("HolidayId"));
+
+                    b.Property<long>("CompanyId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("company_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateOnly>("HolidayDate")
+                        .HasColumnType("date")
+                        .HasColumnName("holiday_date");
+
+                    b.Property<string>("HolidayName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("holiday_name");
+
+                    b.Property<string>("HolidayType")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("holiday_type");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("HolidayId");
+
+                    b.HasIndex("CompanyId", "HolidayDate")
+                        .IsUnique();
+
+                    b.ToTable("holidays", t =>
+                        {
+                            t.HasCheckConstraint("ck_holidays_type", "holiday_type IN ('REGULAR','SPECIAL')");
+                        });
+                });
+
             modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.PayrollAdjustmentEntity", b =>
                 {
                     b.Property<long>("AdjustmentId")
@@ -832,6 +911,10 @@ namespace MCT.PayrollAttendance.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("PayrollDetailId"));
 
+                    b.Property<decimal>("BasicEarned")
+                        .HasColumnType("numeric(15,2)")
+                        .HasColumnName("basic_earned");
+
                     b.Property<decimal>("BasicSalary")
                         .HasColumnType("numeric(15,2)")
                         .HasColumnName("basic_salary");
@@ -847,6 +930,10 @@ namespace MCT.PayrollAttendance.Data.Migrations
                     b.Property<decimal>("GrossSalary")
                         .HasColumnType("numeric(15,2)")
                         .HasColumnName("gross_salary");
+
+                    b.Property<string>("ManualEdits")
+                        .HasColumnType("text")
+                        .HasColumnName("manual_edits");
 
                     b.Property<decimal>("NetSalary")
                         .HasColumnType("numeric(15,2)")
@@ -1028,6 +1115,92 @@ namespace MCT.PayrollAttendance.Data.Migrations
                     b.ToTable("payroll_items");
                 });
 
+            modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.PayrollItemRuleEmployeeEntity", b =>
+                {
+                    b.Property<long>("RuleId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("rule_id");
+
+                    b.Property<long>("EmployeeId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("employee_id");
+
+                    b.HasKey("RuleId", "EmployeeId");
+
+                    b.HasIndex("EmployeeId");
+
+                    b.ToTable("payroll_item_rule_employees");
+                });
+
+            modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.PayrollItemRuleEntity", b =>
+                {
+                    b.Property<long>("RuleId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("rule_id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("RuleId"));
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("numeric(15,4)")
+                        .HasColumnName("amount");
+
+                    b.Property<string>("CalcMethod")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("calc_method");
+
+                    b.Property<long>("CompanyId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("company_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateOnly>("EffectiveFrom")
+                        .HasColumnType("date")
+                        .HasColumnName("effective_from");
+
+                    b.Property<DateOnly?>("EffectiveTo")
+                        .HasColumnType("date")
+                        .HasColumnName("effective_to");
+
+                    b.Property<string>("Eligibility")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("eligibility");
+
+                    b.Property<string>("Frequency")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("frequency");
+
+                    b.Property<bool>("IsTaxable")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_taxable");
+
+                    b.Property<long>("ItemTypeId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("item_type_id");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("RuleId");
+
+                    b.HasIndex("ItemTypeId");
+
+                    b.HasIndex("CompanyId", "ItemTypeId", "EffectiveFrom")
+                        .IsUnique();
+
+                    b.ToTable("payroll_item_rules");
+                });
+
             modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.PayrollItemTypeEntity", b =>
                 {
                     b.Property<long>("ItemTypeId")
@@ -1042,6 +1215,10 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
                         .HasColumnName("category");
+
+                    b.Property<long?>("CompanyId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("company_id");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -1075,6 +1252,8 @@ namespace MCT.PayrollAttendance.Data.Migrations
 
                     b.HasKey("ItemTypeId");
 
+                    b.HasIndex("CompanyId");
+
                     b.HasIndex("ItemCode")
                         .IsUnique();
 
@@ -1089,6 +1268,10 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .HasColumnName("payroll_period_id");
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("PayrollPeriodId"));
+
+                    b.Property<long?>("CompanyId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("company_id");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -1126,7 +1309,7 @@ namespace MCT.PayrollAttendance.Data.Migrations
 
                     b.HasKey("PayrollPeriodId");
 
-                    b.HasIndex("PeriodYear", "PeriodMonth", "Cutoff")
+                    b.HasIndex("CompanyId", "PeriodYear", "PeriodMonth", "Cutoff")
                         .IsUnique();
 
                     b.ToTable("payroll_periods");
@@ -1140,6 +1323,10 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .HasColumnName("setting_id");
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("SettingId"));
+
+                    b.Property<long?>("CompanyId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("company_id");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -1176,7 +1363,7 @@ namespace MCT.PayrollAttendance.Data.Migrations
 
                     b.HasKey("SettingId");
 
-                    b.HasIndex("SettingKey", "EffectiveFrom")
+                    b.HasIndex("CompanyId", "SettingKey", "EffectiveFrom")
                         .IsUnique();
 
                     b.ToTable("payroll_settings");
@@ -1202,6 +1389,10 @@ namespace MCT.PayrollAttendance.Data.Migrations
                     b.Property<decimal?>("BracketTo")
                         .HasColumnType("numeric(15,2)")
                         .HasColumnName("bracket_to");
+
+                    b.Property<long?>("CompanyId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("company_id");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -1230,6 +1421,8 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .HasColumnName("updated_at");
 
                     b.HasKey("TaxBracketId");
+
+                    b.HasIndex("CompanyId");
 
                     b.ToTable("tax_brackets");
                 });
@@ -1337,6 +1530,14 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Employee");
+                });
+
+            modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.ContributionRateEntity", b =>
+                {
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.CompanyEntity", null)
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Cascade);
                 });
 
             modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.DeductionScheduleEntity", b =>
@@ -1457,6 +1658,15 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Employee");
+                });
+
+            modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.HolidayEntity", b =>
+                {
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.CompanyEntity", null)
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.PayrollAdjustmentEntity", b =>
@@ -1584,6 +1794,72 @@ namespace MCT.PayrollAttendance.Data.Migrations
                     b.Navigation("Schedule");
                 });
 
+            modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.PayrollItemRuleEmployeeEntity", b =>
+                {
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.EmployeeEntity", null)
+                        .WithMany()
+                        .HasForeignKey("EmployeeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.PayrollItemRuleEntity", "Rule")
+                        .WithMany("Employees")
+                        .HasForeignKey("RuleId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Rule");
+                });
+
+            modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.PayrollItemRuleEntity", b =>
+                {
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.CompanyEntity", null)
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.PayrollItemTypeEntity", "ItemType")
+                        .WithMany()
+                        .HasForeignKey("ItemTypeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ItemType");
+                });
+
+            modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.PayrollItemTypeEntity", b =>
+                {
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.CompanyEntity", null)
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Cascade);
+                });
+
+            modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.PayrollPeriodEntity", b =>
+                {
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.CompanyEntity", null)
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.PayrollSettingEntity", b =>
+                {
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.CompanyEntity", null)
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Cascade);
+                });
+
+            modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.TaxBracketEntity", b =>
+                {
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.CompanyEntity", null)
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Cascade);
+                });
+
             modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.AttendanceFileEntity", b =>
                 {
                     b.Navigation("Imports");
@@ -1624,6 +1900,11 @@ namespace MCT.PayrollAttendance.Data.Migrations
             modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.PayrollEntity", b =>
                 {
                     b.Navigation("Details");
+                });
+
+            modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.PayrollItemRuleEntity", b =>
+                {
+                    b.Navigation("Employees");
                 });
 #pragma warning restore 612, 618
         }

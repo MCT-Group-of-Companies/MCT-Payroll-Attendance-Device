@@ -4,6 +4,7 @@ using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Attendance;
 
 namespace MCT.PayrollAttendance.Forms.Modals;
 
@@ -21,26 +22,30 @@ public class AddEmployeeModal : BaseModalForm
     private readonly FilterDropdown _cmbEmploymentType;
     private readonly FilterDropdown _cmbStatus;
     private readonly DateTimePicker _dtpDateHired;
-    private readonly CheckBox _chkSss;
-    private readonly CheckBox _chkPhilHealth;
-    private readonly CheckBox _chkPagIbig;
-    private readonly AppTextBox _txtSssAmount;
-    private readonly AppTextBox _txtPhilHealthAmount;
-    private readonly AppTextBox _txtPagIbigAmount;
+    private readonly FilterDropdown _cmbShift;
+    private readonly IReadOnlyList<(long CompanyId, string Name)> _companies;
+    private readonly string? _currentCompany;
+    private readonly long? _currentShiftId;
+    private Dictionary<string, long> _shifts = [];
     private readonly bool[] _workingDays = [false, true, true, true, true, true, false];
     private readonly string _nextEmployeeId;
-    private readonly EmployeeRecord? _existingEmployee;
 
     public EmployeeRecord? CreatedEmployee { get; private set; }
 
+    /// <summary>Null while the shifts could not be read: an employee then keeps their shift, or starts on the default.</summary>
+    public long? SelectedShiftId => _shifts.TryGetValue(_cmbShift.SelectedItem, out long id) ? id : null;
+
     public AddEmployeeModal(
         string nextEmployeeId,
-        EmployeeRecord? existingEmployee = null,
-        IReadOnlyList<string>? availableCompanies = null,
-        bool lockCompany = false)
+        EmployeeRecord? existingEmployee,
+        IReadOnlyList<(long CompanyId, string Name)> companies,
+        bool lockCompany = false,
+        long? shiftId = null)
     {
+        _companies = companies;
+        _currentCompany = existingEmployee?.Company;
+        _currentShiftId = shiftId;
         _nextEmployeeId = existingEmployee?.EmployeeId ?? nextEmployeeId;
-        _existingEmployee = existingEmployee;
         if (existingEmployee?.WorkingDays is { Length: 7 } days)
         {
             Array.Copy(days, _workingDays, 7);
@@ -97,14 +102,12 @@ public class AddEmployeeModal : BaseModalForm
         _txtPosition = CreateField("Position", "e.g. Operations Supervisor");
         _txtEmail = CreateField("Email Address", "juan.delacruz@mct.com");
         _txtPhone = CreateField("Contact Number", "209 555-0188");
-        _txtSalary = CreateField("Basic Salary (PHP)", "25000");
+        _txtSalary = CreateField("Daily rate (PHP)", "e.g. 650");
 
-        string[] companies = availableCompanies is { Count: > 0 }
-            ? availableCompanies.ToArray()
-            : ["MCT Hotel", "MCT Corp", "MCT Tech", "MCT Logistics"];
-        _cmbCompany = CreateDropdown(companies);
+        _cmbCompany = CreateDropdown(companies.Select(c => c.Name).ToArray());
         _cmbEmploymentType = CreateDropdown(["Regular", "Probationary", "Contractual"]);
         _cmbStatus = CreateDropdown(["Active", "Inactive"]);
+        _cmbShift = CreateDropdown([ScreenLoader.LoadingText]);
 
         _dtpDateHired = new DateTimePicker
         {
@@ -145,25 +148,13 @@ public class AddEmployeeModal : BaseModalForm
         grid.SetColumnSpan(companyWrap, 2);
         grid.Controls.Add(WrapLabeled("Employment Type", _cmbEmploymentType), 0, 3);
         grid.Controls.Add(WrapLabeled("Status", _cmbStatus), 1, 3);
-        grid.Controls.Add(_txtSalary, 0, 4);
-        grid.Controls.Add(WrapLabeled("Date Hired", dateWrap), 1, 4);
+        grid.Controls.Add(WrapLabeled("Shift", _cmbShift), 0, 4);
+        grid.Controls.Add(_txtSalary, 1, 4);
+        grid.Controls.Add(WrapLabeled("Date Hired", dateWrap), 0, 5);
 
         var workingDaysSection = BuildWorkingDaysSection();
-        grid.Controls.Add(workingDaysSection, 0, 5);
+        grid.Controls.Add(workingDaysSection, 0, 6);
         grid.SetColumnSpan(workingDaysSection, 2);
-
-        _chkSss = CreateBenefitCheckBox("SSS", true);
-        _chkPhilHealth = CreateBenefitCheckBox("PhilHealth", true);
-        _chkPagIbig = CreateBenefitCheckBox("Pag-IBIG", true);
-        _txtSssAmount = CreateBenefitAmountBox("Monthly Amount (PHP)", "e.g. 1125");
-        _txtPhilHealthAmount = CreateBenefitAmountBox("Monthly Amount (PHP)", "e.g. 625");
-        _txtPagIbigAmount = CreateBenefitAmountBox("Monthly Amount (PHP)", "e.g. 200");
-        WireBenefitToggle(_chkSss, _txtSssAmount, () => ParseSalaryOrDefault() * 0.045m);
-        WireBenefitToggle(_chkPhilHealth, _txtPhilHealthAmount, () => ParseSalaryOrDefault() * 0.025m);
-        WireBenefitToggle(_chkPagIbig, _txtPagIbigAmount, () => 200m);
-        var benefitsSection = BuildBenefitsSection();
-        grid.Controls.Add(benefitsSection, 0, 6);
-        grid.SetColumnSpan(benefitsSection, 2);
 
         body.Controls.Add(grid);
 
@@ -177,26 +168,11 @@ public class AddEmployeeModal : BaseModalForm
             _txtPosition.Text = existingEmployee.Position;
             _txtEmail.Text = existingEmployee.Email;
             _txtPhone.Text = existingEmployee.Phone;
-            _txtSalary.Text = existingEmployee.BasicSalary.ToString("0");
+            _txtSalary.Text = existingEmployee.BasicSalary.ToString("0.##");
             _cmbCompany.SelectedItem = existingEmployee.Company;
             _cmbEmploymentType.SelectedItem = existingEmployee.EmploymentType;
             _cmbStatus.SelectedItem = existingEmployee.Status;
             _dtpDateHired.Value = existingEmployee.DateHired;
-            _chkSss.Checked = existingEmployee.HasSss;
-            _chkPhilHealth.Checked = existingEmployee.HasPhilHealth;
-            _chkPagIbig.Checked = existingEmployee.HasPagIbig;
-            _txtSssAmount.Text = EmployeeDirectoryService.GetSssContribution(existingEmployee).ToString("0.##");
-            _txtPhilHealthAmount.Text = EmployeeDirectoryService.GetPhilHealthContribution(existingEmployee).ToString("0.##");
-            _txtPagIbigAmount.Text = EmployeeDirectoryService.GetPagIbigContribution(existingEmployee).ToString("0.##");
-            _txtSssAmount.Enabled = existingEmployee.HasSss;
-            _txtPhilHealthAmount.Enabled = existingEmployee.HasPhilHealth;
-            _txtPagIbigAmount.Enabled = existingEmployee.HasPagIbig;
-        }
-        else
-        {
-            _txtSssAmount.Text = Math.Round(25000m * 0.045m, 2).ToString("0.##");
-            _txtPhilHealthAmount.Text = Math.Round(25000m * 0.025m, 2).ToString("0.##");
-            _txtPagIbigAmount.Text = "200";
         }
 
         if (lockCompany)
@@ -208,6 +184,49 @@ public class AddEmployeeModal : BaseModalForm
             _cmbCompany.SetItems([AppSession.ActiveCompanyName], AppSession.ActiveCompanyName);
             _cmbCompany.Enabled = false;
         }
+
+        _cmbCompany.SelectedItemChanged += (_, _) => LoadShifts();
+        LoadShifts();
+    }
+
+    /// <summary>Lists the chosen company's shifts, starting on the employee's own or the company's default.</summary>
+    private void LoadShifts()
+    {
+        string company = _cmbCompany.SelectedItem;
+        long? companyId = _companies.Where(c => c.Name == company).Select(c => (long?)c.CompanyId).FirstOrDefault();
+        ShowShiftMessage(companyId is null ? "Choose a company first" : ScreenLoader.LoadingText);
+        if (companyId is not { } id)
+        {
+            return;
+        }
+
+        ScreenLoader.Run(this, () => AppServices.LoadShiftOptionsAsync(id), result =>
+        {
+            if (_cmbCompany.SelectedItem != company)
+            {
+                return; // another company was chosen in the meantime
+            }
+            if (result.Data is not { Count: > 0 } options)
+            {
+                ShowShiftMessage("Shifts are not available");
+                return;
+            }
+
+            static string Label(ShiftOption shift) => $"{shift.Name} ({shift.Times.Hours})";
+            ShiftOption selected = options.FirstOrDefault(o => company == _currentCompany && o.ShiftId == _currentShiftId)
+                ?? options.FirstOrDefault(o => o.IsDefault)
+                ?? options[0];
+            _shifts = options.ToDictionary(Label, o => o.ShiftId);
+            _cmbShift.SetItems(_shifts.Keys, Label(selected));
+            _cmbShift.Enabled = true;
+        });
+    }
+
+    private void ShowShiftMessage(string text)
+    {
+        _shifts = [];
+        _cmbShift.SetItems([text], text);
+        _cmbShift.Enabled = false;
     }
 
     private static AppTextBox CreateField(string label, string placeholder) => new()
@@ -294,7 +313,7 @@ public class AddEmployeeModal : BaseModalForm
 
         if (!decimal.TryParse(_txtSalary.Text.Trim(), out decimal salary) || salary <= 0)
         {
-            _txtSalary.ErrorMessage = "Enter a valid positive salary.";
+            _txtSalary.ErrorMessage = "Enter a valid daily rate.";
             valid = false;
         }
         else
@@ -302,37 +321,10 @@ public class AddEmployeeModal : BaseModalForm
             _txtSalary.ErrorMessage = string.Empty;
         }
 
-        decimal sssAmt = 0m;
-        if (_chkSss.Checked && (!decimal.TryParse(_txtSssAmount.Text.Trim(), out sssAmt) || sssAmt < 0))
+        if (!_workingDays.Contains(true))
         {
-            _txtSssAmount.ErrorMessage = "Enter >= 0";
+            UiKit.Warn(this, "Choose at least one working day.");
             valid = false;
-        }
-        else
-        {
-            _txtSssAmount.ErrorMessage = string.Empty;
-        }
-
-        decimal phAmt = 0m;
-        if (_chkPhilHealth.Checked && (!decimal.TryParse(_txtPhilHealthAmount.Text.Trim(), out phAmt) || phAmt < 0))
-        {
-            _txtPhilHealthAmount.ErrorMessage = "Enter >= 0";
-            valid = false;
-        }
-        else
-        {
-            _txtPhilHealthAmount.ErrorMessage = string.Empty;
-        }
-
-        decimal piAmt = 0m;
-        if (_chkPagIbig.Checked && (!decimal.TryParse(_txtPagIbigAmount.Text.Trim(), out piAmt) || piAmt < 0))
-        {
-            _txtPagIbigAmount.ErrorMessage = "Enter >= 0";
-            valid = false;
-        }
-        else
-        {
-            _txtPagIbigAmount.ErrorMessage = string.Empty;
         }
 
         if (!valid)
@@ -351,16 +343,10 @@ public class AddEmployeeModal : BaseModalForm
             Status: _cmbStatus.SelectedItem,
             DateHired: _dtpDateHired.Value.Date,
             Email: _txtEmail.Text.Trim(),
-            Phone: string.IsNullOrWhiteSpace(_txtPhone.Text) ? "209 555-0100" : _txtPhone.Text.Trim(),
+            Phone: _txtPhone.Text.Trim(),
             BasicSalary: salary,
-            Allowances: _existingEmployee?.Allowances ?? 3000m,
-            WorkingDays: (bool[])_workingDays.Clone(),
-            HasSss: _chkSss.Checked,
-            HasPhilHealth: _chkPhilHealth.Checked,
-            HasPagIbig: _chkPagIbig.Checked,
-            SssAmount: _chkSss.Checked ? Math.Round(sssAmt, 2) : 0m,
-            PhilHealthAmount: _chkPhilHealth.Checked ? Math.Round(phAmt, 2) : 0m,
-            PagIbigAmount: _chkPagIbig.Checked ? Math.Round(piAmt, 2) : 0m);
+            Allowances: 0m,
+            WorkingDays: (bool[])_workingDays.Clone());
 
         DialogResult = DialogResult.OK;
         Close();
@@ -382,7 +368,7 @@ public class AddEmployeeModal : BaseModalForm
 
         panel.Controls.Add(new Label
         {
-            Text = "Working Days",
+            Text = "Working Days (the other days are rest days)",
             Font = AppTheme.Typography.Label(),
             ForeColor = AppTheme.Colors.TextPrimary,
             Dock = DockStyle.Fill,
@@ -433,119 +419,5 @@ public class AddEmployeeModal : BaseModalForm
 
         panel.Controls.Add(row, 0, 1);
         return panel;
-    }
-
-    private decimal ParseSalaryOrDefault() =>
-        decimal.TryParse(_txtSalary.Text.Trim(), out decimal s) && s > 0 ? s : 25000m;
-
-    private static AppTextBox CreateBenefitAmountBox(string label, string placeholder) => new()
-    {
-        LabelText = label,
-        PlaceholderText = placeholder,
-        BoxFillColor = AppTheme.Colors.SurfaceWhite,
-        DefaultBorderColor = AppTheme.Colors.BorderModal,
-        CornerRadius = AppTheme.Radii.InputLarge,
-        Dock = DockStyle.Top,
-        Height = 72,
-        Margin = new Padding(0, 2, 0, 0)
-    };
-
-    private static void WireBenefitToggle(CheckBox chk, AppTextBox txt, Func<decimal> defaultProvider)
-    {
-        chk.CheckedChanged += (_, _) =>
-        {
-            txt.Enabled = chk.Checked;
-            if (!chk.Checked)
-            {
-                txt.Text = "0";
-                txt.ErrorMessage = string.Empty;
-            }
-            else if (string.IsNullOrWhiteSpace(txt.Text) || txt.Text.Trim() == "0")
-            {
-                txt.Text = Math.Round(defaultProvider(), 2).ToString("0.##");
-            }
-        };
-    }
-
-    private static CheckBox CreateBenefitCheckBox(string text, bool isChecked) => new()
-    {
-        Text = text,
-        Checked = isChecked,
-        AutoSize = true,
-        Font = AppTheme.Typography.BodyMedium(),
-        ForeColor = AppTheme.Colors.TextDark,
-        Cursor = Cursors.Hand,
-        Margin = new Padding(0, 0, 0, 4),
-        UseCompatibleTextRendering = true
-    };
-
-    private Control BuildBenefitsSection()
-    {
-        var panel = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            Height = 138,
-            ColumnCount = 1,
-            RowCount = 2,
-            Margin = new Padding(6, 6, 6, 4),
-            BackColor = Color.Transparent
-        };
-        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 22f));
-        panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-
-        panel.Controls.Add(new Label
-        {
-            Text = "Statutory Benefits (Monthly PHP Amount)",
-            Font = AppTheme.Typography.Label(),
-            ForeColor = AppTheme.Colors.TextPrimary,
-            Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.BottomLeft
-        }, 0, 0);
-
-        var card = new RoundedPanel
-        {
-            Dock = DockStyle.Fill,
-            CornerRadius = AppTheme.Radii.InputLarge,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            BorderColor = AppTheme.Colors.BorderModal,
-            BorderThickness = 1f,
-            Padding = new Padding(12, 8, 12, 8),
-            Margin = new Padding(0, 4, 0, 0)
-        };
-
-        var cols = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 3,
-            RowCount = 1,
-            BackColor = Color.Transparent
-        };
-        cols.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
-        cols.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
-        cols.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34f));
-        cols.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-
-        cols.Controls.Add(BuildBenefitColumn(_chkSss, _txtSssAmount, rightPad: 8), 0, 0);
-        cols.Controls.Add(BuildBenefitColumn(_chkPhilHealth, _txtPhilHealthAmount, rightPad: 8), 1, 0);
-        cols.Controls.Add(BuildBenefitColumn(_chkPagIbig, _txtPagIbigAmount, rightPad: 0), 2, 0);
-
-        card.Controls.Add(cols);
-        panel.Controls.Add(card, 0, 1);
-        return panel;
-    }
-
-    private static Control BuildBenefitColumn(CheckBox chk, AppTextBox txt, int rightPad)
-    {
-        var col = new Panel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = Color.Transparent,
-            Padding = new Padding(0, 0, rightPad, 0)
-        };
-        txt.Dock = DockStyle.Top;
-        chk.Dock = DockStyle.Top;
-        col.Controls.Add(txt);
-        col.Controls.Add(chk);
-        return col;
     }
 }

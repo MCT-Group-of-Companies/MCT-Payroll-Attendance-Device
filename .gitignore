@@ -237,3 +237,7 @@ TestResults/
 
 # Local environment config (may contain database credentials)
 appsettings.Development.json
+
+# Claude Code (local only; .claude/skills links to .agents/skills)
+.claude/
+CLAUDE.md

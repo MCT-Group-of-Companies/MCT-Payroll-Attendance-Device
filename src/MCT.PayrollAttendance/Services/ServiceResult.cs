@@ -10,6 +10,10 @@ public enum ServiceErrorCode
     Forbidden = 403,
     NotFound = 404,
     Conflict = 409,
+
+    /// <summary>A payroll was approved after the screen showed when a change would start. Show the new date and ask again.</summary>
+    StartDateChanged = 4091,
+
     ValidationError = 422
 }
 

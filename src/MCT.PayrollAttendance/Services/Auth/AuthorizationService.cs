@@ -33,14 +33,14 @@ public sealed class AuthorizationService : IAuthorizationService
         Permission.ManageAttendance,
         Permission.ManageDeductions,
         Permission.ManagePayroll,
-        Permission.ManagePayslips
+        Permission.ManagePayslips,
+        Permission.ManageConfiguration
     ];
 
     private static readonly HashSet<string> AdminModules = new(StringComparer.OrdinalIgnoreCase)
     {
         "Admin",
-        "Employees",
-        "PayrollConfig"
+        "Employees"
     };
 
     private static readonly HashSet<string> SupervisorModules = new(StringComparer.OrdinalIgnoreCase)

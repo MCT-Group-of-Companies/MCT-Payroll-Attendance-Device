@@ -2,42 +2,75 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Printing;
 using System.Text;
 using MCT.PayrollAttendance.Configuration;
+using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Services;
 
+/// <summary>One employee's pay in an approved or released payroll.</summary>
+public sealed record Payslip(EmployeeRecord Employee, string Id, PayrollPeriod Period, string Status, PayrollResult Pay)
+{
+    public static Payslip From(PayrollSheet sheet, PayrollRow row) => new(
+        row.Employee,
+        sheet.PayslipId(row),
+        sheet.Period,
+        sheet.State == PayrollState.Released ? "Released" : "Pending",
+        row.Pay);
+}
+
 /// <summary>
-/// Shared calculation, GDI+ print/PDF rendering, and HTML/Word/CSV export helpers for employee payslips.
+/// GDI+ print/PDF rendering and HTML/Word/CSV export of payslips. Amounts always come from an approved payroll.
 /// </summary>
 public static class PayslipDocumentService
 {
-    public readonly record struct SemiMonthlyBreakdown(
-        decimal BasicSemi,
-        decimal AllowSemi,
-        decimal GrossSemi,
-        decimal DeductionsSemi,
-        decimal NetSemi);
+    private static IEnumerable<PayLine> Lines(Payslip slip, PayLineKind kind) => slip.Pay.Lines.Where(l => l.Kind == kind);
 
-    public static SemiMonthlyBreakdown ComputeSemiMonthlyPayslip(EmployeeRecord employee)
+    /// <summary>Asks where to save one payslip, records the download in the audit log, then writes the file.</summary>
+    public static async Task DownloadAsync(Control owner, Payslip slip)
     {
-        decimal basicSemi = Math.Round(employee.BasicSalary / 2m, 2);
-        decimal allowSemi = Math.Round(employee.Allowances / 2m, 2);
-        decimal grossSemi = basicSemi + allowSemi;
+        using var dialog = new SaveFileDialog
+        {
+            Filter = "PDF Document (*.pdf)|*.pdf|Word Document (*.doc)|*.doc|CSV Spreadsheet (*.csv)|*.csv|Printable HTML (*.html)|*.html",
+            FileName = slip.Id
+        };
+        if (dialog.ShowDialog(owner.FindForm()) != DialogResult.OK)
+        {
+            return;
+        }
 
-        // Baseline 14.5% statutory + tax withholding when default rates apply;
-        // adjust by the difference between the employee's configured benefit shares and default rates.
-        decimal defaultDeductions = Math.Round(grossSemi * 0.145m, 2);
-        decimal defaultBenefitsSemi = Math.Round((Math.Round(employee.BasicSalary * 0.045m, 2) + Math.Round(employee.BasicSalary * 0.025m, 2) + 200m) / 2m, 2);
-        decimal actualBenefitsSemi = Math.Round((EmployeeDirectoryService.GetSssContribution(employee)
-            + EmployeeDirectoryService.GetPhilHealthContribution(employee)
-            + EmployeeDirectoryService.GetPagIbigContribution(employee)) / 2m, 2);
+        string path = dialog.FileName;
+        string extension = Path.GetExtension(path).ToLowerInvariant();
+        var audit = await AppServices.ForActiveCompanyAsync((token, company) => AppServices.Operations.RecordPayslipDownloadedAsync(
+            token, company, slip.Employee.EmployeeId, slip.Id, extension.TrimStart('.').ToUpperInvariant()));
+        if (AppServices.HandleAuthorizationFailure(audit, owner.FindForm()))
+        {
+            return;
+        }
 
-        decimal deductionsSemi = Math.Max(0m, defaultDeductions - (defaultBenefitsSemi - actualBenefitsSemi));
-        decimal netSemi = Math.Max(0m, grossSemi - deductionsSemi);
-        return new SemiMonthlyBreakdown(basicSemi, allowSemi, grossSemi, deductionsSemi, netSemi);
+        try
+        {
+            if (extension == ".pdf")
+            {
+                if (!ExportPayslipPdf(owner.FindForm(), slip, path))
+                {
+                    return;
+                }
+            }
+            else
+            {
+                string content = extension == ".csv" ? BuildPayslipCsv(slip) : BuildPayslipHtml(slip, forWord: extension == ".doc");
+                File.WriteAllText(path, content, Encoding.UTF8);
+            }
+            UiKit.Info(owner, "The payslip was saved.", "Export Complete");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidPrinterException)
+        {
+            UiKit.Warn(owner, $"The payslip could not be saved.\n\n{ex.Message}", "Export");
+        }
     }
 
-    public static bool ExportPayslipPdf(Form? owner, EmployeeRecord employee, string filePath, string payslipId, string period, string payDate, string status = "Released")
+    public static bool ExportPayslipPdf(Form? owner, Payslip slip, string filePath)
     {
         const string pdfPrinter = "Microsoft Print to PDF";
         if (!PrinterSettings.InstalledPrinters.Cast<string>().Any(p => string.Equals(p, pdfPrinter, StringComparison.OrdinalIgnoreCase)))
@@ -52,7 +85,7 @@ public static class PayslipDocumentService
         }
 
         using var doc = new PrintDocument();
-        doc.DocumentName = $"{employee.EmployeeId}-{payslipId}";
+        doc.DocumentName = slip.Id;
         doc.PrinterSettings.PrinterName = pdfPrinter;
         doc.PrinterSettings.PrintToFile = true;
         doc.PrinterSettings.PrintFileName = filePath;
@@ -61,31 +94,32 @@ public static class PayslipDocumentService
         {
             if (args.Graphics is not null)
             {
-                DrawPayslipDocument(args.Graphics, args.MarginBounds, employee, payslipId, period, payDate, status);
+                DrawPayslipDocument(args.Graphics, args.MarginBounds, slip);
             }
         };
         doc.Print();
         return true;
     }
 
-    public static void ShowPrintPreview(Form? owner, EmployeeRecord employee, string payslipId, string period, string payDate, string status = "Released")
+    public static void ShowPrintPreview(Form? owner, Payslip slip)
     {
         using var doc = new PrintDocument();
-        doc.DocumentName = $"{employee.EmployeeId}-{payslipId}";
+        doc.DocumentName = slip.Id;
         doc.PrintPage += (_, args) =>
         {
             if (args.Graphics is not null)
             {
-                DrawPayslipDocument(args.Graphics, args.MarginBounds, employee, payslipId, period, payDate, status);
+                DrawPayslipDocument(args.Graphics, args.MarginBounds, slip);
             }
         };
         using var preview = new PrintPreviewDialog { Document = doc, Width = 840, Height = 640 };
         preview.ShowDialog(owner);
     }
 
-    public static void DrawPayslipDocument(Graphics g, RectangleF bounds, EmployeeRecord employee, string payslipId, string period, string payDate, string status = "Released")
+    public static void DrawPayslipDocument(Graphics g, RectangleF bounds, Payslip slip)
     {
-        var breakdown = ComputeSemiMonthlyPayslip(employee);
+        EmployeeRecord employee = slip.Employee;
+        var (payslipId, period, payDate, status) = (slip.Id, slip.Period.Label, slip.Period.PayDateLabel, slip.Status);
         g.SmoothingMode = SmoothingMode.AntiAlias;
 
         float x = bounds.Left;
@@ -149,20 +183,22 @@ public static class PayslipDocumentService
         g.DrawString("AMOUNT (PHP)", boldFont, Brushes.White, new RectangleF(x, y + 9, w - 14, 20), sfRight);
         y += 34;
 
-        var lineItems = new (string Label, string Amount, bool Bold)[]
-        {
-            ("Basic Pay (Semi-monthly)", $"₱{breakdown.BasicSemi:N2}", false),
-            ("Allowances (Semi-monthly)", $"₱{breakdown.AllowSemi:N2}", false),
-            ("Gross Pay", $"₱{breakdown.GrossSemi:N2}", true),
-            ("Estimated Deductions (Statutory & Tax)", $"-₱{breakdown.DeductionsSemi:N2}", false)
-        };
+        var lineItems = new List<(string Label, string Amount, bool Bold)>();
+        lineItems.AddRange(Lines(slip, PayLineKind.Earning).Select(l => (l.Label, $"₱{l.Amount:N2}", false)));
+        lineItems.Add(("Gross Pay", $"₱{slip.Pay.GrossPay:N2}", true));
+        lineItems.AddRange(Lines(slip, PayLineKind.Deduction).Select(l => (l.Label, $"-₱{l.Amount:N2}", false)));
+        lineItems.Add(("Total Deductions", $"-₱{slip.Pay.TotalDeductions:N2}", true));
+
+        // Shrink the rows when needed so every line and the net pay stay on one page.
+        float rowHeight = Math.Min(36f, Math.Max(16f, (bounds.Bottom - y - 84f) / lineItems.Count));
+        float textTop = Math.Max(1f, (rowHeight - 16f) / 2f);
 
         using var dividerPen = new Pen(AppTheme.Colors.Divider, 1f);
         foreach (var item in lineItems)
         {
-            g.DrawString(item.Label, item.Bold ? boldFont : bodyFont, darkBrush, x + 14, y + 10);
-            g.DrawString(item.Amount, item.Bold ? boldFont : bodyFont, darkBrush, new RectangleF(x, y + 10, w - 14, 22), sfRight);
-            y += 36;
+            g.DrawString(item.Label, item.Bold ? boldFont : bodyFont, darkBrush, x + 14, y + textTop);
+            g.DrawString(item.Amount, item.Bold ? boldFont : bodyFont, darkBrush, new RectangleF(x, y + textTop, w - 14, 22), sfRight);
+            y += rowHeight;
             g.DrawLine(dividerPen, x, y, x + w, y);
         }
 
@@ -175,14 +211,17 @@ public static class PayslipDocumentService
         {
             g.FillPath(netBg, netPath);
             g.DrawString("NET TAKE-HOME PAY", sectionFont, netFg, x + 18, y + 19);
-            g.DrawString($"₱{breakdown.NetSemi:N2}", netFont, netFg, new RectangleF(x, y + 16, w - 18, 30), sfRight);
+            g.DrawString($"₱{slip.Pay.NetPay:N2}", netFont, netFg, new RectangleF(x, y + 16, w - 18, 30), sfRight);
         }
     }
 
-    public static string BuildPayslipHtml(EmployeeRecord employee, string payslipId, string period, string payDate, bool forWord, string status = "Released")
+    public static string BuildPayslipHtml(Payslip slip, bool forWord)
     {
-        var breakdown = ComputeSemiMonthlyPayslip(employee);
+        EmployeeRecord employee = slip.Employee;
+        var (payslipId, period, payDate, status) = (slip.Id, slip.Period.Label, slip.Period.PayDateLabel, slip.Status);
         string E(string s) => System.Net.WebUtility.HtmlEncode(s);
+        string Row(string label, decimal amount) =>
+            $"          <tr><td>{E(label)}</td><td class=\"amt\">{(amount < 0m ? "-" : string.Empty)}&#8369;{Math.Abs(amount):N2}</td></tr>\n";
         string wordNs = forWord ? " xmlns:w=\"urn:schemas-microsoft-com:office:word\"" : string.Empty;
         string statusColor = status == "Released" ? "#438E77" : "#247BA4";
 
@@ -244,15 +283,15 @@ public static class PayslipDocumentService
           <tr><th>DESCRIPTION</th><th class=""amt"">AMOUNT (PHP)</th></tr>
         </thead>
         <tbody>
-          <tr><td>Basic Pay (Semi-monthly)</td><td class=""amt"">&#8369;{breakdown.BasicSemi:N2}</td></tr>
-          <tr><td>Allowances (Semi-monthly)</td><td class=""amt"">&#8369;{breakdown.AllowSemi:N2}</td></tr>
-          <tr class=""total""><td>Gross Pay</td><td class=""amt"">&#8369;{breakdown.GrossSemi:N2}</td></tr>
-          <tr><td>Estimated Deductions (Statutory &amp; Tax)</td><td class=""amt"">-&#8369;{breakdown.DeductionsSemi:N2}</td></tr>
+{string.Concat(Lines(slip, PayLineKind.Earning).Select(l => Row(l.Label, l.Amount)))}
+          <tr class=""total""><td>Gross Pay</td><td class=""amt"">&#8369;{slip.Pay.GrossPay:N2}</td></tr>
+{string.Concat(Lines(slip, PayLineKind.Deduction).Select(l => Row(l.Label, -l.Amount)))}
+          <tr class=""total""><td>Total Deductions</td><td class=""amt"">-&#8369;{slip.Pay.TotalDeductions:N2}</td></tr>
         </tbody>
       </table>
       <div class=""net-box"">
         <span>NET TAKE-HOME PAY</span>
-        <span class=""amount"">&#8369;{breakdown.NetSemi:N2}</span>
+        <span class=""amount"">&#8369;{slip.Pay.NetPay:N2}</span>
       </div>
     </div>
     <div class=""footer"">Generated by MCT Payroll Management System</div>
@@ -261,26 +300,35 @@ public static class PayslipDocumentService
 </html>";
     }
 
-    public static string BuildPayslipCsv(EmployeeRecord employee, string payslipId, string period, string payDate, string status = "Released")
+    public static string BuildPayslipCsv(Payslip slip)
     {
-        var breakdown = ComputeSemiMonthlyPayslip(employee);
+        EmployeeRecord employee = slip.Employee;
         var sb = new StringBuilder();
+        void Text(string label, string value) => sb.AppendLine($"{label},{UiKit.Csv(value)}");
+        void Money(string label, decimal amount) => sb.AppendLine($"{UiKit.Csv(label)},{UiKit.Csv(amount)}");
+
         sb.AppendLine("MCT Payroll Management System - Employee Payslip");
-        sb.AppendLine($"Payslip ID,\"{payslipId}\"");
-        sb.AppendLine($"Status,\"{status}\"");
-        sb.AppendLine($"Employee ID,\"{employee.EmployeeId}\"");
-        sb.AppendLine($"Employee Name,\"{employee.FullName}\"");
-        sb.AppendLine($"Company,\"{employee.Company}\"");
-        sb.AppendLine($"Position,\"{employee.Position}\"");
-        sb.AppendLine($"Pay Period,\"{period}\"");
-        sb.AppendLine($"Pay Date,\"{payDate}\"");
+        Text("Payslip ID", slip.Id);
+        Text("Status", slip.Status);
+        Text("Employee ID", employee.EmployeeId);
+        Text("Employee Name", employee.FullName);
+        Text("Company", employee.Company);
+        Text("Position", employee.Position);
+        Text("Pay Period", slip.Period.Label);
+        Text("Pay Date", slip.Period.PayDateLabel);
         sb.AppendLine();
         sb.AppendLine("Description,Amount (PHP)");
-        sb.AppendLine($"Basic Pay (Semi-monthly),{breakdown.BasicSemi:F2}");
-        sb.AppendLine($"Allowances (Semi-monthly),{breakdown.AllowSemi:F2}");
-        sb.AppendLine($"Gross Pay,{breakdown.GrossSemi:F2}");
-        sb.AppendLine($"Estimated Deductions,-{breakdown.DeductionsSemi:F2}");
-        sb.AppendLine($"Net Take-Home Pay,{breakdown.NetSemi:F2}");
+        foreach (PayLine line in Lines(slip, PayLineKind.Earning))
+        {
+            Money(line.Label, line.Amount);
+        }
+        Money("Gross Pay", slip.Pay.GrossPay);
+        foreach (PayLine line in Lines(slip, PayLineKind.Deduction))
+        {
+            Money(line.Label, -line.Amount);
+        }
+        Money("Total Deductions", -slip.Pay.TotalDeductions);
+        Money("Net Take-Home Pay", slip.Pay.NetPay);
         return sb.ToString();
     }
 }

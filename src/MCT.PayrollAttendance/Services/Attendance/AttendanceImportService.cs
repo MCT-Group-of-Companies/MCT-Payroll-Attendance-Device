@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -8,6 +9,7 @@ using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services.Auth;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Services.Attendance;
 
@@ -23,8 +25,24 @@ public sealed record AttendanceImportSummary(
     int FailedCount,
     IReadOnlyList<AttendanceImportRowError> RowErrors);
 
+/// <summary>A supervisor's correction of one day. Metrics are always recomputed from the punches.</summary>
+public sealed record AdjustAttendanceRequest(
+    string EmployeeCode,
+    DateOnly Date,
+    TimeOnly? AmIn,
+    TimeOnly? AmOut,
+    TimeOnly? PmIn,
+    TimeOnly? PmOut,
+    string? Remarks);
+
 public interface IAttendanceImportService
 {
+    Task<ServiceResult<bool>> AdjustAsync(
+        string? sessionToken,
+        long companyId,
+        AdjustAttendanceRequest request,
+        CancellationToken ct = default);
+
     Task<ServiceResult<AttendanceImportSummary>> ImportAsync(
         string? sessionToken,
         long companyId,
@@ -67,12 +85,20 @@ public sealed class AttendanceImportService : IAttendanceImportService
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
-    public async Task<ServiceResult<AttendanceImportSummary>> ImportAsync(
+    public Task<ServiceResult<AttendanceImportSummary>> ImportAsync(
         string? sessionToken,
         long companyId,
         long? payrollPeriodId,
         string filePath,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => ImportCoreAsync(sessionToken, companyId, payrollPeriodId, filePath, ct));
+
+    private async Task<ServiceResult<AttendanceImportSummary>> ImportCoreAsync(
+        string? sessionToken,
+        long companyId,
+        long? payrollPeriodId,
+        string filePath,
+        CancellationToken ct)
     {
         AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
             sessionToken,
@@ -123,10 +149,17 @@ public sealed class AttendanceImportService : IAttendanceImportService
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await using var db = _contextFactory();
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        // Serializable, so a shift or payroll that changes during the import cannot leave days computed the old way.
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        CompanyShifts shifts = await CompanyShifts.LoadAsync(db, companyId, ct);
+        List<(DateOnly Start, DateOnly End)> locked = await PayrollPeriodStore.LockedRangesAsync(db, companyId, ct);
 
         long resolvedPeriodId = await ResolveOrCreatePayrollPeriodAsync(
             db,
+            companyId,
+            history,
             payrollPeriodId,
             parsedRows.FirstOrDefault(r => r.AttendanceDate.HasValue)?.AttendanceDate ?? DateOnly.FromDateTime(now.UtcDateTime),
             now,
@@ -159,8 +192,9 @@ public sealed class AttendanceImportService : IAttendanceImportService
         int importedCount = 0;
         var rowErrors = new List<AttendanceImportRowError>();
 
-        foreach (var row in parsedRows)
+        foreach (var parsed in parsedRows)
         {
+            ParsedRow row = parsed;
             string codeRaw = (row.EmployeeCode ?? string.Empty).Trim();
             string codeKey = codeRaw.ToLowerInvariant();
 
@@ -191,6 +225,10 @@ public sealed class AttendanceImportService : IAttendanceImportService
             {
                 errorReason = $"Employee '{codeRaw}' is {matched.Status} and cannot be imported.";
             }
+            else if (LockedRange(locked, row.AttendanceDate.Value) is { } range)
+            {
+                errorReason = LockedMessage(range);
+            }
 
             if (errorReason is not null)
             {
@@ -212,11 +250,14 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 continue;
             }
 
+            ShiftTimes shift = ShiftTimes.Of(shifts.For(matched!.ShiftId));
+            row = ApplyPunches(row, shift, history);
+
             var importEntity = new AttendanceImportEntity
             {
                 AttendanceFileId = fileEntity.AttendanceFileId,
                 RowNumber = row.RowNumber,
-                EmployeeCode = matched!.EmployeeCode,
+                EmployeeCode = matched.EmployeeCode,
                 AttendanceDate = row.AttendanceDate,
                 DaysWorked = row.DaysWorked,
                 OvertimeHours = row.OvertimeHours,
@@ -232,41 +273,30 @@ public sealed class AttendanceImportService : IAttendanceImportService
             AttendanceEntity? existing = await db.AttendanceRecords
                 .FirstOrDefaultAsync(a => a.EmployeeId == matched.EmployeeId && a.AttendanceDate == attDate, ct);
 
-            string dbStatus = NormalizeAttendanceStatus(row.Status, row.DaysWorked);
-
             if (existing is null)
             {
-                db.AttendanceRecords.Add(new AttendanceEntity
+                existing = new AttendanceEntity
                 {
                     EmployeeId = matched.EmployeeId,
-                    CompanyId = companyId,
                     AttendanceDate = attDate,
-                    AttendanceStatus = dbStatus,
-                    IsProjected = false,
-                    DaysWorked = Math.Clamp(row.DaysWorked, 0m, 1m),
-                    OvertimeHours = Math.Max(0m, row.OvertimeHours),
-                    UndertimeHours = Math.Max(0m, row.UndertimeHours),
-                    LateMinutes = Math.Max(0, row.LateMinutes),
-                    ImportId = importEntity.ImportId,
-                    Remarks = row.Remarks,
-                    RecordedBy = auth.Actor.EmployeeId,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                });
+                    CreatedAt = now
+                };
+                db.AttendanceRecords.Add(existing);
             }
-            else
-            {
-                existing.CompanyId = companyId;
-                existing.AttendanceStatus = dbStatus;
-                existing.DaysWorked = Math.Clamp(row.DaysWorked, 0m, 1m);
-                existing.OvertimeHours = Math.Max(0m, row.OvertimeHours);
-                existing.UndertimeHours = Math.Max(0m, row.UndertimeHours);
-                existing.LateMinutes = Math.Max(0, row.LateMinutes);
-                existing.ImportId = importEntity.ImportId;
-                existing.Remarks = row.Remarks;
-                existing.RecordedBy = auth.Actor.EmployeeId;
-                existing.UpdatedAt = now;
-            }
+
+            existing.CompanyId = companyId;
+            existing.AttendanceStatus = NormalizeAttendanceStatus(row.Status, row.DaysWorked);
+            existing.DaysWorked = Math.Clamp(row.DaysWorked, 0m, 1m);
+            existing.OvertimeHours = Math.Max(0m, row.OvertimeHours);
+            existing.UndertimeHours = Math.Max(0m, row.UndertimeHours);
+            existing.LateMinutes = Math.Max(0, row.LateMinutes);
+            existing.NightMinutes = row.NightMinutes;
+            existing.ScheduledMinutes = shift.WorkingMinutes;
+            (existing.AmIn, existing.AmOut, existing.PmIn, existing.PmOut) = (row.AmIn, row.AmOut, row.PmIn, row.PmOut);
+            existing.ImportId = importEntity.ImportId;
+            existing.Remarks = row.Remarks;
+            existing.RecordedBy = auth.Actor.EmployeeId;
+            existing.UpdatedAt = now;
 
             importedCount++;
         }
@@ -302,6 +332,87 @@ public sealed class AttendanceImportService : IAttendanceImportService
             auth);
     }
 
+    public Task<ServiceResult<bool>> AdjustAsync(
+        string? sessionToken,
+        long companyId,
+        AdjustAttendanceRequest request,
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => AdjustCoreAsync(sessionToken, companyId, request, ct));
+
+    private async Task<ServiceResult<bool>> AdjustCoreAsync(
+        string? sessionToken,
+        long companyId,
+        AdjustAttendanceRequest request,
+        CancellationToken ct)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<bool>.FromAuthorizationFailure(auth);
+        }
+
+        string? remarks = string.IsNullOrWhiteSpace(request.Remarks) ? null : request.Remarks.Trim();
+        if (remarks?.Length > 250)
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorCode.ValidationError, "The reason must be 250 characters or fewer.");
+        }
+
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        string code = request.EmployeeCode.Trim().ToLower();
+        AttendanceEntity? row = await db.AttendanceRecords.Include(a => a.Employee).FirstOrDefaultAsync(
+            a => a.CompanyId == companyId && a.AttendanceDate == request.Date && a.Employee.EmployeeCode.ToLower() == code,
+            ct);
+        if (row is null)
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorCode.NotFound, "This attendance record was not found in the active company.");
+        }
+        if (LockedRange(await PayrollPeriodStore.LockedRangesAsync(db, companyId, ct), request.Date) is { } range)
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorCode.Conflict, LockedMessage(range));
+        }
+
+        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        ShiftTimes shift = ShiftTimes.Of((await CompanyShifts.LoadAsync(db, companyId, ct)).For(row.Employee.ShiftId));
+        PunchMetrics metrics = PunchMetrics.Compute(
+            request.AmIn, request.AmOut, request.PmIn, request.PmOut, shift, PaySchedule.SettingsFor(request.Date, history));
+        if (metrics == PunchMetrics.Unconfirmed)
+        {
+            return ServiceResult<bool>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Each clock-in needs a clock-out after it. Enter AM In and PM Out for a full day, one pair for a half day, or leave all four blank for absent.");
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        string before = Describe(row);
+        metrics.ApplyTo(row);
+        row.ScheduledMinutes = shift.WorkingMinutes;
+        (row.AmIn, row.AmOut, row.PmIn, row.PmOut) = (request.AmIn, request.AmOut, request.PmIn, request.PmOut);
+        row.Remarks = remarks ?? row.Remarks;
+        row.RecordedBy = auth.Actor.EmployeeId;
+        row.UpdatedAt = now;
+
+        db.AuditLogs.Add(new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = companyId,
+            Module = AuditModuleAttendance,
+            Action = "UPDATE",
+            TableName = "attendance",
+            RecordId = row.AttendanceId,
+            OldValues = before,
+            NewValues = Describe(row),
+            CreatedAt = now
+        });
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ServiceResult<bool>.Ok(true, auth);
+    }
+
     public async Task<ServiceResult<IReadOnlyList<AttendanceRecord>>> ListByCompanyAsync(
         string? sessionToken,
         long companyId,
@@ -335,8 +446,8 @@ public sealed class AttendanceImportService : IAttendanceImportService
             string uiStatus = a.AttendanceStatus switch
             {
                 "ABSENT" => "Absent",
-                "HALF_DAY" => "Late",
-                "UNCONFIRMED" => "Late",
+                "HALF_DAY" => "Half Day",
+                "UNCONFIRMED" => "Unconfirmed",
                 _ => a.LateMinutes > 0 ? "Late" : "Early"
             };
 
@@ -347,16 +458,20 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 Role: "Staff",
                 Company: a.Company.CompanyName,
                 Date: a.AttendanceDate.ToDateTime(TimeOnly.MinValue),
-                AmIn: a.DaysWorked > 0 ? new TimeSpan(8, a.LateMinutes, 0) : null,
-                AmOut: a.DaysWorked > 0 ? new TimeSpan(12, 0, 0) : null,
-                PmIn: a.DaysWorked > 0.5m ? new TimeSpan(13, 0, 0) : null,
-                PmOut: a.DaysWorked > 0.5m ? new TimeSpan(17, 0, 0).Add(TimeSpan.FromHours((double)a.OvertimeHours)) : null,
+                AmIn: a.AmIn?.ToTimeSpan(),
+                AmOut: a.AmOut?.ToTimeSpan(),
+                PmIn: a.PmIn?.ToTimeSpan(),
+                PmOut: a.PmOut?.ToTimeSpan(),
                 OvertimeMinutes: (int)Math.Round(a.OvertimeHours * 60m),
                 LateMinutes: a.LateMinutes,
-                WorkedHours: Math.Round((double)(a.DaysWorked * 8m + a.OvertimeHours), 2),
+                WorkedHours: Math.Round((double)(a.DaysWorked * a.ScheduledMinutes / 60m + a.OvertimeHours), 2),
                 Location: a.Remarks ?? "Imported Attendance",
                 Status: uiStatus,
-                Source: a.ImportId.HasValue ? "Excel / CSV Import" : "Manual");
+                Source: a.ImportId.HasValue ? "Excel / CSV Import" : "Manual",
+                DaysWorked: a.DaysWorked,
+                NightMinutes: a.NightMinutes,
+                UndertimeMinutes: (int)Math.Round(a.UndertimeHours * 60m),
+                ScheduledMinutes: a.ScheduledMinutes);
         }).ToList();
 
         return ServiceResult<IReadOnlyList<AttendanceRecord>>.Ok(records, auth);
@@ -371,7 +486,76 @@ public sealed class AttendanceImportService : IAttendanceImportService
         decimal UndertimeHours,
         int LateMinutes,
         string? Status,
-        string? Remarks);
+        string? Remarks,
+        TimeOnly? AmIn = null,
+        TimeOnly? AmOut = null,
+        TimeOnly? PmIn = null,
+        TimeOnly? PmOut = null,
+        int NightMinutes = 0,
+        bool BadTime = false);
+
+    /// <summary>Clock times decide the day when the file has them; otherwise the file's own totals are used.</summary>
+    private static ParsedRow ApplyPunches(ParsedRow row, ShiftTimes shift, SettingHistory history)
+    {
+        bool hasTimes = row.AmIn.HasValue || row.AmOut.HasValue || row.PmIn.HasValue || row.PmOut.HasValue;
+        if (row.AttendanceDate is not { } date || (!hasTimes && !row.BadTime))
+        {
+            return row;
+        }
+
+        PunchMetrics m = row.BadTime
+            ? PunchMetrics.Unconfirmed
+            : PunchMetrics.Compute(row.AmIn, row.AmOut, row.PmIn, row.PmOut, shift, PaySchedule.SettingsFor(date, history));
+        return row with
+        {
+            Status = m.Status,
+            DaysWorked = m.DaysWorked,
+            LateMinutes = m.LateMinutes,
+            UndertimeHours = PunchMetrics.Hours(m.UndertimeMinutes),
+            OvertimeHours = PunchMetrics.Hours(m.OvertimeMinutes),
+            NightMinutes = m.NightMinutes
+        };
+    }
+
+    private static (DateOnly Start, DateOnly End)? LockedRange(List<(DateOnly Start, DateOnly End)> locked, DateOnly date) =>
+        locked.Where(l => l.Start <= date && l.End >= date).Select(l => ((DateOnly, DateOnly)?)l).FirstOrDefault();
+
+    private static string LockedMessage((DateOnly Start, DateOnly End) range) =>
+        string.Create(CultureInfo.InvariantCulture, $"Payroll for {range.Start:MMM d} – {range.End:MMM d, yyyy} is already approved. Reopen it to change attendance.");
+
+    private static string Describe(AttendanceEntity a) => JsonSerializer.Serialize(new
+    {
+        date = a.AttendanceDate,
+        status = a.AttendanceStatus,
+        am_in = a.AmIn,
+        am_out = a.AmOut,
+        pm_in = a.PmIn,
+        pm_out = a.PmOut,
+        days_worked = a.DaysWorked,
+        late_minutes = a.LateMinutes,
+        undertime_hours = a.UndertimeHours,
+        overtime_hours = a.OvertimeHours,
+        night_minutes = a.NightMinutes,
+        scheduled_minutes = a.ScheduledMinutes,
+        remarks = a.Remarks
+    });
+
+    private static string CellText(IXLCell cell)
+    {
+        if (cell.DataType == XLDataType.TimeSpan)
+        {
+            return cell.GetTimeSpan().ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture);
+        }
+        if (cell.DataType != XLDataType.DateTime)
+        {
+            return cell.GetFormattedString().Trim();
+        }
+
+        // Excel stores a time without a date as a date in 1899/1900.
+        DateTime value = cell.GetDateTime();
+        string format = value.Year <= 1900 ? "HH:mm:ss" : value.TimeOfDay == TimeSpan.Zero ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss";
+        return value.ToString(format, CultureInfo.InvariantCulture);
+    }
 
     private static List<ParsedRow> ParseXlsxRows(string filePath)
     {
@@ -403,10 +587,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
             bool anyNonEmpty = false;
             for (int col = firstCol; col <= lastCol; col++)
             {
-                IXLCell cell = sheet.Cell(r, col);
-                string text = cell.DataType == XLDataType.DateTime
-                    ? cell.GetDateTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
-                    : cell.GetFormattedString().Trim();
+                string text = CellText(sheet.Cell(r, col));
                 if (!string.IsNullOrWhiteSpace(text))
                 {
                     anyNonEmpty = true;
@@ -459,11 +640,18 @@ public sealed class AttendanceImportService : IAttendanceImportService
         string rawDate = GetField(fields, colMap, "date");
         DateOnly? date = TryParseDateOnly(rawDate);
 
-        string rawStatus = GetField(fields, colMap, "status");
+        string rawStatus = GetField(fields, colMap, "status").Replace(' ', '_');
         decimal daysWorked = ParseDecimal(GetField(fields, colMap, "daysworked"), defaultValue: -1m);
+        string[] times = PunchColumns.Select(c => GetField(fields, colMap, c)).ToArray();
+        TimeOnly?[] punches = times.Select(ParseTime).ToArray();
+        bool badTime = Enumerable.Range(0, times.Length).Any(i => punches[i] is null && !IsBlankTime(times[i]));
         if (daysWorked < 0m)
         {
-            daysWorked = rawStatus.Equals("ABSENT", StringComparison.OrdinalIgnoreCase) ? 0m
+            // There is no leave: a day marked as leave is an absence. So is a day with clock columns but no clock times.
+            bool absent = rawStatus.Equals("ABSENT", StringComparison.OrdinalIgnoreCase)
+                || rawStatus.Contains("LEAVE", StringComparison.OrdinalIgnoreCase)
+                || (rawStatus.Length == 0 && PunchColumns.Any(colMap.ContainsKey));
+            daysWorked = absent ? 0m
                 : rawStatus.Equals("HALF_DAY", StringComparison.OrdinalIgnoreCase) ? 0.5m
                 : 1m;
         }
@@ -482,8 +670,22 @@ public sealed class AttendanceImportService : IAttendanceImportService
             utHours,
             lateMinutes,
             string.IsNullOrWhiteSpace(rawStatus) ? null : rawStatus,
-            string.IsNullOrWhiteSpace(remarks) ? null : remarks);
+            string.IsNullOrWhiteSpace(remarks) ? null : remarks,
+            punches[0],
+            punches[1],
+            punches[2],
+            punches[3],
+            BadTime: badTime);
     }
+
+    private static readonly string[] PunchColumns = ["amin", "amout", "pmin", "pmout"];
+
+    private static bool IsBlankTime(string raw) => raw.Trim() is "" or "-" or "--";
+
+    private static TimeOnly? ParseTime(string raw) =>
+        !IsBlankTime(raw) && DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault, out DateTime value)
+            ? TimeOnly.FromDateTime(value)
+            : null;
 
     private static Dictionary<string, int> BuildColumnMap(IReadOnlyList<string> headers)
     {
@@ -499,6 +701,10 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 "overtimehours" or "overtime" or "ot" or "othours" => "overtimehours",
                 "undertimehours" or "undertime" or "ut" => "undertimehours",
                 "lateminutes" or "late" => "lateminutes",
+                "amin" or "clockinam" or "morningin" or "in1" or "timein" or "clockin" or "checkin" => "amin",
+                "amout" or "clockoutam" or "morningout" or "out1" => "amout",
+                "pmin" or "clockinpm" or "afternoonin" or "in2" => "pmin",
+                "pmout" or "clockoutpm" or "afternoonout" or "out2" or "timeout" or "clockout" or "checkout" => "pmout",
                 "status" or "attendancestatus" => "status",
                 "remarks" or "location" or "notes" => "remarks",
                 _ => null
@@ -568,6 +774,8 @@ public sealed class AttendanceImportService : IAttendanceImportService
 
     private static async Task<long> ResolveOrCreatePayrollPeriodAsync(
         PayrollDbContext db,
+        long companyId,
+        SettingHistory settings,
         long? requestedPeriodId,
         DateOnly referenceDate,
         DateTimeOffset now,
@@ -577,46 +785,14 @@ public sealed class AttendanceImportService : IAttendanceImportService
         {
             bool exists = await db.PayrollPeriods
                 .AsNoTracking()
-                .AnyAsync(p => p.PayrollPeriodId == requestedPeriodId.Value, ct);
+                .AnyAsync(p => p.PayrollPeriodId == requestedPeriodId.Value
+                    && (p.CompanyId == null || p.CompanyId == companyId), ct);
             if (exists)
             {
                 return requestedPeriodId.Value;
             }
         }
 
-        short year = (short)referenceDate.Year;
-        short month = (short)referenceDate.Month;
-        short cutoff = (short)(referenceDate.Day <= 15 ? 1 : 2);
-
-        PayrollPeriodEntity? existing = await db.PayrollPeriods
-            .FirstOrDefaultAsync(p => p.PeriodYear == year && p.PeriodMonth == month && p.Cutoff == cutoff, ct);
-
-        if (existing is not null)
-        {
-            return existing.PayrollPeriodId;
-        }
-
-        DateOnly startDate = cutoff == 1
-            ? new DateOnly(year, month, 1)
-            : new DateOnly(year, month, 16);
-        DateOnly endDate = cutoff == 1
-            ? new DateOnly(year, month, 15)
-            : new DateOnly(year, month, DateTime.DaysInMonth(year, month));
-
-        var created = new PayrollPeriodEntity
-        {
-            PeriodName = $"{startDate:MMM yyyy} - {(cutoff == 1 ? "1st Half" : "2nd Half")}",
-            PeriodYear = year,
-            PeriodMonth = month,
-            Cutoff = cutoff,
-            StartDate = startDate,
-            EndDate = endDate,
-            PayDate = endDate,
-            CreatedAt = now
-        };
-
-        db.PayrollPeriods.Add(created);
-        await db.SaveChangesAsync(ct);
-        return created.PayrollPeriodId;
+        return (await PayrollPeriodStore.GetOrCreateAsync(db, companyId, PaySchedule.ForDate(referenceDate, settings), now, ct)).PayrollPeriodId;
     }
 }

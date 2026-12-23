@@ -1,5 +1,6 @@
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Forms.Pages;
 using MCT.PayrollAttendance.Models;
@@ -16,6 +17,15 @@ public partial class MainForm : Form
     private readonly AppSidebar _sidebar;
     private readonly AppHeader _header;
     private readonly Panel _contentHost;
+
+    /// <summary>A page the user already opened. It stays ready, so going back to it is instant.</summary>
+    private sealed record OpenPage(Control Page, long DataVersion, long LoadedAt);
+
+    // Another computer may have saved something, so older pages get newer data, and very old ones start over.
+    internal static TimeSpan RefreshPagesAfter { get; set; } = TimeSpan.FromMinutes(1);
+    internal static TimeSpan RebuildPagesAfter { get; set; } = TimeSpan.FromMinutes(10);
+    private readonly Dictionary<string, OpenPage> _openPages = [];
+    private long? _openPagesCompanyId;
 
     private string _currentPageKey = "Dashboard";
     private bool _sessionRevoked;
@@ -134,6 +144,7 @@ public partial class MainForm : Form
             return;
         }
 
+        ClearOpenPages();
         AppSession.RefreshAssignedCompanies(refreshedActor.AssignedCompanies, refreshedActor.ActiveCompanyId);
         _header.SetSessionUser(AppSession.CurrentUser, AppSession.AssignedCompanies, AppSession.ActiveCompanyId);
 
@@ -286,7 +297,6 @@ public partial class MainForm : Form
 
         _currentPageKey = pageKey;
         _sidebar.SetActivePage(pageKey);
-        ClearContentHost();
 
         string companySuffix = AppSession.IsSupervisor && !string.IsNullOrWhiteSpace(AppSession.ActiveCompanyName)
             ? $" ({AppSession.ActiveCompanyName})"
@@ -296,47 +306,49 @@ public partial class MainForm : Form
         {
             case "Dashboard":
                 _header.SetHeader("Dashboard", $"Workforce overview, attendance pulse, and payroll status.{companySuffix}");
-                var dashboard = new DashboardControl();
-                dashboard.NavigateRequested += (_, target) => NavigateTo(target);
-                _contentHost.Controls.Add(dashboard);
+                ShowPage(pageKey, () =>
+                {
+                    var dashboard = new DashboardControl();
+                    dashboard.NavigateRequested += (_, target) => NavigateTo(target);
+                    return dashboard;
+                });
                 break;
 
             case "Employees":
                 _header.SetHeader("MCT Staff", AppSession.IsAdmin
                     ? "Manage regular employee profiles and company assignments across all companies."
                     : $"Manage employee profiles and salary information.{companySuffix}");
-                var employees = CreateEmployeesControl();
-                _contentHost.Controls.Add(employees);
+                ShowPage(pageKey, CreateEmployeesControl);
                 break;
 
             case "Attendance":
                 _header.SetHeader("Attendance", $"Manage employees attendance.{companySuffix}");
-                _contentHost.Controls.Add(new AttendanceTimekeepingControl());
+                ShowPage(pageKey, () => new AttendanceTimekeepingControl());
                 break;
 
             case "Payroll":
                 _header.SetHeader("Payroll Processing", $"Calculate, review, and approve company payroll batches.{companySuffix}");
-                _contentHost.Controls.Add(new PayrollProcessingControl());
+                ShowPage(pageKey, () => new PayrollProcessingControl());
                 break;
 
             case "Deductions":
                 _header.SetHeader("Deductions", $"Statutory contributions, withholding tax, and employee loans.{companySuffix}");
-                _contentHost.Controls.Add(new DeductionsControl());
+                ShowPage(pageKey, () => new DeductionsControl());
                 break;
 
             case "Payslips":
                 _header.SetHeader("Payslip Management", $"Generate, preview, release, and export employee payslips.{companySuffix}");
-                _contentHost.Controls.Add(new PayslipManagementControl());
+                ShowPage(pageKey, () => new PayslipManagementControl());
                 break;
 
             case "PayrollConfig":
-                _header.SetHeader("Payroll Configuration", "Configure salary rules, cutoff periods, OT/late/undertime rates, allowances, and tax.");
-                _contentHost.Controls.Add(new PayrollConfigControl());
+                _header.SetHeader("Payroll Configuration", $"Salary rules, cutoffs, attendance and premium pay, holidays, deductions, and tax.{companySuffix}");
+                ShowPage(pageKey, () => new PayrollConfigControl());
                 break;
 
             case "Admin":
                 _header.SetHeader("System Admin", "Manage companies, Admin and Supervisor accounts, and read-only audit logs.");
-                _contentHost.Controls.Add(new SystemAdminControl());
+                ShowPage(pageKey, () => new SystemAdminControl());
                 break;
 
             default:
@@ -349,7 +361,7 @@ public partial class MainForm : Form
                     ForeColor = AppTheme.Colors.TextMuted,
                     Text = $"{pageKey} — Ready for implementation"
                 };
-                _contentHost.Controls.Add(placeholder);
+                ShowOnly(placeholder);
                 break;
         }
     }
@@ -365,19 +377,86 @@ public partial class MainForm : Form
     {
         _sidebar.SetActivePage("Employees");
         _header.SetHeader(employee.FullName, $"Employee Profile · {employee.EmployeeId} · {employee.Company}");
-        ClearContentHost();
 
         var host = new EmployeeProfileHostControl(employee, destinationKey);
         host.BackRequested += (_, _) => NavigateTo("Employees");
-        _contentHost.Controls.Add(host);
+        ShowOnly(host);
     }
 
-    private void ClearContentHost()
+    private void ShowPage(string pageKey, Func<Control> create)
     {
-        foreach (Control ctrl in _contentHost.Controls)
+        if (_openPagesCompanyId != AppSession.ActiveCompanyId)
         {
-            ctrl.Dispose();
+            ClearOpenPages();
+            _openPagesCompanyId = AppSession.ActiveCompanyId;
         }
-        _contentHost.Controls.Clear();
+
+        long now = Environment.TickCount64;
+        if (_openPages.TryGetValue(pageKey, out OpenPage? open))
+        {
+            TimeSpan age = TimeSpan.FromMilliseconds(now - open.LoadedAt);
+            if (open.DataVersion == DataChanges.Version && age < RebuildPagesAfter)
+            {
+                ShowOnly(open.Page);
+                if (age >= RefreshPagesAfter && open.Page is IRefreshablePage page)
+                {
+                    _openPages[pageKey] = open with { LoadedAt = now };
+                    RefreshPage(page);
+                }
+                return;
+            }
+            _openPages.Remove(pageKey);
+        }
+
+        // Read before loading starts: a save during the load must count as newer than the page.
+        long version = DataChanges.Version;
+        Control created = create();
+        _openPages[pageKey] = new OpenPage(created, version, now);
+        ShowOnly(created);
+    }
+
+    private static async void RefreshPage(IRefreshablePage page)
+    {
+        try
+        {
+            await page.RefreshDataAsync();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Page refresh failed: {ex.Message}");
+            DataChanges.Mark();
+        }
+    }
+
+    /// <summary>Hides the other open pages and removes whatever is not kept.</summary>
+    private void ShowOnly(Control page)
+    {
+        _contentHost.SuspendLayout();
+        foreach (Control other in _contentHost.Controls.Cast<Control>().Where(c => c != page).ToArray())
+        {
+            if (_openPages.Values.Any(p => p.Page == other))
+            {
+                other.Visible = false;
+            }
+            else
+            {
+                other.Dispose();
+            }
+        }
+        if (page.Parent != _contentHost)
+        {
+            _contentHost.Controls.Add(page);
+        }
+        page.Visible = true;
+        _contentHost.ResumeLayout();
+    }
+
+    private void ClearOpenPages()
+    {
+        _openPages.Clear();
+        foreach (Control page in _contentHost.Controls.Cast<Control>().ToArray())
+        {
+            page.Dispose();
+        }
     }
 }

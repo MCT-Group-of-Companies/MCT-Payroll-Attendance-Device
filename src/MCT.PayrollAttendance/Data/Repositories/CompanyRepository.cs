@@ -60,6 +60,9 @@ public interface ICompanyRepository
 
     void Add(PayrollDbContext db, CompanyEntity entity);
 
+    /// <summary>Removes payrolls, shift assignments, and rows that use the company's own payroll categories, which would otherwise block its deletion.</summary>
+    Task DeleteOwnedPayrollDataAsync(PayrollDbContext db, long companyId, CancellationToken ct = default);
+
     void Remove(PayrollDbContext db, CompanyEntity entity);
 
     void AddAuditLog(PayrollDbContext db, AuditLogEntity entry);
@@ -203,6 +206,7 @@ public sealed class CompanyRepository : ICompanyRepository
             if (clearCompanyId)
             {
                 emp.CompanyId = null;
+                emp.ShiftId = null;
             }
             emp.UpdatedAt = now;
         }
@@ -232,6 +236,7 @@ public sealed class CompanyRepository : ICompanyRepository
             if (clearCompanyId)
             {
                 emp.CompanyId = null;
+                emp.ShiftId = null;
             }
             emp.UpdatedAt = now;
         }
@@ -310,6 +315,20 @@ public sealed class CompanyRepository : ICompanyRepository
     }
 
     public void Add(PayrollDbContext db, CompanyEntity entity) => db.Companies.Add(entity);
+
+    public async Task DeleteOwnedPayrollDataAsync(PayrollDbContext db, long companyId, CancellationToken ct = default)
+    {
+        await db.Payrolls.Where(p => p.CompanyId == companyId).ExecuteDeleteAsync(ct);
+
+        // The company's shifts are deleted with it, so nobody may still point to one.
+        await db.Employees.Where(e => e.CompanyId == companyId && e.ShiftId != null)
+            .ExecuteUpdateAsync(e => e.SetProperty(x => x.ShiftId, (long?)null), ct);
+        IQueryable<long> ownedItemTypes = db.PayrollItemTypes
+            .Where(t => t.CompanyId == companyId)
+            .Select(t => t.ItemTypeId);
+        await db.EmployeeAllowances.Where(a => ownedItemTypes.Contains(a.ItemTypeId)).ExecuteDeleteAsync(ct);
+        await db.EmployeeDeductions.Where(d => ownedItemTypes.Contains(d.ItemTypeId)).ExecuteDeleteAsync(ct);
+    }
 
     public void Remove(PayrollDbContext db, CompanyEntity entity) => db.Companies.Remove(entity);
 

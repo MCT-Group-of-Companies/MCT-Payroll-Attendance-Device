@@ -1,3 +1,6 @@
+using System.Data.Common;
+using Microsoft.EntityFrameworkCore;
+using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Services.Admin;
 using MCT.PayrollAttendance.Services.Attendance;
@@ -5,6 +8,7 @@ using MCT.PayrollAttendance.Services.Auth;
 using MCT.PayrollAttendance.Services.Email;
 using MCT.PayrollAttendance.Services.Employees;
 using MCT.PayrollAttendance.Services.Operations;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Services;
 
@@ -22,22 +26,71 @@ public static class AppServices
     public static IOperationalAuditService Operations { get; private set; } = new OperationalAuditService(Authorization);
     public static IEmailService Email { get; private set; } = new SupabaseEmailService();
 
+    public static IPayrollConfigurationService Configuration { get; private set; } = new PayrollConfigurationService(Authorization);
+    public static IPayrollComputationService PayrollComputation { get; private set; } = new PayrollComputationService(Configuration, Employees, Attendance);
+    public static IPayrollRunService PayrollRuns { get; private set; } = new PayrollRunService(Authorization, PayrollComputation);
+    public static ILoanService Loans { get; private set; } = new LoanService(Authorization);
+    public static IShiftService Shifts { get; private set; } = new ShiftService(Authorization);
+
     public static event Action<string>? SessionInvalidated;
     public static event Action<ActorContext, string>? CompanyRevoked;
 
-    public static void InitializeDefaults()
+    /// <summary>The factory and clock are only passed by tests.</summary>
+    public static void InitializeDefaults(Func<PayrollDbContext>? contextFactory = null, TimeProvider? timeProvider = null)
     {
-        var auditRepo = new AuditLogRepository();
-        var companyRepo = new CompanyRepository();
-        Authorization = new AuthorizationService(auditLogRepository: auditRepo);
-        Companies = new CompanyService(Authorization, companyRepository: companyRepo);
-        Users = new UserAccountService(Authorization);
-        Employees = new EmployeeService(Authorization, auditLogRepository: auditRepo);
-        AuditLogs = new AuditLogQueryService(Authorization);
-        Attendance = new AttendanceImportService(Authorization);
-        Operations = new OperationalAuditService(Authorization, auditRepo);
+        var auditRepo = new AuditLogRepository(contextFactory);
+        var companyRepo = new CompanyRepository(contextFactory);
+        Authorization = new AuthorizationService(contextFactory, auditRepo, timeProvider);
+        Companies = new CompanyService(Authorization, contextFactory, timeProvider, companyRepo);
+        Users = new UserAccountService(Authorization, contextFactory, timeProvider);
+        Employees = new EmployeeService(Authorization, contextFactory, auditRepo, timeProvider);
+        AuditLogs = new AuditLogQueryService(Authorization, contextFactory);
+        Attendance = new AttendanceImportService(Authorization, contextFactory, timeProvider);
+        Operations = new OperationalAuditService(Authorization, auditRepo, timeProvider);
         Email = new SupabaseEmailService();
+        Configuration = new PayrollConfigurationService(Authorization, contextFactory, timeProvider);
+        PayrollComputation = new PayrollComputationService(Configuration, Employees, Attendance);
+        PayrollRuns = new PayrollRunService(Authorization, PayrollComputation, contextFactory, timeProvider);
+        Loans = new LoanService(Authorization, contextFactory, timeProvider);
+        Shifts = new ShiftService(Authorization, contextFactory, timeProvider);
     }
+
+    /// <summary>Runs a service call for the supervisor's active company. An unreachable database becomes a normal failure.</summary>
+    public static async Task<ServiceResult<T>> ForActiveCompanyAsync<T>(Func<string?, long, Task<ServiceResult<T>>> call)
+    {
+        if (!AppSession.IsSupervisor || AppSession.ActiveCompanyId is not { } companyId)
+        {
+            return ServiceResult<T>.Fail(ServiceErrorCode.Forbidden, "Sign in as a Supervisor and choose a company.");
+        }
+
+        try
+        {
+            return await call(AppSession.SessionToken, companyId);
+        }
+        catch (Exception ex) when (ex is DbException or DbUpdateException or TimeoutException or InvalidOperationException)
+        {
+            // Pages opened while the database was away must load again on the next visit.
+            DataChanges.Mark();
+            return ServiceResult<T>.Fail(ServiceErrorCode.Conflict, "The database could not be reached or refused the change. Nothing was saved. Try again.");
+        }
+    }
+
+    /// <summary>Same, but does all the work away from the UI thread. For loading a screen's data.</summary>
+    public static Task<ServiceResult<T>> LoadForActiveCompanyAsync<T>(Func<string?, long, Task<ServiceResult<T>>> call) =>
+        Task.Run(() => ForActiveCompanyAsync(call));
+
+    /// <summary>The shifts an employee of this company can be given. Works for Admins too, who have no active company.</summary>
+    public static Task<ServiceResult<IReadOnlyList<ShiftOption>>> LoadShiftOptionsAsync(long companyId) => Task.Run(async () =>
+    {
+        try
+        {
+            return await Shifts.ListOptionsAsync(AppSession.SessionToken, companyId);
+        }
+        catch (Exception ex) when (ex is DbException or DbUpdateException or TimeoutException or InvalidOperationException)
+        {
+            return ServiceResult<IReadOnlyList<ShiftOption>>.Fail(ServiceErrorCode.Conflict, "The shifts could not be loaded.");
+        }
+    });
 
     public static bool HandleAuthorizationFailure<T>(ServiceResult<T> result, Form? owner = null)
     {

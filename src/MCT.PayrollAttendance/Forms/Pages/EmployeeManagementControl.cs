@@ -6,6 +6,7 @@ using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Admin;
 using MCT.PayrollAttendance.Services.Employees;
+using MCT.PayrollAttendance.Services.Operations;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -14,7 +15,7 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 /// Admins manage regular EMPLOYEE records across all companies (including Reassign Company);
 /// Supervisors manage regular EMPLOYEE records strictly within AppSession.ActiveCompanyId.
 /// </summary>
-public class EmployeeManagementControl : UserControl
+public class EmployeeManagementControl : UserControl, IRefreshablePage
 {
     private sealed class EmployeeTableRow
     {
@@ -186,7 +187,7 @@ public class EmployeeManagementControl : UserControl
         [
             new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
             new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "20%", Ellipsis = true },
-            new AntdUI.Column("BasicSalary", "BASIC SALARY", AntdUI.ColumnAlign.Right) { Width = "15%" },
+            new AntdUI.Column("BasicSalary", "DAILY RATE", AntdUI.ColumnAlign.Right) { Width = "15%" },
             new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "12%" },
             new AntdUI.Column("Action", "ACTION", AntdUI.ColumnAlign.Center) { Width = "10%" }
         ];
@@ -258,6 +259,8 @@ public class EmployeeManagementControl : UserControl
         return dd;
     }
 
+    public Task RefreshDataAsync() => LoadEmployeesAsync();
+
     private async Task LoadEmployeesAsync()
     {
         if (AppSession.IsAdmin)
@@ -270,7 +273,8 @@ public class EmployeeManagementControl : UserControl
             _adminCompanies = companiesRes.Data ?? [];
             var filterItems = new List<string> { "All Companies" };
             filterItems.AddRange(_adminCompanies.Select(c => c.CompanyName));
-            _companyFilter.SetItems(filterItems.ToArray(), "All Companies");
+            string chosen = _companyFilter.SelectedItem;
+            _companyFilter.SetItems(filterItems.ToArray(), filterItems.Contains(chosen) ? chosen : "All Companies");
         }
 
         long? companyScope = AppSession.IsSupervisor ? AppSession.ActiveCompanyId : null;
@@ -350,7 +354,7 @@ public class EmployeeManagementControl : UserControl
         _grid.DataSource = pageRows.Select(emp => new EmployeeTableRow
         {
             SourceDto = emp,
-            SourceRecord = ToEmployeeRecord(emp),
+            SourceRecord = CompanyScopeLoader.ToEmployeeRecord(emp),
             Employee = $"{emp.EmployeeName} ({emp.EmployeeCode})",
             Company = emp.CompanyName,
             BasicSalary = $"₱{emp.BasicSalary:N2}",
@@ -379,18 +383,20 @@ public class EmployeeManagementControl : UserControl
             ? _adminCompanies.Where(c => c.IsActive).ToList()
             : [];
 
-        IReadOnlyList<string> companyNames = AppSession.IsAdmin
-            ? activeCompanies.Select(c => c.CompanyName).ToList()
-            : (string.IsNullOrWhiteSpace(AppSession.ActiveCompanyName) ? [] : [AppSession.ActiveCompanyName!]);
+        IReadOnlyList<(long, string)> companies = AppSession.IsAdmin
+            ? activeCompanies.Select(c => (c.CompanyId, c.CompanyName)).ToList()
+            : AppSession.ActiveCompanyId is { } activeId && !string.IsNullOrWhiteSpace(AppSession.ActiveCompanyName)
+                ? [(activeId, AppSession.ActiveCompanyName)]
+                : [];
 
-        if (companyNames.Count == 0)
+        if (companies.Count == 0)
         {
             MessageBox.Show(FindForm(), "No active company is available to assign a new employee.", "No Active Company", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
         string nextCode = $"EMP-{DateTime.Now:yyyy}-{_loadedEmployees.Count + 1:D3}";
-        using var modal = new AddEmployeeModal(nextCode, null, companyNames, lockCompany: AppSession.IsSupervisor);
+        using var modal = new AddEmployeeModal(nextCode, null, companies, lockCompany: AppSession.IsSupervisor);
         if (modal.ShowDialog(FindForm()) != DialogResult.OK || modal.CreatedEmployee is not { } created)
         {
             return;
@@ -407,9 +413,10 @@ public class EmployeeManagementControl : UserControl
                 created.EmployeeId,
                 created.FullName,
                 created.Email,
-                "MONTHLY",
                 created.BasicSalary,
-                created.Status.ToUpperInvariant()));
+                created.Status.ToUpperInvariant(),
+                RestDays: RestDaysOf(created),
+                ShiftId: modal.SelectedShiftId));
 
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
@@ -420,11 +427,12 @@ public class EmployeeManagementControl : UserControl
     private async Task OpenEditEmployeeModalAsync(EmployeeDto dto, EmployeeRecord record)
     {
         var activeCompanies = AppSession.IsAdmin ? _adminCompanies.Where(c => c.IsActive).ToList() : [];
-        IReadOnlyList<string> companyNames = AppSession.IsAdmin
-            ? activeCompanies.Select(c => c.CompanyName).ToList()
-            : [dto.CompanyName];
+        IReadOnlyList<(long, string)> companies = AppSession.IsAdmin
+            ? activeCompanies.Select(c => (c.CompanyId, c.CompanyName)).ToList()
+            : dto.CompanyId is { } ownCompanyId ? [(ownCompanyId, dto.CompanyName)] : [];
 
-        using var modal = new AddEmployeeModal(dto.EmployeeCode, record, companyNames, lockCompany: AppSession.IsSupervisor);
+        using var modal = new AddEmployeeModal(
+            dto.EmployeeCode, record, companies, lockCompany: AppSession.IsSupervisor, shiftId: dto.ShiftId);
         if (modal.ShowDialog(FindForm()) != DialogResult.OK || modal.CreatedEmployee is not { } updated)
         {
             return;
@@ -442,14 +450,19 @@ public class EmployeeManagementControl : UserControl
                 updated.EmployeeId,
                 updated.FullName,
                 updated.Email,
-                dto.SalaryType,
                 updated.BasicSalary,
                 updated.Status.ToUpperInvariant(),
-                targetCompanyId));
+                targetCompanyId,
+                RestDays: RestDaysOf(updated),
+                ShiftId: modal.SelectedShiftId));
 
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
             await LoadEmployeesAsync();
+            if (result.Data?.Recalculated?.Summary is { Length: > 0 } summary)
+            {
+                UiKit.Info(this, $"{updated.FullName} was saved.{summary}", "Employee Saved");
+            }
         }
     }
 
@@ -542,29 +555,18 @@ public class EmployeeManagementControl : UserControl
         if (sfd.ShowDialog(FindForm()) != DialogResult.OK) return;
 
         var sb = new StringBuilder();
-        sb.AppendLine("Employee Code,Full Name,Company,Status,Salary Type,Basic Salary");
+        sb.AppendLine("Employee Code,Full Name,Company,Shift,Status,Daily Rate");
         foreach (var e in _lastFiltered)
         {
-            sb.AppendLine($"\"{e.EmployeeCode}\",\"{e.EmployeeName}\",\"{e.CompanyName}\",\"{e.Status}\",\"{e.SalaryType}\",{e.BasicSalary:F2}");
+            sb.AppendLine($"\"{e.EmployeeCode}\",\"{e.EmployeeName}\",\"{e.CompanyName}\",\"{e.ShiftName}\",\"{e.Status}\",{e.BasicSalary:F2}");
         }
         File.WriteAllText(sfd.FileName, sb.ToString(), Encoding.UTF8);
         MessageBox.Show(FindForm(), $"Exported {_lastFiltered.Count} employee record(s) to CSV.", "Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
-    private static EmployeeRecord ToEmployeeRecord(EmployeeDto dto) => new(
-        EmployeeId: dto.EmployeeCode,
-        Initials: EmployeeDirectoryService.ComputeInitials(dto.EmployeeName),
-        FullName: dto.EmployeeName,
-        Company: dto.CompanyName,
-        Position: dto.SalaryType == "DAILY" ? "Daily Staff" : "Staff",
-        EmploymentType: "Regular",
-        Status: FormatStatusLabel(dto.Status),
-        DateHired: dto.CreatedAt.LocalDateTime.Date,
-        Email: dto.Email ?? string.Empty,
-        Phone: string.Empty,
-        BasicSalary: dto.BasicSalary,
-        Allowances: 0m,
-        WorkingDays: [false, true, true, true, true, true, false]);
+    /// <summary>Bit 0 is Sunday; a set bit is a rest day.</summary>
+    private static short RestDaysOf(EmployeeRecord employee) =>
+        (short)Enumerable.Range(0, 7).Where(day => !employee.WorkingDays[day]).Sum(day => 1 << day);
 
     private static string FormatStatusLabel(string status) =>
         string.IsNullOrWhiteSpace(status)

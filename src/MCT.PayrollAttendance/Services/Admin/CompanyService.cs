@@ -132,7 +132,8 @@ public sealed class CompanyService : ICompanyService
             CompanyName = normalized,
             IsActive = isActive,
             CreatedAt = now,
-            UpdatedAt = now
+            UpdatedAt = now,
+            Shifts = [ShiftEntity.First(now)]
         };
 
         try
@@ -416,6 +417,7 @@ public sealed class CompanyService : ICompanyService
         List<long> affectedEmployeeIds = await _companyRepository.GetActiveEmployeeIdsAsync(db, companyId, ct);
         List<long> affectedSupervisorIds = await _companyRepository.GetActiveSupervisorIdsForCompanyAsync(db, companyId, ct);
 
+        await _companyRepository.DeleteOwnedPayrollDataAsync(db, companyId, ct);
         _companyRepository.Remove(db, entity);
         await db.SaveChangesAsync(ct);
 

@@ -13,7 +13,8 @@ public enum Permission
     ManageAttendance,
     ManageDeductions,
     ManagePayroll,
-    ManagePayslips
+    ManagePayslips,
+    ManageConfiguration
 }
 
 public enum AuthorizationOutcome

@@ -12,7 +12,7 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 /// System Admin control (ADMIN only): manages PostgreSQL Companies, Admin/Supervisor User Accounts,
 /// and read-only paginated Audit Logs.
 /// </summary>
-public class SystemAdminControl : UserControl
+public class SystemAdminControl : UserControl, IRefreshablePage
 {
     private const int AuditPageSize = 20;
 
@@ -309,6 +309,8 @@ public class SystemAdminControl : UserControl
 
         Load += async (_, _) => await RefreshAllAsync();
     }
+
+    public Task RefreshDataAsync() => AppSession.IsAdmin ? RefreshAllAsync() : Task.CompletedTask;
 
     private async Task RefreshAllAsync()
     {

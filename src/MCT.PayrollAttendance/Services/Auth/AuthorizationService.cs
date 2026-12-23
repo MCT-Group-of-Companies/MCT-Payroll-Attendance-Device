@@ -39,7 +39,8 @@ public sealed class AuthorizationService : IAuthorizationService
     private static readonly HashSet<string> AdminModules = new(StringComparer.OrdinalIgnoreCase)
     {
         "Admin",
-        "Employees"
+        "Employees",
+        "PayrollConfig"
     };
 
     private static readonly HashSet<string> SupervisorModules = new(StringComparer.OrdinalIgnoreCase)
@@ -49,7 +50,8 @@ public sealed class AuthorizationService : IAuthorizationService
         "Attendance",
         "Deductions",
         "Payroll",
-        "Payslips"
+        "Payslips",
+        "PayrollConfig"
     };
 
     private readonly Func<PayrollDbContext> _contextFactory;

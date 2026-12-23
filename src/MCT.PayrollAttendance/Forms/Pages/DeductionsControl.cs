@@ -1,7 +1,7 @@
-using System.Drawing.Drawing2D;
 using System.Text;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Auth;
@@ -10,7 +10,7 @@ using MCT.PayrollAttendance.Services.Operations;
 namespace MCT.PayrollAttendance.Forms.Pages;
 
 /// <summary>
-/// Deductions & Contributions page: SSS, PhilHealth, Pag-IBIG, withholding tax, and loans breakdown.
+/// Deductions &amp; Contributions page: SSS, PhilHealth, Pag-IBIG, withholding tax, employee loans, cash advances, and other company deductions.
 /// </summary>
 public class DeductionsControl : UserControl
 {
@@ -23,6 +23,8 @@ public class DeductionsControl : UserControl
         decimal PagIbig,
         decimal Tax,
         decimal Loans,
+        decimal CashAdvances,
+        decimal OtherDeductions,
         decimal Total);
 
     private sealed class DeductionTableRow
@@ -33,10 +35,16 @@ public class DeductionsControl : UserControl
         public required string PagIbig { get; init; }
         public required string Tax { get; init; }
         public required string Loans { get; init; }
+        public required string CashAdvances { get; init; }
+        public required string Other { get; init; }
         public required AntdUI.CellText Total { get; init; }
     }
 
-    private readonly List<DeductionRow> _rows;
+    private List<DeductionRow> _rows = [];
+    private readonly StatCard _cardSss;
+    private readonly StatCard _cardPhilHealth;
+    private readonly StatCard _cardPagIbig;
+    private readonly StatCard _cardTax;
     private readonly SearchInput _searchInput;
     private readonly FilterDropdown _companyFilter;
     private readonly AntdUI.Table _grid;
@@ -53,18 +61,6 @@ public class DeductionsControl : UserControl
         Dock = DockStyle.Fill;
         Padding = new Padding(0, 8, 0, 12);
 
-        _rows = CompanyScopeLoader.LoadActiveCompanyEmployeesSync(Permission.ManageDeductions)
-            .Where(e => e.Status.Equals("Active", StringComparison.OrdinalIgnoreCase))
-            .Select(e =>
-            {
-                decimal sss = EmployeeDirectoryService.GetSssContribution(e);
-                decimal ph = EmployeeDirectoryService.GetPhilHealthContribution(e);
-                decimal pi = EmployeeDirectoryService.GetPagIbigContribution(e);
-                decimal tax = Math.Max(0m, Math.Round((e.BasicSalary + e.Allowances - 20833m) * 0.15m, 2));
-                decimal loans = e.BasicSalary > 30000m ? 1000m : 0m;
-                return new DeductionRow(e, sss, ph, pi, tax, loans, sss + ph + pi + tax + loans);
-            }).ToList();
-
         // Action Bar
         var actionBar = new Panel
         {
@@ -74,6 +70,33 @@ public class DeductionsControl : UserControl
             Padding = new Padding(AppTheme.Spacing.PagePadding, 0, AppTheme.Spacing.PagePadding, 8)
         };
 
+        var actionFlow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Right,
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Color.Transparent
+        };
+
+        var btnAddDeduction = new AppButton
+        {
+            Variant = AppButtonVariant.SecondaryOutline,
+            Text = "+ Add Loan / Advance",
+            Size = new Size(180, 36),
+            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+            Margin = new Padding(0, 0, 10, 0)
+        };
+        btnAddDeduction.Click += (_, _) =>
+        {
+            using var modal = new ManageDeductionModal();
+            if (modal.ShowDialog(FindForm()) == DialogResult.OK)
+            {
+                RebuildRows();
+                BindRows();
+            }
+        };
+
         var btnExport = new AppButton
         {
             Variant = AppButtonVariant.CompactAction,
@@ -81,11 +104,18 @@ public class DeductionsControl : UserControl
             Text = "Export Remittances",
             LeadingIcon = AppButtonIcon.Export,
             Size = new Size(184, 36),
-            Dock = DockStyle.Right,
             Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold)
         };
         btnExport.Click += (_, _) => ExportCsv();
-        actionBar.Controls.Add(btnExport);
+
+        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36);
+        if (supCompanyFilter is not null)
+        {
+            actionFlow.Controls.Add(supCompanyFilter);
+        }
+        actionFlow.Controls.Add(btnAddDeduction);
+        actionFlow.Controls.Add(btnExport);
+        actionBar.Controls.Add(actionFlow);
 
         // Summary KPI Row
         var kpiRow = new TableLayoutPanel
@@ -100,10 +130,15 @@ public class DeductionsControl : UserControl
         for (int i = 0; i < 4; i++) kpiRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
         kpiRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        kpiRow.Controls.Add(new StatCard { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 10, 0), Title = "Total SSS", Value = $"₱{_rows.Sum(r => r.Sss):N0}", Subtext = "Employee share", Icon = StatCardIcon.Employees, AccentColor = AppTheme.Colors.PrimarySolid }, 0, 0);
-        kpiRow.Controls.Add(new StatCard { Dock = DockStyle.Fill, Margin = new Padding(4, 0, 6, 0), Title = "Total PhilHealth", Value = $"₱{_rows.Sum(r => r.PhilHealth):N0}", Subtext = "Monthly contribution", Icon = StatCardIcon.Present, AccentColor = AppTheme.Colors.StatusActiveFg }, 1, 0);
-        kpiRow.Controls.Add(new StatCard { Dock = DockStyle.Fill, Margin = new Padding(6, 0, 4, 0), Title = "Total Pag-IBIG", Value = $"₱{_rows.Sum(r => r.PagIbig):N0}", Subtext = "Mandatory HDMF", Icon = StatCardIcon.Payroll, AccentColor = AppTheme.Colors.PrimaryDeep }, 2, 0);
-        kpiRow.Controls.Add(new StatCard { Dock = DockStyle.Fill, Margin = new Padding(10, 0, 0, 0), Title = "Withholding Tax", Value = $"₱{_rows.Sum(r => r.Tax):N0}", Subtext = "BIR statutory tax", Icon = StatCardIcon.Alert, AccentColor = AppTheme.Colors.ErrorBorder }, 3, 0);
+        _cardSss = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 10, 0), Title = "Total SSS", Subtext = "Employee share", Icon = StatCardIcon.Employees, AccentColor = AppTheme.Colors.PrimarySolid };
+        _cardPhilHealth = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(4, 0, 6, 0), Title = "Total PhilHealth", Subtext = "Monthly contribution", Icon = StatCardIcon.Present, AccentColor = AppTheme.Colors.StatusActiveFg };
+        _cardPagIbig = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(6, 0, 4, 0), Title = "Total Pag-IBIG", Subtext = "Mandatory HDMF", Icon = StatCardIcon.Payroll, AccentColor = AppTheme.Colors.PrimaryDeep };
+        _cardTax = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(10, 0, 0, 0), Title = "Withholding Tax", Subtext = "BIR statutory tax", Icon = StatCardIcon.Alert, AccentColor = AppTheme.Colors.ErrorBorder };
+
+        kpiRow.Controls.Add(_cardSss, 0, 0);
+        kpiRow.Controls.Add(_cardPhilHealth, 1, 0);
+        kpiRow.Controls.Add(_cardPagIbig, 2, 0);
+        kpiRow.Controls.Add(_cardTax, 3, 0);
 
         // Toolbar
         var toolbar = new TableLayoutPanel
@@ -116,7 +151,7 @@ public class DeductionsControl : UserControl
             Padding = new Padding(AppTheme.Spacing.PagePadding, 4, AppTheme.Spacing.PagePadding, 10)
         };
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164f + AppTheme.Spacing.PagePadding));
+        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0f));
 
         _searchInput = new SearchInput
         {
@@ -140,12 +175,14 @@ public class DeductionsControl : UserControl
         _grid.Columns =
         [
             new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
-            new AntdUI.Column("Sss", "SSS", AntdUI.ColumnAlign.Left) { Width = "12%", Ellipsis = true },
-            new AntdUI.Column("PhilHealth", "PHILHEALTH", AntdUI.ColumnAlign.Left) { Width = "13%", Ellipsis = true },
-            new AntdUI.Column("PagIbig", "PAG-IBIG", AntdUI.ColumnAlign.Left) { Width = "12%", Ellipsis = true },
-            new AntdUI.Column("Tax", "TAX", AntdUI.ColumnAlign.Left) { Width = "12%", Ellipsis = true },
-            new AntdUI.Column("Loans", "LOANS", AntdUI.ColumnAlign.Left) { Width = "11%", Ellipsis = true },
-            new AntdUI.Column("Total", "TOTAL", AntdUI.ColumnAlign.Left) { Width = "14%", Ellipsis = true }
+            new AntdUI.Column("Sss", "SSS", AntdUI.ColumnAlign.Left) { Width = "9%", Ellipsis = true },
+            new AntdUI.Column("PhilHealth", "PHILHEALTH", AntdUI.ColumnAlign.Left) { Width = "9%", Ellipsis = true },
+            new AntdUI.Column("PagIbig", "PAG-IBIG", AntdUI.ColumnAlign.Left) { Width = "9%", Ellipsis = true },
+            new AntdUI.Column("Tax", "TAX", AntdUI.ColumnAlign.Left) { Width = "8%", Ellipsis = true },
+            new AntdUI.Column("Loans", "LOANS", AntdUI.ColumnAlign.Left) { Width = "9%", Ellipsis = true },
+            new AntdUI.Column("CashAdvances", "ADVANCES", AntdUI.ColumnAlign.Left) { Width = "9%", Ellipsis = true },
+            new AntdUI.Column("Other", "OTHER", AntdUI.ColumnAlign.Left) { Width = "8%", Ellipsis = true },
+            new AntdUI.Column("Total", "TOTAL", AntdUI.ColumnAlign.Left) { Width = "11%", Ellipsis = true }
         ];
 
         _emptyState = new EmptyState
@@ -180,7 +217,32 @@ public class DeductionsControl : UserControl
         Controls.Add(actionBar);
         Controls.Add(_pagination);
 
+        RebuildRows();
         BindRows();
+    }
+
+    private void RebuildRows()
+    {
+        var cfg = PayrollConfigStore.Shared.Current;
+        _rows = CompanyScopeLoader.LoadActiveCompanyEmployeesSync(Permission.ManageDeductions)
+            .Where(e => e.Status.Equals("Active", StringComparison.OrdinalIgnoreCase))
+            .Select(e =>
+            {
+                decimal sss = EmployeeDirectoryService.GetSssContribution(e);
+                decimal ph = EmployeeDirectoryService.GetPhilHealthContribution(e);
+                decimal pi = EmployeeDirectoryService.GetPagIbigContribution(e);
+                decimal tax = cfg.EnableWithholdingTax
+                    ? Math.Max(0m, Math.Round((e.BasicSalary + e.Allowances - cfg.TaxExemptMonthlyThreshold) * cfg.WithholdingTaxRate, 2))
+                    : 0m;
+                var (loans, advances, other) = DeductionStore.Shared.GetTotalsForEmployee(e.EmployeeId);
+                decimal total = sss + ph + pi + tax + loans + advances + other;
+                return new DeductionRow(e, sss, ph, pi, tax, loans, advances, other, total);
+            }).ToList();
+
+        _cardSss.Value = $"₱{_rows.Sum(r => r.Sss):N0}";
+        _cardPhilHealth.Value = $"₱{_rows.Sum(r => r.PhilHealth):N0}";
+        _cardPagIbig.Value = $"₱{_rows.Sum(r => r.PagIbig):N0}";
+        _cardTax.Value = $"₱{_rows.Sum(r => r.Tax):N0}";
     }
 
     private List<DeductionRow> GetFiltered()
@@ -208,6 +270,8 @@ public class DeductionsControl : UserControl
             PagIbig = $"₱{r.PagIbig:N2}",
             Tax = $"₱{r.Tax:N2}",
             Loans = $"₱{r.Loans:N2}",
+            CashAdvances = $"₱{r.CashAdvances:N2}",
+            Other = $"₱{r.OtherDeductions:N2}",
             Total = new AntdUI.CellText($"₱{r.Total:N2}")
             {
                 Fore = AppTheme.Colors.ErrorText,
@@ -229,10 +293,10 @@ public class DeductionsControl : UserControl
         if (sfd.ShowDialog(FindForm()) != DialogResult.OK) return;
 
         var sb = new StringBuilder();
-        sb.AppendLine("EmployeeId,FullName,Company,SSS,PhilHealth,PagIBIG,Tax,Loans,Total");
+        sb.AppendLine("EmployeeId,FullName,Company,SSS,PhilHealth,PagIBIG,Tax,Loans,CashAdvances,OtherDeductions,Total");
         foreach (var r in GetFiltered())
         {
-            sb.AppendLine($"\"{r.Employee.EmployeeId}\",\"{r.Employee.FullName}\",\"{r.Employee.Company}\",{r.Sss},{r.PhilHealth},{r.PagIbig},{r.Tax},{r.Loans},{r.Total}");
+            sb.AppendLine($"\"{r.Employee.EmployeeId}\",\"{r.Employee.FullName}\",\"{r.Employee.Company}\",{r.Sss},{r.PhilHealth},{r.PagIbig},{r.Tax},{r.Loans},{r.CashAdvances},{r.OtherDeductions},{r.Total}");
         }
         File.WriteAllText(sfd.FileName, sb.ToString(), Encoding.UTF8);
         MessageBox.Show(FindForm(), "Deductions remittance exported successfully.", "Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);

@@ -20,7 +20,7 @@ public static class AppServices
     public static IAuditLogQueryService AuditLogs { get; private set; } = new AuditLogQueryService(Authorization);
     public static IAttendanceImportService Attendance { get; private set; } = new AttendanceImportService(Authorization);
     public static IOperationalAuditService Operations { get; private set; } = new OperationalAuditService(Authorization);
-    public static IEmailService Email { get; private set; } = new BrevoEmailService();
+    public static IEmailService Email { get; private set; } = new SupabaseEmailService();
 
     public static event Action<string>? SessionInvalidated;
     public static event Action<ActorContext, string>? CompanyRevoked;
@@ -35,7 +35,7 @@ public static class AppServices
         AuditLogs = new AuditLogQueryService(Authorization);
         Attendance = new AttendanceImportService(Authorization);
         Operations = new OperationalAuditService(Authorization, auditRepo);
-        Email = new BrevoEmailService();
+        Email = new SupabaseEmailService();
     }
 
     public static bool HandleAuthorizationFailure<T>(ServiceResult<T> result, Form? owner = null)

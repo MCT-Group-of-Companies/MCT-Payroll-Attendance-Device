@@ -152,6 +152,7 @@ activemq-data/
 # Environments
 .env
 .envrc
+supabase/functions/.env
 .venv
 env/
 venv/

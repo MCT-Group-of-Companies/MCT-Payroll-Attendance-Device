@@ -6,16 +6,16 @@ using MCT.PayrollAttendance.Configuration;
 namespace MCT.PayrollAttendance.Services.Email;
 
 /// <summary>
-/// Sends transactional emails through Brevo's HTTP API (<c>POST /v3/smtp/email</c>).
+/// Sends transactional emails via a Supabase Edge Function so the Brevo API key stays on the server.
 /// </summary>
-public sealed class BrevoEmailService : IEmailService
+public sealed class SupabaseEmailService : IEmailService
 {
-    private readonly Func<BrevoOptions> _optionsProvider;
+    private readonly Func<EmailRelayOptions> _optionsProvider;
     private readonly HttpClient? _httpClient;
 
-    public BrevoEmailService(Func<BrevoOptions>? optionsProvider = null, HttpClient? httpClient = null)
+    public SupabaseEmailService(Func<EmailRelayOptions>? optionsProvider = null, HttpClient? httpClient = null)
     {
-        _optionsProvider = optionsProvider ?? (() => BrevoOptions.FromEnvironment());
+        _optionsProvider = optionsProvider ?? (() => EmailRelayOptions.FromEnvironment());
         _httpClient = httpClient;
     }
 
@@ -40,36 +40,38 @@ public sealed class BrevoEmailService : IEmailService
             return ServiceResult<bool>.Fail(ServiceErrorCode.ValidationError, "Email body is required.");
         }
 
-        BrevoOptions options = _optionsProvider();
+        EmailRelayOptions options = _optionsProvider();
         IReadOnlyList<string> configErrors = options.Validate();
         if (configErrors.Count > 0)
         {
             return ServiceResult<bool>.Fail(
                 ServiceErrorCode.ValidationError,
-                $"Brevo is not configured: {string.Join(" ", configErrors)}");
+                $"Email relay is not configured: {string.Join(" ", configErrors)}");
         }
 
-        var payload = new BrevoSendEmailRequest(
-            Sender: new BrevoEmailAddress(
-                options.FromEmail.Trim(),
-                string.IsNullOrWhiteSpace(options.FromName) ? null : options.FromName.Trim()),
-            To:
-            [
-                new BrevoEmailAddress(
-                    toAddress.Address,
-                    string.IsNullOrWhiteSpace(message.ToName) ? null : message.ToName.Trim())
-            ],
+        var payload = new EdgeEmailRequest(
+            ToEmail: toAddress.Address,
+            ToName: string.IsNullOrWhiteSpace(message.ToName) ? null : message.ToName.Trim(),
             Subject: message.Subject.Trim(),
             HtmlContent: message.IsHtml ? message.Body : null,
             TextContent: message.IsHtml ? null : message.Body);
 
-        string endpoint = BuildEndpoint(options.BaseUrl);
-        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        using var request = new HttpRequestMessage(HttpMethod.Post, options.FunctionUrl.Trim())
         {
             Content = JsonContent.Create(payload)
         };
-        request.Headers.Add("api-key", options.ApiKey.Trim());
-        request.Headers.Add("accept", "application/json");
+
+        string apiKey = options.AnonKey.Trim();
+        request.Headers.Add("apikey", apiKey);
+        // Only legacy JWT anon keys (eyJ...) belong in Authorization: Bearer; sb_publishable_* keys use apikey only.
+        if (!apiKey.StartsWith("sb_publishable_", StringComparison.OrdinalIgnoreCase))
+        {
+            request.Headers.Add("Authorization", $"Bearer {apiKey}");
+        }
+        if (!string.IsNullOrWhiteSpace(options.RelaySecret))
+        {
+            request.Headers.Add("x-relay-secret", options.RelaySecret.Trim());
+        }
 
         try
         {
@@ -92,7 +94,7 @@ public sealed class BrevoEmailService : IEmailService
         {
             return ServiceResult<bool>.Fail(
                 ServiceErrorCode.Conflict,
-                $"Unable to reach Brevo API: {ex.Message}");
+                $"Unable to reach email relay: {ex.Message}");
         }
     }
 
@@ -114,23 +116,13 @@ public sealed class BrevoEmailService : IEmailService
 
         return ServiceResult<bool>.Fail(
             ServiceErrorCode.Conflict,
-            $"Brevo API returned {(int)response.StatusCode}: {detail}");
+            $"Email relay returned {(int)response.StatusCode}: {detail}");
     }
 
-    private static string BuildEndpoint(string baseUrl)
-    {
-        string normalized = baseUrl.TrimEnd('/') + "/";
-        return new Uri(new Uri(normalized, UriKind.Absolute), "smtp/email").ToString();
-    }
-
-    private sealed record BrevoSendEmailRequest(
-        [property: JsonPropertyName("sender")] BrevoEmailAddress Sender,
-        [property: JsonPropertyName("to")] IReadOnlyList<BrevoEmailAddress> To,
+    private sealed record EdgeEmailRequest(
+        [property: JsonPropertyName("toEmail")] string ToEmail,
+        [property: JsonPropertyName("toName"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ToName,
         [property: JsonPropertyName("subject")] string Subject,
         [property: JsonPropertyName("htmlContent"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? HtmlContent,
         [property: JsonPropertyName("textContent"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TextContent);
-
-    private sealed record BrevoEmailAddress(
-        [property: JsonPropertyName("email")] string Email,
-        [property: JsonPropertyName("name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name);
 }

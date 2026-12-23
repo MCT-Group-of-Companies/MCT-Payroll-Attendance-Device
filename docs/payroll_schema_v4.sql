@@ -26,31 +26,39 @@ CREATE TABLE employees (
     employee_code   VARCHAR(50)  NOT NULL UNIQUE,   -- matched against the Excel import
     employee_name   VARCHAR(100) NOT NULL,
     employee_email  VARCHAR(100),
-    department      VARCHAR(50),
     status          VARCHAR(50)  NOT NULL DEFAULT 'ACTIVE'
                     CHECK (status IN ('ACTIVE','INACTIVE','RESIGNED','TERMINATED')),
     role                  VARCHAR(50)  NOT NULL DEFAULT 'EMPLOYEE'
                           CHECK (role IN ('ADMIN','SUPERVISOR','EMPLOYEE')),
-    password_hash         VARCHAR(255),
+    auth_user_id          UUID,
     failed_login_attempts INTEGER      NOT NULL DEFAULT 0
                           CHECK (failed_login_attempts >= 0),
     locked_until          TIMESTAMPTZ,
     last_login_at         TIMESTAMPTZ,
+    must_change_password  BOOLEAN      NOT NULL DEFAULT false,
+    temp_password_expires_at TIMESTAMPTZ,
+    date_hired            DATE         NOT NULL DEFAULT CURRENT_DATE,
+    shift                 VARCHAR(20)  NOT NULL DEFAULT 'MORNING'
+                          CHECK (shift IN ('MORNING','NIGHT')),
+    working_days          CHAR(7)      NOT NULL DEFAULT '0111110'
+                          CHECK (working_days ~ '^[01]{7}$' AND position('1' in working_days) > 0),
     created_at            TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at            TIMESTAMPTZ  NOT NULL DEFAULT now(),
     CONSTRAINT ck_employees_role_credentials CHECK (
-        (role = 'EMPLOYEE' AND password_hash IS NULL)
+        (role = 'EMPLOYEE' AND auth_user_id IS NULL)
         OR (
             role IN ('ADMIN','SUPERVISOR')
             AND employee_email IS NOT NULL AND btrim(employee_email) <> ''
-            AND password_hash IS NOT NULL AND btrim(password_hash) <> ''
         )
     )
 );
 CREATE INDEX ix_employees_company_status ON employees (company_id, status);
-CREATE UNIQUE INDEX ux_employees_email
+CREATE UNIQUE INDEX ux_employees_auth_user_id
+    ON employees (auth_user_id)
+    WHERE auth_user_id IS NOT NULL;
+CREATE UNIQUE INDEX ux_employees_email_all
     ON employees (LOWER(employee_email))
-    WHERE employee_email IS NOT NULL AND role IN ('ADMIN','SUPERVISOR');
+    WHERE employee_email IS NOT NULL;
 
 -- Multi-company management access for ADMIN and SUPERVISOR employees.
 CREATE TABLE employee_companies (
@@ -101,6 +109,24 @@ CREATE TABLE employee_salaries (
     basic_salary    NUMERIC(15,2) NOT NULL CHECK (basic_salary >= 0),
     created_at      TIMESTAMPTZ   NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ   NOT NULL DEFAULT now()
+);
+
+-- One statutory benefits configuration row per employee.
+CREATE TABLE employee_benefits (
+    benefit_id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    employee_id        BIGINT        NOT NULL UNIQUE REFERENCES employees(employee_id) ON DELETE CASCADE,
+    has_sss            BOOLEAN       NOT NULL DEFAULT false,
+    sss_amount         NUMERIC(15,2) NOT NULL DEFAULT 0 CHECK (sss_amount >= 0),
+    has_philhealth     BOOLEAN       NOT NULL DEFAULT false,
+    philhealth_amount  NUMERIC(15,2) NOT NULL DEFAULT 0 CHECK (philhealth_amount >= 0),
+    has_pagibig        BOOLEAN       NOT NULL DEFAULT false,
+    pagibig_amount     NUMERIC(15,2) NOT NULL DEFAULT 0 CHECK (pagibig_amount >= 0),
+    has_cash_bond      BOOLEAN       NOT NULL DEFAULT false,
+    cash_bond_amount   NUMERIC(15,2) NOT NULL DEFAULT 0 CHECK (cash_bond_amount >= 0),
+    has_others         BOOLEAN       NOT NULL DEFAULT false,
+    others_amount      NUMERIC(15,2) NOT NULL DEFAULT 0 CHECK (others_amount >= 0),
+    created_at         TIMESTAMPTZ   NOT NULL DEFAULT now(),
+    updated_at         TIMESTAMPTZ   NOT NULL DEFAULT now()
 );
 
 -- ---------------------------------------------------------------------

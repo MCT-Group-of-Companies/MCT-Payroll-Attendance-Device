@@ -32,6 +32,7 @@ public static class AppServices
     {
         var auditRepo = new AuditLogRepository();
         var companyRepo = new CompanyRepository();
+        var employeeRepo = new EmployeeRepository();
         Authorization = new AuthorizationService(auditLogRepository: auditRepo);
         Email = new SupabaseEmailService();
         Companies = new CompanyService(Authorization, companyRepository: companyRepo);
@@ -40,7 +41,8 @@ public static class AppServices
             Authorization,
             auditLogRepository: auditRepo,
             supabaseAuthClient: new SupabaseAuthClient(),
-            accessTokenProvider: () => AppSession.SupabaseAccessToken);
+            accessTokenProvider: () => AppSession.SupabaseAccessToken,
+            employeeRepository: employeeRepo);
         AuditLogs = new AuditLogQueryService(Authorization);
         Attendance = new AttendanceImportService(Authorization);
         Operations = new OperationalAuditService(Authorization, auditRepo);

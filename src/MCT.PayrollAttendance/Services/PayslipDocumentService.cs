@@ -30,7 +30,9 @@ public static class PayslipDocumentService
         decimal defaultBenefitsSemi = Math.Round((Math.Round(employee.BasicSalary * 0.045m, 2) + Math.Round(employee.BasicSalary * 0.025m, 2) + 200m) / 2m, 2);
         decimal actualBenefitsSemi = Math.Round((EmployeeDirectoryService.GetSssContribution(employee)
             + EmployeeDirectoryService.GetPhilHealthContribution(employee)
-            + EmployeeDirectoryService.GetPagIbigContribution(employee)) / 2m, 2);
+            + EmployeeDirectoryService.GetPagIbigContribution(employee)
+            + EmployeeDirectoryService.GetCashBondContribution(employee)
+            + EmployeeDirectoryService.GetOthersContribution(employee)) / 2m, 2);
 
         decimal deductionsSemi = Math.Max(0m, defaultDeductions - (defaultBenefitsSemi - actualBenefitsSemi));
         decimal netSemi = Math.Max(0m, grossSemi - deductionsSemi);
@@ -130,7 +132,7 @@ public static class PayslipDocumentService
         g.DrawString("Employee Name", subFont, secBrush, x + 16, y + 12);
         g.DrawString($"{employee.FullName} ({employee.EmployeeId})", boldFont, darkBrush, x + 16, y + 28);
         g.DrawString("Company", subFont, secBrush, x + 16, y + 50);
-        g.DrawString($"{employee.Company} ({employee.Position})", bodyFont, darkBrush, x + 16, y + 65);
+        g.DrawString($"{employee.Company} ({employee.Shift} Shift)", bodyFont, darkBrush, x + 16, y + 65);
 
         float midX = x + w * 0.58f;
         g.DrawString("Pay Period", subFont, secBrush, midX, y + 12);
@@ -234,7 +236,7 @@ public static class PayslipDocumentService
             <td><div class=""lbl"">Pay Period</div><div class=""val"">{E(period)}</div></td>
           </tr>
           <tr>
-            <td><div class=""lbl"">Company &amp; Role</div><div class=""val"">{E(employee.Company)} ({E(employee.Position)})</div></td>
+            <td><div class=""lbl"">Company &amp; Shift</div><div class=""val"">{E(employee.Company)} ({E(employee.Shift)} Shift)</div></td>
             <td><div class=""lbl"">Status</div><div class=""val"" style=""color:{statusColor}"">{E(status)}</div></td>
           </tr>
         </table>
@@ -271,7 +273,7 @@ public static class PayslipDocumentService
         sb.AppendLine($"Employee ID,\"{employee.EmployeeId}\"");
         sb.AppendLine($"Employee Name,\"{employee.FullName}\"");
         sb.AppendLine($"Company,\"{employee.Company}\"");
-        sb.AppendLine($"Position,\"{employee.Position}\"");
+        sb.AppendLine($"Shift,\"{employee.Shift}\"");
         sb.AppendLine($"Pay Period,\"{period}\"");
         sb.AppendLine($"Pay Date,\"{payDate}\"");
         sb.AppendLine();

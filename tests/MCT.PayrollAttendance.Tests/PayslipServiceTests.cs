@@ -11,15 +11,16 @@ public class PayslipServiceTests
             "BB",
             "Bianca Bautista",
             "MCT Hotel",
-            "Operations Lead",
-            "Regular",
+            "Morning",
             "Active",
             new DateTime(2024, 1, 15),
             "bianca@mct.com",
-            "0917-000-0001",
             30000m,
             4000m,
-            [false, true, true, true, true, true, false]);
+            [false, true, true, true, true, true, false],
+            HasSss: true,
+            HasPhilHealth: true,
+            HasPagIbig: true);
 
     [Fact]
     public void ComputeSemiMonthlyPayslip_CalculatesExpectedBreakdown()

@@ -4,10 +4,35 @@ using MCT.PayrollAttendance.Models;
 
 namespace MCT.PayrollAttendance.Data.Repositories;
 
+public interface IEmployeeRepository
+{
+    Task<IReadOnlyList<EmployeeRecord>> GetAllAsync(CancellationToken ct = default);
+
+    Task<IReadOnlyList<EmployeeRecord>> GetAllAsync(long? companyId, CancellationToken ct = default);
+
+    Task<EmployeeRecord?> GetByCodeAsync(string employeeCode, CancellationToken ct = default);
+
+    Task UpsertAsync(EmployeeRecord record, CancellationToken ct = default);
+
+    Task<string> GetNextEmployeeCodeAsync(PayrollDbContext db, int year, CancellationToken ct = default);
+
+    Task<bool> ExistsByEmailAsync(
+        PayrollDbContext db,
+        string normalizedEmail,
+        long? excludeEmployeeId = null,
+        CancellationToken ct = default);
+
+    Task<bool> ExistsByCodeAsync(
+        PayrollDbContext db,
+        string normalizedCode,
+        long? excludeEmployeeId = null,
+        CancellationToken ct = default);
+}
+
 /// <summary>
-/// Repository for employee records, companies, and salary profiles.
+/// Repository for employee records, companies, salary profiles, and statutory benefits.
 /// </summary>
-public sealed class EmployeeRepository
+public sealed class EmployeeRepository : IEmployeeRepository
 {
     private readonly Func<PayrollDbContext> _contextFactory;
 
@@ -26,7 +51,9 @@ public sealed class EmployeeRepository
             .AsNoTracking()
             .Include(e => e.Company)
             .Include(e => e.Salary)
+            .Include(e => e.Benefits)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
+            .Where(e => e.Role == AuthRepository.RoleEmployee)
             .AsQueryable();
 
         if (companyId.HasValue)
@@ -48,10 +75,61 @@ public sealed class EmployeeRepository
             .AsNoTracking()
             .Include(e => e.Company)
             .Include(e => e.Salary)
+            .Include(e => e.Benefits)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
             .FirstOrDefaultAsync(e => e.EmployeeCode == employeeCode, ct);
 
         return entity is null ? null : MapToRecord(entity);
+    }
+
+    public async Task<string> GetNextEmployeeCodeAsync(PayrollDbContext db, int year, CancellationToken ct = default)
+    {
+        string prefix = $"EMP-{year}-";
+        List<string> existingCodes = await db.Employees
+            .AsNoTracking()
+            .Where(e => e.EmployeeCode.StartsWith(prefix))
+            .Select(e => e.EmployeeCode)
+            .ToListAsync(ct);
+
+        int maxSuffix = 0;
+        foreach (string code in existingCodes)
+        {
+            if (code.Length > prefix.Length
+                && int.TryParse(code.AsSpan(prefix.Length), out int suffix)
+                && suffix > maxSuffix)
+            {
+                maxSuffix = suffix;
+            }
+        }
+
+        return $"{prefix}{maxSuffix + 1:D3}";
+    }
+
+    public Task<bool> ExistsByEmailAsync(
+        PayrollDbContext db,
+        string normalizedEmail,
+        long? excludeEmployeeId = null,
+        CancellationToken ct = default)
+    {
+        string lower = normalizedEmail.Trim().ToLowerInvariant();
+        return db.Employees
+            .AsNoTracking()
+            .AnyAsync(e => (!excludeEmployeeId.HasValue || e.EmployeeId != excludeEmployeeId.Value)
+                           && e.EmployeeEmail != null
+                           && e.EmployeeEmail.ToLower() == lower, ct);
+    }
+
+    public Task<bool> ExistsByCodeAsync(
+        PayrollDbContext db,
+        string normalizedCode,
+        long? excludeEmployeeId = null,
+        CancellationToken ct = default)
+    {
+        string lower = normalizedCode.Trim().ToLowerInvariant();
+        return db.Employees
+            .AsNoTracking()
+            .AnyAsync(e => (!excludeEmployeeId.HasValue || e.EmployeeId != excludeEmployeeId.Value)
+                           && e.EmployeeCode.ToLower() == lower, ct);
     }
 
     public async Task UpsertAsync(EmployeeRecord record, CancellationToken ct = default)
@@ -73,6 +151,7 @@ public sealed class EmployeeRepository
 
         var entity = await db.Employees
             .Include(e => e.Salary)
+            .Include(e => e.Benefits)
             .FirstOrDefaultAsync(e => e.EmployeeCode == record.EmployeeId, ct);
 
         string normalizedStatus = record.Status.Trim().ToUpperInvariant() switch
@@ -84,7 +163,13 @@ public sealed class EmployeeRepository
             _ => "ACTIVE"
         };
 
-        string? normalizedEmail = string.IsNullOrWhiteSpace(record.Email) ? null : record.Email.Trim();
+        string normalizedShift = string.Equals(record.Shift?.Trim(), "NIGHT", StringComparison.OrdinalIgnoreCase)
+            ? "NIGHT"
+            : "MORNING";
+        string workingDays = EmployeeDirectoryService.FormatWorkingDays(record.WorkingDays);
+        DateOnly dateHired = DateOnly.FromDateTime(record.DateHired.Date);
+        string? normalizedEmail = string.IsNullOrWhiteSpace(record.Email) ? null : record.Email.Trim().ToLowerInvariant();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
 
         if (entity is null)
         {
@@ -96,13 +181,35 @@ public sealed class EmployeeRepository
                 EmployeeEmail = normalizedEmail,
                 Status = normalizedStatus,
                 Role = AuthRepository.RoleEmployee,
+                DateHired = dateHired,
+                Shift = normalizedShift,
+                WorkingDays = workingDays,
                 FailedLoginAttempts = 0,
                 LockedUntil = null,
                 LastLoginAt = null,
+                CreatedAt = now,
+                UpdatedAt = now,
                 Salary = new EmployeeSalaryEntity
                 {
                     SalaryType = "MONTHLY",
-                    BasicSalary = record.BasicSalary
+                    BasicSalary = record.BasicSalary,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                },
+                Benefits = new EmployeeBenefitsEntity
+                {
+                    HasSss = record.HasSss,
+                    SssAmount = record.HasSss ? (record.SssAmount ?? 0m) : 0m,
+                    HasPhilHealth = record.HasPhilHealth,
+                    PhilHealthAmount = record.HasPhilHealth ? (record.PhilHealthAmount ?? 0m) : 0m,
+                    HasPagIbig = record.HasPagIbig,
+                    PagIbigAmount = record.HasPagIbig ? (record.PagIbigAmount ?? 0m) : 0m,
+                    HasCashBond = record.HasCashBond,
+                    CashBondAmount = record.HasCashBond ? (record.CashBondAmount ?? 0m) : 0m,
+                    HasOthers = record.HasOthers,
+                    OthersAmount = record.HasOthers ? (record.OthersAmount ?? 0m) : 0m,
+                    CreatedAt = now,
+                    UpdatedAt = now
                 }
             };
             db.Employees.Add(entity);
@@ -113,6 +220,10 @@ public sealed class EmployeeRepository
             entity.EmployeeName = record.FullName.Trim();
             entity.EmployeeEmail = normalizedEmail;
             entity.Status = normalizedStatus;
+            entity.DateHired = dateHired;
+            entity.Shift = normalizedShift;
+            entity.WorkingDays = workingDays;
+            entity.UpdatedAt = now;
 
             if (entity.Salary is null)
             {
@@ -120,12 +231,49 @@ public sealed class EmployeeRepository
                 {
                     EmployeeId = entity.EmployeeId,
                     SalaryType = "MONTHLY",
-                    BasicSalary = record.BasicSalary
+                    BasicSalary = record.BasicSalary,
+                    CreatedAt = now,
+                    UpdatedAt = now
                 };
             }
             else
             {
                 entity.Salary.BasicSalary = record.BasicSalary;
+                entity.Salary.UpdatedAt = now;
+            }
+
+            if (entity.Benefits is null)
+            {
+                entity.Benefits = new EmployeeBenefitsEntity
+                {
+                    EmployeeId = entity.EmployeeId,
+                    HasSss = record.HasSss,
+                    SssAmount = record.HasSss ? (record.SssAmount ?? 0m) : 0m,
+                    HasPhilHealth = record.HasPhilHealth,
+                    PhilHealthAmount = record.HasPhilHealth ? (record.PhilHealthAmount ?? 0m) : 0m,
+                    HasPagIbig = record.HasPagIbig,
+                    PagIbigAmount = record.HasPagIbig ? (record.PagIbigAmount ?? 0m) : 0m,
+                    HasCashBond = record.HasCashBond,
+                    CashBondAmount = record.HasCashBond ? (record.CashBondAmount ?? 0m) : 0m,
+                    HasOthers = record.HasOthers,
+                    OthersAmount = record.HasOthers ? (record.OthersAmount ?? 0m) : 0m,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+            }
+            else
+            {
+                entity.Benefits.HasSss = record.HasSss;
+                entity.Benefits.SssAmount = record.HasSss ? (record.SssAmount ?? 0m) : 0m;
+                entity.Benefits.HasPhilHealth = record.HasPhilHealth;
+                entity.Benefits.PhilHealthAmount = record.HasPhilHealth ? (record.PhilHealthAmount ?? 0m) : 0m;
+                entity.Benefits.HasPagIbig = record.HasPagIbig;
+                entity.Benefits.PagIbigAmount = record.HasPagIbig ? (record.PagIbigAmount ?? 0m) : 0m;
+                entity.Benefits.HasCashBond = record.HasCashBond;
+                entity.Benefits.CashBondAmount = record.HasCashBond ? (record.CashBondAmount ?? 0m) : 0m;
+                entity.Benefits.HasOthers = record.HasOthers;
+                entity.Benefits.OthersAmount = record.HasOthers ? (record.OthersAmount ?? 0m) : 0m;
+                entity.Benefits.UpdatedAt = now;
             }
         }
 
@@ -138,21 +286,30 @@ public sealed class EmployeeRepository
         decimal basicSalary = e.Salary?.BasicSalary ?? 0m;
         decimal allowances = e.Allowances.Sum(a => a.Amount);
         string status = char.ToUpperInvariant(e.Status[0]) + e.Status[1..].ToLowerInvariant();
+        EmployeeBenefitsEntity? b = e.Benefits;
 
         return new EmployeeRecord(
             EmployeeId: e.EmployeeCode,
             Initials: initials,
             FullName: e.EmployeeName,
             Company: e.Company?.CompanyName ?? "Unassigned",
-            Position: e.Salary?.SalaryType == "DAILY" ? "Daily Staff" : "Staff",
-            EmploymentType: "Regular",
+            Shift: EmployeeDirectoryService.FormatShiftDisplay(e.Shift),
             Status: status,
-            DateHired: e.CreatedAt.LocalDateTime.Date,
+            DateHired: e.DateHired.ToDateTime(TimeOnly.MinValue),
             Email: e.EmployeeEmail ?? string.Empty,
-            Phone: string.Empty,
             BasicSalary: basicSalary,
             Allowances: allowances,
-            WorkingDays: [false, true, true, true, true, true, false]);
+            WorkingDays: EmployeeDirectoryService.ParseWorkingDays(e.WorkingDays),
+            HasSss: b?.HasSss ?? false,
+            HasPhilHealth: b?.HasPhilHealth ?? false,
+            HasPagIbig: b?.HasPagIbig ?? false,
+            HasCashBond: b?.HasCashBond ?? false,
+            HasOthers: b?.HasOthers ?? false,
+            SssAmount: b?.SssAmount ?? 0m,
+            PhilHealthAmount: b?.PhilHealthAmount ?? 0m,
+            PagIbigAmount: b?.PagIbigAmount ?? 0m,
+            CashBondAmount: b?.CashBondAmount ?? 0m,
+            OthersAmount: b?.OthersAmount ?? 0m);
     }
 
     private static string BuildInitials(string fullName)

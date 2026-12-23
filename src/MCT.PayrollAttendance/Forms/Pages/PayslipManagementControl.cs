@@ -473,7 +473,7 @@ public class PayslipManagementControl : UserControl
         {
             Dock = DockStyle.Top,
             Height = 18,
-            Text = $"{item.Employee.Company} · {item.Employee.Position}",
+            Text = $"{item.Employee.Company} · {item.Employee.Shift} Shift",
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,

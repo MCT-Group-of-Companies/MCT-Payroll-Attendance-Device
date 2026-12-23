@@ -92,7 +92,7 @@ public class EmployeeAttendanceModal : BaseModalForm
                     e.FullName.Equals(name, StringComparison.OrdinalIgnoreCase));
 
             using var view = emp is not null
-                ? new ViewDetailsModal(emp.Initials, emp.FullName, emp.Company, emp.Email, emp.Phone, $"₱{emp.BasicSalary:N0}", emp.WorkingDays)
+                ? new ViewDetailsModal(emp.Initials, emp.FullName, emp.Company, emp.Email, string.Empty, $"₱{emp.BasicSalary:N0}", emp.WorkingDays)
                 : new ViewDetailsModal(initials, name, company);
             view.ShowDialog(this);
         };

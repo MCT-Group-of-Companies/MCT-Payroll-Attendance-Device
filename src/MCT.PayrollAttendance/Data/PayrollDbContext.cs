@@ -18,6 +18,7 @@ public sealed class PayrollDbContext : DbContext
     public DbSet<EmployeeEntity> Employees => Set<EmployeeEntity>();
     public DbSet<AuthSessionEntity> AuthSessions => Set<AuthSessionEntity>();
     public DbSet<EmployeeSalaryEntity> EmployeeSalaries => Set<EmployeeSalaryEntity>();
+    public DbSet<EmployeeBenefitsEntity> EmployeeBenefits => Set<EmployeeBenefitsEntity>();
     public DbSet<PayrollPeriodEntity> PayrollPeriods => Set<PayrollPeriodEntity>();
     public DbSet<PayrollItemTypeEntity> PayrollItemTypes => Set<PayrollItemTypeEntity>();
     public DbSet<ContributionRateEntity> ContributionRates => Set<ContributionRateEntity>();
@@ -54,6 +55,15 @@ public sealed class PayrollDbContext : DbContext
                 t.HasCheckConstraint(
                     "ck_employees_failed_login_attempts",
                     "failed_login_attempts >= 0");
+                if (Database.IsNpgsql())
+                {
+                    t.HasCheckConstraint(
+                        "ck_employees_shift",
+                        "shift IN ('MORNING','NIGHT')");
+                    t.HasCheckConstraint(
+                        "ck_employees_working_days",
+                        "working_days ~ '^[01]{7}$' AND position('1' in working_days) > 0");
+                }
             });
 
             entity.HasIndex(e => e.EmployeeCode).IsUnique();
@@ -65,11 +75,6 @@ public sealed class PayrollDbContext : DbContext
                 .IsUnique()
                 .HasFilter("auth_user_id IS NOT NULL");
 
-            entity.HasIndex(e => e.EmployeeEmail)
-                .HasDatabaseName("ux_employees_email")
-                .IsUnique()
-                .HasFilter("employee_email IS NOT NULL AND role IN ('ADMIN','SUPERVISOR')");
-
             entity.HasOne(e => e.Company)
                 .WithMany(c => c.Employees)
                 .HasForeignKey(e => e.CompanyId);
@@ -77,6 +82,23 @@ public sealed class PayrollDbContext : DbContext
             entity.HasOne(e => e.Salary)
                 .WithOne(s => s.Employee)
                 .HasForeignKey<EmployeeSalaryEntity>(s => s.EmployeeId);
+
+            entity.HasOne(e => e.Benefits)
+                .WithOne(b => b.Employee)
+                .HasForeignKey<EmployeeBenefitsEntity>(b => b.EmployeeId);
+
+            if (Database.IsNpgsql())
+            {
+                entity.Property(e => e.DateHired)
+                    .HasDefaultValueSql("CURRENT_DATE");
+            }
+
+            entity.Property(e => e.Shift)
+                .HasDefaultValue("MORNING");
+
+            entity.Property(e => e.WorkingDays)
+                .HasDefaultValue("0111110")
+                .IsFixedLength();
 
             entity.Property(e => e.MustChangePassword)
                 .HasDefaultValue(false);
@@ -112,6 +134,30 @@ public sealed class PayrollDbContext : DbContext
         modelBuilder.Entity<EmployeeSalaryEntity>()
             .HasIndex(s => s.EmployeeId)
             .IsUnique();
+
+        modelBuilder.Entity<EmployeeBenefitsEntity>(entity =>
+        {
+            entity.ToTable("employee_benefits", t =>
+            {
+                t.HasCheckConstraint("ck_employee_benefits_sss_amount", "sss_amount >= 0");
+                t.HasCheckConstraint("ck_employee_benefits_philhealth_amount", "philhealth_amount >= 0");
+                t.HasCheckConstraint("ck_employee_benefits_pagibig_amount", "pagibig_amount >= 0");
+                t.HasCheckConstraint("ck_employee_benefits_cash_bond_amount", "cash_bond_amount >= 0");
+                t.HasCheckConstraint("ck_employee_benefits_others_amount", "others_amount >= 0");
+            });
+
+            entity.HasIndex(b => b.EmployeeId).IsUnique();
+            entity.Property(b => b.HasSss).HasDefaultValue(false);
+            entity.Property(b => b.SssAmount).HasDefaultValue(0m);
+            entity.Property(b => b.HasPhilHealth).HasDefaultValue(false);
+            entity.Property(b => b.PhilHealthAmount).HasDefaultValue(0m);
+            entity.Property(b => b.HasPagIbig).HasDefaultValue(false);
+            entity.Property(b => b.PagIbigAmount).HasDefaultValue(0m);
+            entity.Property(b => b.HasCashBond).HasDefaultValue(false);
+            entity.Property(b => b.CashBondAmount).HasDefaultValue(0m);
+            entity.Property(b => b.HasOthers).HasDefaultValue(false);
+            entity.Property(b => b.OthersAmount).HasDefaultValue(0m);
+        });
 
         // Payroll lookups & configuration
         modelBuilder.Entity<PayrollPeriodEntity>()
@@ -274,6 +320,12 @@ public sealed class PayrollDbContext : DbContext
             .HasOne(s => s.Employee)
             .WithOne(e => e.Salary)
             .HasForeignKey<EmployeeSalaryEntity>(s => s.EmployeeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<EmployeeBenefitsEntity>()
+            .HasOne(b => b.Employee)
+            .WithOne(e => e.Benefits)
+            .HasForeignKey<EmployeeBenefitsEntity>(b => b.EmployeeId)
             .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<EmployeeAllowanceEntity>()

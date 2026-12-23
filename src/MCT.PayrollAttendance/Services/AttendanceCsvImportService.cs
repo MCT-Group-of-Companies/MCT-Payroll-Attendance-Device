@@ -173,7 +173,7 @@ public static class AttendanceCsvImportService
             ? rawName
             : matchedEmployee?.FullName ?? empId;
         string company = GetFieldOrFallback(fields, colMap, "company", matchedEmployee?.Company ?? "MCT Corp");
-        string role = GetFieldOrFallback(fields, colMap, "role", matchedEmployee?.Position ?? "Staff");
+        string role = GetFieldOrFallback(fields, colMap, "role", "Staff");
         string initials = matchedEmployee?.Initials ?? EmployeeDirectoryService.ComputeInitials(name);
         string location = GetFieldOrFallback(fields, colMap, "location", "Biometric Terminal");
 

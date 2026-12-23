@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Data.Repositories;
@@ -19,7 +20,20 @@ public sealed record EmployeeDto(
     decimal BasicSalary,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    decimal ActiveAllowances = 0m);
+    decimal ActiveAllowances = 0m,
+    DateOnly DateHired = default,
+    string Shift = "MORNING",
+    string WorkingDays = "0111110",
+    bool HasSss = false,
+    decimal SssAmount = 0m,
+    bool HasPhilHealth = false,
+    decimal PhilHealthAmount = 0m,
+    bool HasPagIbig = false,
+    decimal PagIbigAmount = 0m,
+    bool HasCashBond = false,
+    decimal CashBondAmount = 0m,
+    bool HasOthers = false,
+    decimal OthersAmount = 0m);
 
 public sealed record EmployeeAttendanceRowDto(
     DateOnly AttendanceDate,
@@ -68,7 +82,20 @@ public sealed record CreateEmployeeRequest(
     decimal BasicSalary,
     string Status = "ACTIVE",
     string? RequestedRole = null,
-    string? RequestedPassword = null);
+    string? RequestedPassword = null,
+    DateOnly? DateHired = null,
+    string Shift = "MORNING",
+    string WorkingDays = "0111110",
+    bool HasSss = false,
+    decimal SssAmount = 0m,
+    bool HasPhilHealth = false,
+    decimal PhilHealthAmount = 0m,
+    bool HasPagIbig = false,
+    decimal PagIbigAmount = 0m,
+    bool HasCashBond = false,
+    decimal CashBondAmount = 0m,
+    bool HasOthers = false,
+    decimal OthersAmount = 0m);
 
 public sealed record UpdateEmployeeRequest(
     long? ActiveCompanyId,
@@ -80,7 +107,20 @@ public sealed record UpdateEmployeeRequest(
     string Status,
     long? TargetCompanyId = null,
     string? RequestedRole = null,
-    string? RequestedPassword = null);
+    string? RequestedPassword = null,
+    DateOnly? DateHired = null,
+    string Shift = "MORNING",
+    string WorkingDays = "0111110",
+    bool HasSss = false,
+    decimal SssAmount = 0m,
+    bool HasPhilHealth = false,
+    decimal PhilHealthAmount = 0m,
+    bool HasPagIbig = false,
+    decimal PagIbigAmount = 0m,
+    bool HasCashBond = false,
+    decimal CashBondAmount = 0m,
+    bool HasOthers = false,
+    decimal OthersAmount = 0m);
 
 public interface IEmployeeService
 {
@@ -135,6 +175,7 @@ public sealed class EmployeeService : IEmployeeService
     private readonly IAuthorizationService _authorizationService;
     private readonly Func<PayrollDbContext> _contextFactory;
     private readonly IAuditLogRepository _auditLogRepository;
+    private readonly IEmployeeRepository _employeeRepository;
     private readonly TimeProvider _timeProvider;
     private readonly ISupabaseAuthClient? _supabaseAuthClient;
     private readonly Func<string?> _accessTokenProvider;
@@ -145,11 +186,13 @@ public sealed class EmployeeService : IEmployeeService
         IAuditLogRepository? auditLogRepository = null,
         TimeProvider? timeProvider = null,
         ISupabaseAuthClient? supabaseAuthClient = null,
-        Func<string?>? accessTokenProvider = null)
+        Func<string?>? accessTokenProvider = null,
+        IEmployeeRepository? employeeRepository = null)
     {
         _authorizationService = authorizationService ?? throw new ArgumentNullException(nameof(authorizationService));
         _contextFactory = contextFactory ?? DbContextFactory.Create;
         _auditLogRepository = auditLogRepository ?? new AuditLogRepository(_contextFactory);
+        _employeeRepository = employeeRepository ?? new EmployeeRepository(_contextFactory);
         _timeProvider = timeProvider ?? TimeProvider.System;
         _supabaseAuthClient = supabaseAuthClient;
         _accessTokenProvider = accessTokenProvider ?? (() => AppSession.SupabaseAccessToken);
@@ -177,7 +220,9 @@ public sealed class EmployeeService : IEmployeeService
         IQueryable<EmployeeEntity> query = db.Employees
             .AsNoTracking()
             .Include(e => e.Company)
-            .Include(e => e.Salary);
+            .Include(e => e.Salary)
+            .Include(e => e.Benefits)
+            .Where(e => e.Role == AuthRepository.RoleEmployee);
 
         if (auth.Actor.IsSupervisor)
         {
@@ -210,7 +255,20 @@ public sealed class EmployeeService : IEmployeeService
                 e.UpdatedAt,
                 e.Allowances
                     .Where(a => a.Status == "ACTIVE")
-                    .Sum(a => a.Amount)))
+                    .Sum(a => a.Amount),
+                e.DateHired,
+                e.Shift,
+                e.WorkingDays,
+                e.Benefits != null && e.Benefits.HasSss,
+                e.Benefits != null ? e.Benefits.SssAmount : 0m,
+                e.Benefits != null && e.Benefits.HasPhilHealth,
+                e.Benefits != null ? e.Benefits.PhilHealthAmount : 0m,
+                e.Benefits != null && e.Benefits.HasPagIbig,
+                e.Benefits != null ? e.Benefits.PagIbigAmount : 0m,
+                e.Benefits != null && e.Benefits.HasCashBond,
+                e.Benefits != null ? e.Benefits.CashBondAmount : 0m,
+                e.Benefits != null && e.Benefits.HasOthers,
+                e.Benefits != null ? e.Benefits.OthersAmount : 0m))
             .ToListAsync(ct);
 
         return ServiceResult<IReadOnlyList<EmployeeDto>>.Ok(list, auth);
@@ -239,6 +297,7 @@ public sealed class EmployeeService : IEmployeeService
             .AsNoTracking()
             .Include(e => e.Company)
             .Include(e => e.Salary)
+            .Include(e => e.Benefits)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
             .Include(e => e.EmployeeCompanies)
             .FirstOrDefaultAsync(e => e.EmployeeId == employeeId, ct);
@@ -269,7 +328,20 @@ public sealed class EmployeeService : IEmployeeService
             employeeEntity.Salary?.BasicSalary ?? 0m,
             employeeEntity.CreatedAt,
             employeeEntity.UpdatedAt,
-            employeeEntity.Allowances.Sum(a => a.Amount));
+            employeeEntity.Allowances.Sum(a => a.Amount),
+            employeeEntity.DateHired,
+            employeeEntity.Shift,
+            employeeEntity.WorkingDays,
+            employeeEntity.Benefits?.HasSss ?? false,
+            employeeEntity.Benefits?.SssAmount ?? 0m,
+            employeeEntity.Benefits?.HasPhilHealth ?? false,
+            employeeEntity.Benefits?.PhilHealthAmount ?? 0m,
+            employeeEntity.Benefits?.HasPagIbig ?? false,
+            employeeEntity.Benefits?.PagIbigAmount ?? 0m,
+            employeeEntity.Benefits?.HasCashBond ?? false,
+            employeeEntity.Benefits?.CashBondAmount ?? 0m,
+            employeeEntity.Benefits?.HasOthers ?? false,
+            employeeEntity.Benefits?.OthersAmount ?? 0m);
 
         var attendance = await db.AttendanceRecords
             .AsNoTracking()
@@ -320,14 +392,9 @@ public sealed class EmployeeService : IEmployeeService
             .ToListAsync(ct);
 
         DateOnly today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
-        var activeRates = await db.ContributionRates
-            .AsNoTracking()
-            .Where(r => r.EffectiveFrom <= today && (r.EffectiveTo == null || r.EffectiveTo >= today))
-            .ToListAsync(ct);
-
-        decimal sss = ComputeContribution(activeRates, "SSS", dto.BasicSalary);
-        decimal philHealth = ComputeContribution(activeRates, "PHILHEALTH", dto.BasicSalary);
-        decimal pagIbig = ComputeContribution(activeRates, "PAGIBIG", dto.BasicSalary);
+        decimal sss = employeeEntity.Benefits is { HasSss: true } bSss ? bSss.SssAmount : 0m;
+        decimal philHealth = employeeEntity.Benefits is { HasPhilHealth: true } bPhil ? bPhil.PhilHealthAmount : 0m;
+        decimal pagIbig = employeeEntity.Benefits is { HasPagIbig: true } bPag ? bPag.PagIbigAmount : 0m;
 
         decimal grossMonthly = dto.BasicSalary + dto.ActiveAllowances;
         decimal taxable = Math.Max(0m, grossMonthly - sss - philHealth - pagIbig);
@@ -386,27 +453,21 @@ public sealed class EmployeeService : IEmployeeService
                 "An active target company is required to create an employee.");
         }
 
-        string code = (request.EmployeeCode ?? string.Empty).Trim().ToUpperInvariant();
-        string name = (request.EmployeeName ?? string.Empty).Trim();
-        string salaryType = NormalizeSalaryType(request.SalaryType);
-        string status = NormalizeEmployeeStatus(request.Status);
-
-        if (string.IsNullOrWhiteSpace(code) || code.Length > 50)
-        {
-            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Employee code is required (max 50 characters).");
-        }
-
-        if (string.IsNullOrWhiteSpace(name) || name.Length > 100)
-        {
-            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Employee name is required (max 100 characters).");
-        }
-
-        if (request.BasicSalary < 0)
-        {
-            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Basic salary cannot be negative.");
-        }
-
         DateTimeOffset now = _timeProvider.GetUtcNow();
+        DateOnly localToday = DateOnly.FromDateTime(now.LocalDateTime);
+
+        if (!EmployeeValidator.TryValidateCreate(request, localToday, out ValidatedEmployeeInput? validated, out string? validationError)
+            || validated is null)
+        {
+            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, validationError ?? "Invalid employee details.");
+        }
+
+        string code = (request.EmployeeCode ?? string.Empty).Trim().ToUpperInvariant();
+        if (code.Length > 50)
+        {
+            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Employee code must be 50 characters or fewer.");
+        }
+
         await using var db = _contextFactory();
 
         CompanyEntity? company = await db.Companies
@@ -420,70 +481,108 @@ public sealed class EmployeeService : IEmployeeService
                 "The target company does not exist or is inactive.");
         }
 
-        bool duplicateCode = await db.Employees
-            .AsNoTracking()
-            .AnyAsync(e => e.EmployeeCode.ToLower() == code.ToLower(), ct);
-
-        if (duplicateCode)
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            code = await _employeeRepository.GetNextEmployeeCodeAsync(db, localToday.Year, ct);
+        }
+        else if (await _employeeRepository.ExistsByCodeAsync(db, code, null, ct))
         {
             return ServiceResult<EmployeeDto>.Fail(
                 ServiceErrorCode.Conflict,
                 $"Employee code '{code}' already exists.");
         }
 
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-
-        var employee = new EmployeeEntity
+        if (validated.Email is not null
+            && await _employeeRepository.ExistsByEmailAsync(db, validated.Email, null, ct))
         {
-            CompanyId = company.CompanyId,
-            EmployeeCode = code,
-            EmployeeName = name,
-            EmployeeEmail = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim(),
-            Status = status,
-            Role = AuthRepository.RoleEmployee,
-            FailedLoginAttempts = 0,
-            CreatedAt = now,
-            UpdatedAt = now
-        };
+            return ServiceResult<EmployeeDto>.Fail(
+                ServiceErrorCode.Conflict,
+                $"An employee or account with email '{validated.Email}' already exists.");
+        }
 
-        db.Employees.Add(employee);
-        await db.SaveChangesAsync(ct);
-
-        db.EmployeeSalaries.Add(new EmployeeSalaryEntity
+        try
         {
-            EmployeeId = employee.EmployeeId,
-            SalaryType = salaryType,
-            BasicSalary = request.BasicSalary,
-            CreatedAt = now,
-            UpdatedAt = now
-        });
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-        db.AuditLogs.Add(new AuditLogEntity
-        {
-            EmployeeId = auth.Actor.EmployeeId,
-            CompanyId = employee.CompanyId,
-            Module = AuditModuleEmployee,
-            Action = "CREATE",
-            TableName = "employees",
-            RecordId = employee.EmployeeId,
-            OldValues = null,
-            NewValues = JsonSerializer.Serialize(new
+            var employee = new EmployeeEntity
             {
-                employee_id = employee.EmployeeId,
-                company_id = employee.CompanyId,
-                employee_code = employee.EmployeeCode,
-                employee_name = employee.EmployeeName,
-                status = employee.Status,
-                salary_type = salaryType,
-                basic_salary = request.BasicSalary
-            }),
-            CreatedAt = now
-        });
+                CompanyId = company.CompanyId,
+                EmployeeCode = code,
+                EmployeeName = validated.EmployeeName,
+                EmployeeEmail = validated.Email,
+                Status = validated.Status,
+                Role = AuthRepository.RoleEmployee,
+                DateHired = validated.DateHired,
+                Shift = validated.Shift,
+                WorkingDays = validated.WorkingDays,
+                FailedLoginAttempts = 0,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
 
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
+            db.Employees.Add(employee);
+            await db.SaveChangesAsync(ct);
 
-        return ServiceResult<EmployeeDto>.Ok(await LoadDtoAsync(db, employee.EmployeeId, ct), auth);
+            db.EmployeeSalaries.Add(new EmployeeSalaryEntity
+            {
+                EmployeeId = employee.EmployeeId,
+                SalaryType = validated.SalaryType,
+                BasicSalary = validated.BasicSalary,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+
+            db.EmployeeBenefits.Add(new EmployeeBenefitsEntity
+            {
+                EmployeeId = employee.EmployeeId,
+                HasSss = validated.HasSss,
+                SssAmount = validated.SssAmount,
+                HasPhilHealth = validated.HasPhilHealth,
+                PhilHealthAmount = validated.PhilHealthAmount,
+                HasPagIbig = validated.HasPagIbig,
+                PagIbigAmount = validated.PagIbigAmount,
+                HasCashBond = validated.HasCashBond,
+                CashBondAmount = validated.CashBondAmount,
+                HasOthers = validated.HasOthers,
+                OthersAmount = validated.OthersAmount,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+
+            db.AuditLogs.Add(new AuditLogEntity
+            {
+                EmployeeId = auth.Actor.EmployeeId,
+                CompanyId = employee.CompanyId,
+                Module = AuditModuleEmployee,
+                Action = "CREATE",
+                TableName = "employees",
+                RecordId = employee.EmployeeId,
+                OldValues = null,
+                NewValues = JsonSerializer.Serialize(new
+                {
+                    employee_id = employee.EmployeeId,
+                    company_id = employee.CompanyId,
+                    employee_code = employee.EmployeeCode,
+                    employee_name = employee.EmployeeName,
+                    status = employee.Status,
+                    shift = employee.Shift,
+                    date_hired = employee.DateHired,
+                    working_days = employee.WorkingDays,
+                    salary_type = validated.SalaryType,
+                    basic_salary = validated.BasicSalary
+                }),
+                CreatedAt = now
+            });
+
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+
+            return ServiceResult<EmployeeDto>.Ok(await LoadDtoAsync(db, employee.EmployeeId, ct), auth);
+        }
+        catch (Exception ex) when (IsDatabasePersistenceException(ex))
+        {
+            return MapPersistenceError(ex, validated.Email, code);
+        }
     }
 
     public async Task<ServiceResult<EmployeeDto>> UpdateAsync(
@@ -526,6 +625,7 @@ public sealed class EmployeeService : IEmployeeService
 
         EmployeeEntity? employee = await db.Employees
             .Include(e => e.Salary)
+            .Include(e => e.Benefits)
             .Include(e => e.EmployeeCompanies)
             .FirstOrDefaultAsync(e => e.EmployeeId == employeeId, ct);
 
@@ -561,29 +661,42 @@ public sealed class EmployeeService : IEmployeeService
             }
         }
 
-        string code = (request.EmployeeCode ?? string.Empty).Trim().ToUpperInvariant();
-        string name = (request.EmployeeName ?? string.Empty).Trim();
-        string? normalizedEmail = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim().ToLowerInvariant();
-        string salaryType = NormalizeSalaryType(request.SalaryType);
-        string status = NormalizeEmployeeStatus(request.Status);
+        DateOnly localToday = DateOnly.FromDateTime(now.LocalDateTime);
+        string effectiveSalaryType = string.IsNullOrWhiteSpace(request.SalaryType)
+            ? (employee.Salary?.SalaryType ?? "MONTHLY")
+            : request.SalaryType;
 
-        if (string.IsNullOrWhiteSpace(code) || code.Length > 50 || string.IsNullOrWhiteSpace(name) || name.Length > 100 || request.BasicSalary < 0)
+        var normalizedRequest = request with { SalaryType = effectiveSalaryType };
+        if (!EmployeeValidator.TryValidateUpdate(normalizedRequest, localToday, out ValidatedEmployeeInput? validated, out string? validationError)
+            || validated is null)
         {
-            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Invalid employee details.");
+            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, validationError ?? "Invalid employee details.");
         }
 
-        if (isSupervisor && (string.IsNullOrWhiteSpace(normalizedEmail) || !normalizedEmail.Contains('@')))
+        string code = string.IsNullOrWhiteSpace(request.EmployeeCode)
+            ? employee.EmployeeCode
+            : request.EmployeeCode.Trim().ToUpperInvariant();
+        if (code.Length > 50)
+        {
+            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Employee code must be 50 characters or fewer.");
+        }
+
+        if (isSupervisor && string.IsNullOrWhiteSpace(validated.Email))
         {
             return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "A valid email address is required for Supervisor accounts.");
         }
 
-        bool duplicateCode = await db.Employees
-            .AsNoTracking()
-            .AnyAsync(e => e.EmployeeId != employeeId && e.EmployeeCode.ToLower() == code.ToLower(), ct);
-
-        if (duplicateCode)
+        if (await _employeeRepository.ExistsByCodeAsync(db, code, employeeId, ct))
         {
             return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.Conflict, $"Employee code '{code}' already exists.");
+        }
+
+        if (validated.Email is not null
+            && await _employeeRepository.ExistsByEmailAsync(db, validated.Email, employeeId, ct))
+        {
+            return ServiceResult<EmployeeDto>.Fail(
+                ServiceErrorCode.Conflict,
+                $"Another employee or account already uses email '{validated.Email}'.");
         }
 
         long? nextCompanyId = employee.CompanyId;
@@ -607,100 +720,150 @@ public sealed class EmployeeService : IEmployeeService
             employee_code = employee.EmployeeCode,
             employee_name = employee.EmployeeName,
             status = employee.Status,
+            shift = employee.Shift,
+            date_hired = employee.DateHired,
+            working_days = employee.WorkingDays,
             salary_type = employee.Salary?.SalaryType,
             basic_salary = employee.Salary?.BasicSalary
         });
 
         bool supervisorIdentityOrStatusChanged = isSupervisor && (
-            !string.Equals(employee.EmployeeEmail, normalizedEmail, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(employee.EmployeeName, name, StringComparison.Ordinal)
-            || !string.Equals(employee.Status, status, StringComparison.OrdinalIgnoreCase));
+            !string.Equals(employee.EmployeeEmail, validated.Email, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(employee.EmployeeName, validated.EmployeeName, StringComparison.Ordinal)
+            || !string.Equals(employee.Status, validated.Status, StringComparison.OrdinalIgnoreCase));
 
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-
-        if (isSupervisor && employee.AuthUserId.HasValue && supervisorIdentityOrStatusChanged && _supabaseAuthClient is not null)
+        try
         {
-            ServiceResult<bool> authUpdate = await _supabaseAuthClient.UpdateUserAsync(
-                _accessTokenProvider() ?? string.Empty,
-                employee.AuthUserId.Value,
-                normalizedEmail,
-                password: null,
-                role: null,
-                fullName: name,
-                isActive: string.Equals(status, "ACTIVE", StringComparison.OrdinalIgnoreCase),
-                ct: ct);
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-            if (!authUpdate.IsSuccess)
+            if (isSupervisor && employee.AuthUserId.HasValue && supervisorIdentityOrStatusChanged && _supabaseAuthClient is not null)
             {
-                return ServiceResult<EmployeeDto>.Fail(authUpdate.ErrorCode, authUpdate.Message);
+                ServiceResult<bool> authUpdate = await _supabaseAuthClient.UpdateUserAsync(
+                    _accessTokenProvider() ?? string.Empty,
+                    employee.AuthUserId.Value,
+                    validated.Email,
+                    password: null,
+                    role: null,
+                    fullName: validated.EmployeeName,
+                    isActive: string.Equals(validated.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase),
+                    ct: ct);
+
+                if (!authUpdate.IsSuccess)
+                {
+                    return ServiceResult<EmployeeDto>.Fail(authUpdate.ErrorCode, authUpdate.Message);
+                }
             }
-        }
 
-        employee.CompanyId = nextCompanyId;
-        employee.EmployeeCode = code;
-        employee.EmployeeName = name;
-        employee.EmployeeEmail = normalizedEmail;
-        employee.Status = status;
-        employee.UpdatedAt = now;
+            employee.CompanyId = nextCompanyId;
+            employee.EmployeeCode = code;
+            employee.EmployeeName = validated.EmployeeName;
+            employee.EmployeeEmail = validated.Email;
+            employee.Status = validated.Status;
+            employee.DateHired = validated.DateHired;
+            employee.Shift = validated.Shift;
+            employee.WorkingDays = validated.WorkingDays;
+            employee.UpdatedAt = now;
 
-        if (isSupervisor && nextCompanyId.HasValue && !employee.EmployeeCompanies.Any(ec => ec.CompanyId == nextCompanyId.Value))
-        {
-            db.EmployeeCompanies.Add(new EmployeeCompanyEntity
+            if (isSupervisor && nextCompanyId.HasValue && !employee.EmployeeCompanies.Any(ec => ec.CompanyId == nextCompanyId.Value))
             {
-                EmployeeId = employee.EmployeeId,
-                CompanyId = nextCompanyId.Value,
+                db.EmployeeCompanies.Add(new EmployeeCompanyEntity
+                {
+                    EmployeeId = employee.EmployeeId,
+                    CompanyId = nextCompanyId.Value,
+                    CreatedAt = now
+                });
+            }
+
+            if (isSupervisor && !string.Equals(validated.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+            {
+                await RevokeActiveSessionsAsync(db, employee.EmployeeId, now, ct);
+            }
+
+            if (employee.Salary is null)
+            {
+                db.EmployeeSalaries.Add(new EmployeeSalaryEntity
+                {
+                    EmployeeId = employee.EmployeeId,
+                    SalaryType = validated.SalaryType,
+                    BasicSalary = validated.BasicSalary,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                });
+            }
+            else
+            {
+                employee.Salary.SalaryType = validated.SalaryType;
+                employee.Salary.BasicSalary = validated.BasicSalary;
+                employee.Salary.UpdatedAt = now;
+            }
+
+            if (employee.Benefits is null)
+            {
+                db.EmployeeBenefits.Add(new EmployeeBenefitsEntity
+                {
+                    EmployeeId = employee.EmployeeId,
+                    HasSss = validated.HasSss,
+                    SssAmount = validated.SssAmount,
+                    HasPhilHealth = validated.HasPhilHealth,
+                    PhilHealthAmount = validated.PhilHealthAmount,
+                    HasPagIbig = validated.HasPagIbig,
+                    PagIbigAmount = validated.PagIbigAmount,
+                    HasCashBond = validated.HasCashBond,
+                    CashBondAmount = validated.CashBondAmount,
+                    HasOthers = validated.HasOthers,
+                    OthersAmount = validated.OthersAmount,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                });
+            }
+            else
+            {
+                employee.Benefits.HasSss = validated.HasSss;
+                employee.Benefits.SssAmount = validated.SssAmount;
+                employee.Benefits.HasPhilHealth = validated.HasPhilHealth;
+                employee.Benefits.PhilHealthAmount = validated.PhilHealthAmount;
+                employee.Benefits.HasPagIbig = validated.HasPagIbig;
+                employee.Benefits.PagIbigAmount = validated.PagIbigAmount;
+                employee.Benefits.HasCashBond = validated.HasCashBond;
+                employee.Benefits.CashBondAmount = validated.CashBondAmount;
+                employee.Benefits.HasOthers = validated.HasOthers;
+                employee.Benefits.OthersAmount = validated.OthersAmount;
+                employee.Benefits.UpdatedAt = now;
+            }
+
+            db.AuditLogs.Add(new AuditLogEntity
+            {
+                EmployeeId = auth.Actor.EmployeeId,
+                CompanyId = employee.CompanyId,
+                Module = AuditModuleEmployee,
+                Action = "UPDATE",
+                TableName = "employees",
+                RecordId = employee.EmployeeId,
+                OldValues = oldSnapshot,
+                NewValues = JsonSerializer.Serialize(new
+                {
+                    company_id = employee.CompanyId,
+                    employee_code = employee.EmployeeCode,
+                    employee_name = employee.EmployeeName,
+                    status = employee.Status,
+                    shift = employee.Shift,
+                    date_hired = employee.DateHired,
+                    working_days = employee.WorkingDays,
+                    salary_type = validated.SalaryType,
+                    basic_salary = validated.BasicSalary
+                }),
                 CreatedAt = now
             });
+
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+
+            return ServiceResult<EmployeeDto>.Ok(await LoadDtoAsync(db, employee.EmployeeId, ct), auth);
         }
-
-        if (isSupervisor && !string.Equals(status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+        catch (Exception ex) when (IsDatabasePersistenceException(ex))
         {
-            await RevokeActiveSessionsAsync(db, employee.EmployeeId, now, ct);
+            return MapPersistenceError(ex, validated.Email, code);
         }
-
-        if (employee.Salary is null)
-        {
-            db.EmployeeSalaries.Add(new EmployeeSalaryEntity
-            {
-                EmployeeId = employee.EmployeeId,
-                SalaryType = salaryType,
-                BasicSalary = request.BasicSalary,
-                CreatedAt = now,
-                UpdatedAt = now
-            });
-        }
-        else
-        {
-            employee.Salary.SalaryType = salaryType;
-            employee.Salary.BasicSalary = request.BasicSalary;
-            employee.Salary.UpdatedAt = now;
-        }
-
-        db.AuditLogs.Add(new AuditLogEntity
-        {
-            EmployeeId = auth.Actor.EmployeeId,
-            CompanyId = employee.CompanyId,
-            Module = AuditModuleEmployee,
-            Action = "UPDATE",
-            TableName = "employees",
-            RecordId = employee.EmployeeId,
-            OldValues = oldSnapshot,
-            NewValues = JsonSerializer.Serialize(new
-            {
-                company_id = employee.CompanyId,
-                employee_code = employee.EmployeeCode,
-                employee_name = employee.EmployeeName,
-                status = employee.Status,
-                salary_type = salaryType,
-                basic_salary = request.BasicSalary
-            }),
-            CreatedAt = now
-        });
-
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
-
-        return ServiceResult<EmployeeDto>.Ok(await LoadDtoAsync(db, employee.EmployeeId, ct), auth);
     }
 
     public async Task<ServiceResult<EmployeeDto>> SetActiveAsync(
@@ -1141,6 +1304,7 @@ public sealed class EmployeeService : IEmployeeService
             .AsNoTracking()
             .Include(e => e.Company)
             .Include(e => e.Salary)
+            .Include(e => e.Benefits)
             .Where(e => e.EmployeeId == employeeId)
             .Select(e => new EmployeeDto(
                 e.EmployeeId,
@@ -1156,8 +1320,95 @@ public sealed class EmployeeService : IEmployeeService
                 e.UpdatedAt,
                 e.Allowances
                     .Where(a => a.Status == "ACTIVE")
-                    .Sum(a => a.Amount)))
+                    .Sum(a => a.Amount),
+                e.DateHired,
+                e.Shift,
+                e.WorkingDays,
+                e.Benefits != null && e.Benefits.HasSss,
+                e.Benefits != null ? e.Benefits.SssAmount : 0m,
+                e.Benefits != null && e.Benefits.HasPhilHealth,
+                e.Benefits != null ? e.Benefits.PhilHealthAmount : 0m,
+                e.Benefits != null && e.Benefits.HasPagIbig,
+                e.Benefits != null ? e.Benefits.PagIbigAmount : 0m,
+                e.Benefits != null && e.Benefits.HasCashBond,
+                e.Benefits != null ? e.Benefits.CashBondAmount : 0m,
+                e.Benefits != null && e.Benefits.HasOthers,
+                e.Benefits != null ? e.Benefits.OthersAmount : 0m))
             .SingleAsync(ct);
+    }
+
+    private static bool IsDatabasePersistenceException(Exception ex) =>
+        ex is DbUpdateException || ex is NpgsqlException || ex is TimeoutException
+        || FindInnerException<PostgresException>(ex) is not null
+        || FindInnerException<NpgsqlException>(ex) is not null
+        || FindInnerException<TimeoutException>(ex) is not null;
+
+    private static ServiceResult<EmployeeDto> MapPersistenceError(Exception ex, string? email, string employeeCode)
+    {
+        PostgresException? pgEx = FindInnerException<PostgresException>(ex);
+        if (pgEx is not null)
+        {
+            switch (pgEx.SqlState)
+            {
+                case PostgresErrorCodes.UniqueViolation:
+                {
+                    string hint = $"{pgEx.ConstraintName} {pgEx.ColumnName} {pgEx.Detail}".ToLowerInvariant();
+                    if (hint.Contains("email"))
+                    {
+                        return ServiceResult<EmployeeDto>.Fail(
+                            ServiceErrorCode.Conflict,
+                            $"An employee or account with email '{email}' already exists.");
+                    }
+
+                    if (hint.Contains("code"))
+                    {
+                        return ServiceResult<EmployeeDto>.Fail(
+                            ServiceErrorCode.Conflict,
+                            $"Employee code '{employeeCode}' already exists.");
+                    }
+
+                    return ServiceResult<EmployeeDto>.Fail(
+                        ServiceErrorCode.Conflict,
+                        "An employee with the same email or employee code already exists.");
+                }
+                case PostgresErrorCodes.CheckViolation:
+                    return ServiceResult<EmployeeDto>.Fail(
+                        ServiceErrorCode.ValidationError,
+                        "One or more employee fields failed database validation constraints.");
+                case PostgresErrorCodes.UndefinedColumn:
+                case PostgresErrorCodes.UndefinedTable:
+                    return ServiceResult<EmployeeDto>.Fail(
+                        ServiceErrorCode.ValidationError,
+                        "The database schema is missing a required employee update. Apply the latest database migration and try again.");
+            }
+        }
+
+        if (ex is TimeoutException || FindInnerException<TimeoutException>(ex) is not null
+            || ex is NpgsqlException || FindInnerException<NpgsqlException>(ex) is not null)
+        {
+            return ServiceResult<EmployeeDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Unable to save the employee due to a database connection or timeout issue. Please try again.");
+        }
+
+        return ServiceResult<EmployeeDto>.Fail(
+            ServiceErrorCode.ValidationError,
+            "Unable to save the employee to the database. Please try again.");
+    }
+
+    private static TException? FindInnerException<TException>(Exception? ex) where TException : Exception
+    {
+        while (ex is not null)
+        {
+            if (ex is TException match)
+            {
+                return match;
+            }
+
+            ex = ex.InnerException;
+        }
+
+        return null;
     }
 
     private static decimal ComputeContribution(

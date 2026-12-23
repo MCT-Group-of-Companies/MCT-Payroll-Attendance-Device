@@ -91,6 +91,17 @@ public class EmployeeEntity
     [Column("temp_password_expires_at")]
     public DateTimeOffset? TempPasswordExpiresAt { get; set; }
 
+    [Column("date_hired")]
+    public DateOnly DateHired { get; set; } = DateOnly.FromDateTime(DateTime.Today);
+
+    [Required, MaxLength(20)]
+    [Column("shift")]
+    public string Shift { get; set; } = "MORNING";
+
+    [Required, MaxLength(7)]
+    [Column("working_days", TypeName = "char(7)")]
+    public string WorkingDays { get; set; } = "0111110";
+
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }
 
@@ -99,6 +110,7 @@ public class EmployeeEntity
 
     public CompanyEntity? Company { get; set; }
     public EmployeeSalaryEntity? Salary { get; set; }
+    public EmployeeBenefitsEntity? Benefits { get; set; }
     public ICollection<EmployeeCompanyEntity> EmployeeCompanies { get; set; } = new List<EmployeeCompanyEntity>();
     public ICollection<AuthSessionEntity> AuthSessions { get; set; } = new List<AuthSessionEntity>();
     public ICollection<EmployeeAllowanceEntity> Allowances { get; set; } = new List<EmployeeAllowanceEntity>();
@@ -122,6 +134,55 @@ public class EmployeeSalaryEntity
 
     [Column("basic_salary", TypeName = "numeric(15,2)")]
     public decimal BasicSalary { get; set; }
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; }
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public EmployeeEntity Employee { get; set; } = null!;
+}
+
+[Table("employee_benefits")]
+public class EmployeeBenefitsEntity
+{
+    [Key]
+    [Column("benefit_id")]
+    public long BenefitId { get; set; }
+
+    [Column("employee_id")]
+    public long EmployeeId { get; set; }
+
+    [Column("has_sss")]
+    public bool HasSss { get; set; }
+
+    [Column("sss_amount", TypeName = "numeric(15,2)")]
+    public decimal SssAmount { get; set; }
+
+    [Column("has_philhealth")]
+    public bool HasPhilHealth { get; set; }
+
+    [Column("philhealth_amount", TypeName = "numeric(15,2)")]
+    public decimal PhilHealthAmount { get; set; }
+
+    [Column("has_pagibig")]
+    public bool HasPagIbig { get; set; }
+
+    [Column("pagibig_amount", TypeName = "numeric(15,2)")]
+    public decimal PagIbigAmount { get; set; }
+
+    [Column("has_cash_bond")]
+    public bool HasCashBond { get; set; }
+
+    [Column("cash_bond_amount", TypeName = "numeric(15,2)")]
+    public decimal CashBondAmount { get; set; }
+
+    [Column("has_others")]
+    public bool HasOthers { get; set; }
+
+    [Column("others_amount", TypeName = "numeric(15,2)")]
+    public decimal OthersAmount { get; set; }
 
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }

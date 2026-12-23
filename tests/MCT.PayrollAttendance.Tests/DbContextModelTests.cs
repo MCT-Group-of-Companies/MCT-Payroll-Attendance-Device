@@ -25,7 +25,7 @@ public class DbContextModelTests
         var entityTypes = db.Model.GetEntityTypes().ToList();
         var tableNames = entityTypes.Select(e => e.GetTableName()).ToHashSet(StringComparer.Ordinal);
 
-        Assert.Equal(21, entityTypes.Count);
+        Assert.Equal(22, entityTypes.Count);
 
         // Dropped tables must not exist
         Assert.DoesNotContain("users", tableNames);
@@ -38,6 +38,7 @@ public class DbContextModelTests
         // Core and auth tables must exist
         Assert.Contains("companies", tableNames);
         Assert.Contains("employees", tableNames);
+        Assert.Contains("employee_benefits", tableNames);
         Assert.Contains("employee_companies", tableNames);
         Assert.Contains("auth_sessions", tableNames);
         Assert.Contains("attendance", tableNames);
@@ -56,6 +57,9 @@ public class DbContextModelTests
         Assert.Contains("failed_login_attempts", employeeColumns);
         Assert.Contains("locked_until", employeeColumns);
         Assert.Contains("last_login_at", employeeColumns);
+        Assert.Contains("date_hired", employeeColumns);
+        Assert.Contains("shift", employeeColumns);
+        Assert.Contains("working_days", employeeColumns);
 
         // auth_sessions columns
         var sessionsEntity = entityTypes.Single(e => e.GetTableName() == "auth_sessions");
@@ -119,6 +123,7 @@ public class DbContextModelTests
             ("audit_logs", "employee_id", "employee_id", DeleteBehavior.SetNull),
             ("auth_sessions", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("employee_allowances", "employee_id", "employee_id", DeleteBehavior.Cascade),
+            ("employee_benefits", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("employee_companies", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("employee_deductions", "created_by", "employee_id", DeleteBehavior.SetNull),
             ("employee_deductions", "employee_id", "employee_id", DeleteBehavior.Cascade),
@@ -131,7 +136,7 @@ public class DbContextModelTests
             ("payrolls", "distributed_by", "employee_id", DeleteBehavior.SetNull),
         };
 
-        Assert.Equal(17, employeeFks.Count);
+        Assert.Equal(18, employeeFks.Count);
         Assert.Equal(expectedEmployeeFks, employeeFks);
 
         // Verify employees.company_id is nullable and ON DELETE SET NULL, and audit_logs.company_id is ON DELETE SET NULL.
@@ -177,10 +182,8 @@ public class DbContextModelTests
 
         Assert.DoesNotContain(employeesEntity.GetIndexes(), i => i.GetDatabaseName() == "ux_employees_username");
 
-        var emailIndex = employeesEntity.GetIndexes()
-            .Single(i => i.GetDatabaseName() == "ux_employees_email");
-        Assert.True(emailIndex.IsUnique);
-        Assert.Equal("employee_email IS NOT NULL AND role IN ('ADMIN','SUPERVISOR')", emailIndex.GetFilter());
+        // ux_employees_email is replaced by raw SQL functional unique index ux_employees_email_all in migration
+        Assert.DoesNotContain(employeesEntity.GetIndexes(), i => i.GetDatabaseName() == "ux_employees_email");
 
         var sessionsEntity = designTimeModel.FindEntityType(typeof(AuthSessionEntity))!;
         var sessionTokenIndex = sessionsEntity.GetIndexes()

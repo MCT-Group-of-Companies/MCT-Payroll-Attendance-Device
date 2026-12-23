@@ -20,10 +20,13 @@ public class EmployeeManagementControl : UserControl
     {
         public required EmployeeDto SourceDto { get; init; }
         public required EmployeeRecord SourceRecord { get; init; }
-        public required string Employee { get; init; }
+        public required string EmployeeId { get; init; }
+        public required string FullName { get; init; }
         public required string Company { get; init; }
-        public required string BasicSalary { get; init; }
+        public required string Shift { get; init; }
         public required AntdUI.CellTag Status { get; init; }
+        public required string BasicSalary { get; init; }
+        public required string DateHired { get; init; }
         public required AntdUI.CellButton Action { get; init; }
     }
 
@@ -36,6 +39,7 @@ public class EmployeeManagementControl : UserControl
 
     private readonly SearchInput _searchInput;
     private readonly FilterDropdown _companyFilter;
+    private readonly FilterDropdown _shiftFilter;
     private readonly FilterDropdown _statusFilter;
 
     private readonly AntdUI.Table _grid;
@@ -137,7 +141,7 @@ public class EmployeeManagementControl : UserControl
         {
             Dock = DockStyle.Top,
             Height = 52,
-            ColumnCount = AppSession.IsAdmin ? 3 : 2,
+            ColumnCount = AppSession.IsAdmin ? 4 : 3,
             RowCount = 1,
             Padding = new Padding(0, 4, 0, 8),
             BackColor = AppTheme.Colors.SurfaceWhite
@@ -147,6 +151,7 @@ public class EmployeeManagementControl : UserControl
         {
             filterBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 180f));
         }
+        filterBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150f));
         filterBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 160f));
 
         _searchInput = new SearchInput
@@ -158,6 +163,7 @@ public class EmployeeManagementControl : UserControl
         _searchInput.SearchTextChanged += (_, _) => ResetPageAndBind();
 
         _companyFilter = CreateFilter(["All Companies"], "All Companies");
+        _shiftFilter = CreateFilter(["All Shifts", "Morning", "Night"], "All Shifts");
         _statusFilter = CreateFilter(["All Statuses", "Active", "Inactive", "Resigned", "Terminated"], "All Statuses");
         _statusFilter.Margin = new Padding(0);
 
@@ -165,12 +171,14 @@ public class EmployeeManagementControl : UserControl
         if (AppSession.IsAdmin)
         {
             filterBar.Controls.Add(_companyFilter, 1, 0);
-            filterBar.Controls.Add(_statusFilter, 2, 0);
+            filterBar.Controls.Add(_shiftFilter, 2, 0);
+            filterBar.Controls.Add(_statusFilter, 3, 0);
         }
         else
         {
             _companyFilter.Visible = false;
-            filterBar.Controls.Add(_statusFilter, 1, 0);
+            filterBar.Controls.Add(_shiftFilter, 1, 0);
+            filterBar.Controls.Add(_statusFilter, 2, 0);
         }
 
         // 4. Table
@@ -184,11 +192,14 @@ public class EmployeeManagementControl : UserControl
         _grid = MctTableHelper.CreateTable(rowHeight: 44, headerHeight: 38);
         _grid.Columns =
         [
-            new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
-            new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "20%", Ellipsis = true },
-            new AntdUI.Column("BasicSalary", "BASIC SALARY", AntdUI.ColumnAlign.Right) { Width = "15%" },
-            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "12%" },
-            new AntdUI.Column("Action", "ACTION", AntdUI.ColumnAlign.Center) { Width = "10%" }
+            new AntdUI.Column("EmployeeId", "EMPLOYEE ID", AntdUI.ColumnAlign.Left) { Width = "13%" },
+            new AntdUI.Column("FullName", "FULL NAME", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "16%", Ellipsis = true },
+            new AntdUI.Column("Shift", "SHIFT", AntdUI.ColumnAlign.Center) { Width = "10%" },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "11%" },
+            new AntdUI.Column("BasicSalary", "BASIC SALARY", AntdUI.ColumnAlign.Right) { Width = "13%" },
+            new AntdUI.Column("DateHired", "DATE HIRED", AntdUI.ColumnAlign.Center) { Width = "12%" },
+            new AntdUI.Column("Action", "ACTIONS", AntdUI.ColumnAlign.Center) { Width = "9%" }
         ];
 
         _grid.CellButtonClick += (_, e) =>
@@ -335,6 +346,7 @@ public class EmployeeManagementControl : UserControl
     {
         _searchInput.Clear();
         if (AppSession.IsAdmin) _companyFilter.SelectedItem = "All Companies";
+        _shiftFilter.SelectedItem = "All Shifts";
         _statusFilter.SelectedItem = "All Statuses";
         ResetPageAndBind();
     }
@@ -344,8 +356,8 @@ public class EmployeeManagementControl : UserControl
         int total = _loadedEmployees.Count;
         int active = _loadedEmployees.Count(e => string.Equals(e.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase));
         int inactive = total - active;
-        DateTimeOffset cutoff = DateTimeOffset.UtcNow.AddDays(-90);
-        int recent = _loadedEmployees.Count(e => e.CreatedAt >= cutoff);
+        DateOnly cutoff = DateOnly.FromDateTime(DateTime.Today.AddDays(-90));
+        int recent = _loadedEmployees.Count(e => e.DateHired >= cutoff);
 
         _cardTotal.Value = total.ToString();
         _cardActive.Value = active.ToString();
@@ -357,6 +369,7 @@ public class EmployeeManagementControl : UserControl
     {
         string q = (_searchInput.Text ?? string.Empty).Trim();
         string companySel = AppSession.IsAdmin ? _companyFilter.SelectedItem : "All Companies";
+        string shiftSel = _shiftFilter.SelectedItem;
         string statusSel = _statusFilter.SelectedItem;
 
         IEnumerable<EmployeeDto> filtered = _loadedEmployees;
@@ -370,6 +383,11 @@ public class EmployeeManagementControl : UserControl
         if (AppSession.IsAdmin && !string.Equals(companySel, "All Companies", StringComparison.OrdinalIgnoreCase))
         {
             filtered = filtered.Where(e => string.Equals(e.CompanyName, companySel, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.Equals(shiftSel, "All Shifts", StringComparison.OrdinalIgnoreCase))
+        {
+            filtered = filtered.Where(e => string.Equals(e.Shift, shiftSel, StringComparison.OrdinalIgnoreCase));
         }
 
         if (!string.Equals(statusSel, "All Statuses", StringComparison.OrdinalIgnoreCase))
@@ -387,10 +405,13 @@ public class EmployeeManagementControl : UserControl
         {
             SourceDto = emp,
             SourceRecord = ToEmployeeRecord(emp),
-            Employee = $"{emp.EmployeeName} ({emp.EmployeeCode})",
+            EmployeeId = emp.EmployeeCode,
+            FullName = emp.EmployeeName,
             Company = emp.CompanyName,
-            BasicSalary = $"₱{emp.BasicSalary:N2}",
+            Shift = EmployeeDirectoryService.FormatShiftDisplay(emp.Shift),
             Status = MctTableHelper.CreateStatusTag(FormatStatusLabel(emp.Status)),
+            BasicSalary = $"₱{emp.BasicSalary:N2}",
+            DateHired = emp.DateHired.ToString("MMM dd, yyyy"),
             Action = new AntdUI.CellButton("actions", string.Empty, AntdUI.TTypeMini.Default)
             {
                 IconSvg = "<svg viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"5\" r=\"2.1\"/><circle cx=\"12\" cy=\"12\" r=\"2.1\"/><circle cx=\"12\" cy=\"19\" r=\"2.1\"/></svg>",
@@ -426,28 +447,50 @@ public class EmployeeManagementControl : UserControl
         }
 
         string nextCode = $"EMP-{DateTime.Now:yyyy}-{_loadedEmployees.Count + 1:D3}";
-        using var modal = new AddEmployeeModal(nextCode, null, companyNames, lockCompany: AppSession.IsSupervisor);
-        if (modal.ShowDialog(FindForm()) != DialogResult.OK || modal.CreatedEmployee is not { } created)
+        using var modal = new AddEmployeeModal(
+            nextCode,
+            null,
+            companyNames,
+            lockCompany: AppSession.IsSupervisor,
+            onSubmitAsync: input =>
+            {
+                long? targetCompanyId = AppSession.IsSupervisor
+                    ? AppSession.ActiveCompanyId
+                    : activeCompanies.FirstOrDefault(c => c.CompanyName.Equals(input.Company, StringComparison.OrdinalIgnoreCase))?.CompanyId;
+
+                return AppServices.Employees.CreateAsync(
+                    AppSession.SessionToken,
+                    new CreateEmployeeRequest(
+                        CompanyId: targetCompanyId,
+                        EmployeeCode: string.Empty,
+                        EmployeeName: input.FullName,
+                        Email: input.Email,
+                        SalaryType: "MONTHLY",
+                        BasicSalary: input.BasicSalary,
+                        Status: input.Status.ToUpperInvariant(),
+                        DateHired: input.DateHired,
+                        Shift: input.Shift.ToUpperInvariant(),
+                        WorkingDays: EmployeeDirectoryService.FormatWorkingDays(input.WorkingDays),
+                        HasSss: input.HasSss,
+                        SssAmount: input.SssAmount,
+                        HasPhilHealth: input.HasPhilHealth,
+                        PhilHealthAmount: input.PhilHealthAmount,
+                        HasPagIbig: input.HasPagIbig,
+                        PagIbigAmount: input.PagIbigAmount,
+                        HasCashBond: input.HasCashBond,
+                        CashBondAmount: input.CashBondAmount,
+                        HasOthers: input.HasOthers,
+                        OthersAmount: input.OthersAmount));
+            });
+
+        DialogResult dialogResult = modal.ShowDialog(FindForm());
+        if (dialogResult == DialogResult.Abort && modal.LastResult is not null)
         {
+            AppServices.HandleAuthorizationFailure(modal.LastResult, FindForm());
             return;
         }
 
-        long? targetCompanyId = AppSession.IsSupervisor
-            ? AppSession.ActiveCompanyId
-            : activeCompanies.FirstOrDefault(c => c.CompanyName.Equals(created.Company, StringComparison.OrdinalIgnoreCase))?.CompanyId;
-
-        var result = await AppServices.Employees.CreateAsync(
-            AppSession.SessionToken,
-            new CreateEmployeeRequest(
-                targetCompanyId,
-                created.EmployeeId,
-                created.FullName,
-                created.Email,
-                "MONTHLY",
-                created.BasicSalary,
-                created.Status.ToUpperInvariant()));
-
-        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        if (dialogResult == DialogResult.OK)
         {
             await LoadEmployeesAsync();
         }
@@ -460,30 +503,52 @@ public class EmployeeManagementControl : UserControl
             ? activeCompanies.Select(c => c.CompanyName).ToList()
             : [dto.CompanyName];
 
-        using var modal = new AddEmployeeModal(dto.EmployeeCode, record, companyNames, lockCompany: AppSession.IsSupervisor);
-        if (modal.ShowDialog(FindForm()) != DialogResult.OK || modal.CreatedEmployee is not { } updated)
+        using var modal = new AddEmployeeModal(
+            dto.EmployeeCode,
+            record,
+            companyNames,
+            lockCompany: AppSession.IsSupervisor,
+            onSubmitAsync: input =>
+            {
+                long? targetCompanyId = AppSession.IsAdmin
+                    ? activeCompanies.FirstOrDefault(c => c.CompanyName.Equals(input.Company, StringComparison.OrdinalIgnoreCase))?.CompanyId
+                    : dto.CompanyId;
+
+                return AppServices.Employees.UpdateAsync(
+                    AppSession.SessionToken,
+                    dto.EmployeeId,
+                    new UpdateEmployeeRequest(
+                        ActiveCompanyId: AppSession.IsSupervisor ? AppSession.ActiveCompanyId : targetCompanyId,
+                        EmployeeCode: dto.EmployeeCode,
+                        EmployeeName: input.FullName,
+                        Email: input.Email,
+                        SalaryType: dto.SalaryType,
+                        BasicSalary: input.BasicSalary,
+                        Status: input.Status.ToUpperInvariant(),
+                        TargetCompanyId: targetCompanyId,
+                        DateHired: input.DateHired,
+                        Shift: input.Shift.ToUpperInvariant(),
+                        WorkingDays: EmployeeDirectoryService.FormatWorkingDays(input.WorkingDays),
+                        HasSss: input.HasSss,
+                        SssAmount: input.SssAmount,
+                        HasPhilHealth: input.HasPhilHealth,
+                        PhilHealthAmount: input.PhilHealthAmount,
+                        HasPagIbig: input.HasPagIbig,
+                        PagIbigAmount: input.PagIbigAmount,
+                        HasCashBond: input.HasCashBond,
+                        CashBondAmount: input.CashBondAmount,
+                        HasOthers: input.HasOthers,
+                        OthersAmount: input.OthersAmount));
+            });
+
+        DialogResult dialogResult = modal.ShowDialog(FindForm());
+        if (dialogResult == DialogResult.Abort && modal.LastResult is not null)
         {
+            AppServices.HandleAuthorizationFailure(modal.LastResult, FindForm());
             return;
         }
 
-        long? targetCompanyId = AppSession.IsAdmin
-            ? activeCompanies.FirstOrDefault(c => c.CompanyName.Equals(updated.Company, StringComparison.OrdinalIgnoreCase))?.CompanyId
-            : dto.CompanyId;
-
-        var result = await AppServices.Employees.UpdateAsync(
-            AppSession.SessionToken,
-            dto.EmployeeId,
-            new UpdateEmployeeRequest(
-                AppSession.IsSupervisor ? AppSession.ActiveCompanyId : targetCompanyId,
-                updated.EmployeeId,
-                updated.FullName,
-                updated.Email,
-                dto.SalaryType,
-                updated.BasicSalary,
-                updated.Status.ToUpperInvariant(),
-                targetCompanyId));
-
-        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        if (dialogResult == DialogResult.OK)
         {
             await LoadEmployeesAsync();
         }
@@ -578,10 +643,10 @@ public class EmployeeManagementControl : UserControl
         if (sfd.ShowDialog(FindForm()) != DialogResult.OK) return;
 
         var sb = new StringBuilder();
-        sb.AppendLine("Employee Code,Full Name,Company,Status,Salary Type,Basic Salary");
+        sb.AppendLine("Employee Code,Full Name,Company,Shift,Status,Basic Salary,Date Hired");
         foreach (var e in _lastFiltered)
         {
-            sb.AppendLine($"\"{e.EmployeeCode}\",\"{e.EmployeeName}\",\"{e.CompanyName}\",\"{e.Status}\",\"{e.SalaryType}\",{e.BasicSalary:F2}");
+            sb.AppendLine($"\"{e.EmployeeCode}\",\"{e.EmployeeName}\",\"{e.CompanyName}\",\"{EmployeeDirectoryService.FormatShiftDisplay(e.Shift)}\",\"{e.Status}\",{e.BasicSalary:F2},\"{e.DateHired:yyyy-MM-dd}\"");
         }
         File.WriteAllText(sfd.FileName, sb.ToString(), Encoding.UTF8);
         MessageBox.Show(FindForm(), $"Exported {_lastFiltered.Count} employee record(s) to CSV.", "Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -592,15 +657,23 @@ public class EmployeeManagementControl : UserControl
         Initials: ComputeInitials(dto.EmployeeName),
         FullName: dto.EmployeeName,
         Company: dto.CompanyName,
-        Position: dto.SalaryType == "DAILY" ? "Daily Staff" : "Staff",
-        EmploymentType: "Regular",
+        Shift: EmployeeDirectoryService.FormatShiftDisplay(dto.Shift),
         Status: FormatStatusLabel(dto.Status),
-        DateHired: dto.CreatedAt.LocalDateTime.Date,
+        DateHired: dto.DateHired.ToDateTime(TimeOnly.MinValue),
         Email: dto.Email ?? string.Empty,
-        Phone: string.Empty,
         BasicSalary: dto.BasicSalary,
         Allowances: dto.ActiveAllowances,
-        WorkingDays: [false, true, true, true, true, true, false]);
+        WorkingDays: EmployeeDirectoryService.ParseWorkingDays(dto.WorkingDays),
+        HasSss: dto.HasSss,
+        HasPhilHealth: dto.HasPhilHealth,
+        HasPagIbig: dto.HasPagIbig,
+        HasCashBond: dto.HasCashBond,
+        HasOthers: dto.HasOthers,
+        SssAmount: dto.SssAmount,
+        PhilHealthAmount: dto.PhilHealthAmount,
+        PagIbigAmount: dto.PagIbigAmount,
+        CashBondAmount: dto.CashBondAmount,
+        OthersAmount: dto.OthersAmount);
 
     private static string ComputeInitials(string fullName)
     {

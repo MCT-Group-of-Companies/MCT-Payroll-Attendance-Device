@@ -104,14 +104,22 @@ public static class CompanyScopeLoader
             Initials: EmployeeDirectoryService.ComputeInitials(dto.EmployeeName),
             FullName: dto.EmployeeName,
             Company: dto.CompanyName,
-            Position: dto.SalaryType == "DAILY" ? "Daily Staff" : "Staff",
-            EmploymentType: "Regular",
+            Shift: EmployeeDirectoryService.FormatShiftDisplay(dto.Shift),
             Status: status,
-            DateHired: dto.CreatedAt.LocalDateTime.Date,
+            DateHired: dto.DateHired.ToDateTime(TimeOnly.MinValue),
             Email: dto.Email ?? string.Empty,
-            Phone: string.Empty,
             BasicSalary: dto.BasicSalary,
-            Allowances: 0m,
-            WorkingDays: [false, true, true, true, true, true, false]);
+            Allowances: dto.ActiveAllowances,
+            WorkingDays: EmployeeDirectoryService.ParseWorkingDays(dto.WorkingDays),
+            HasSss: dto.HasSss,
+            HasPhilHealth: dto.HasPhilHealth,
+            HasPagIbig: dto.HasPagIbig,
+            HasCashBond: dto.HasCashBond,
+            HasOthers: dto.HasOthers,
+            SssAmount: dto.SssAmount,
+            PhilHealthAmount: dto.PhilHealthAmount,
+            PagIbigAmount: dto.PagIbigAmount,
+            CashBondAmount: dto.CashBondAmount,
+            OthersAmount: dto.OthersAmount);
     }
 }

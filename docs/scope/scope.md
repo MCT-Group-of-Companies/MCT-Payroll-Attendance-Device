@@ -9,6 +9,7 @@
 | Role based authorization and multi company access control | in-progress | [0003](../specs/0003-role-based-authorization/index.md) |
 | Company management | in-progress | [0004](../specs/0004-company-management/index.md) |
 | Create user account | in-progress | [0005](../specs/0005-create-user-account/index.md) |
+| Employee form shifts, statutory benefits, and validation | in-progress | [0006](../specs/0006-employee-form-shifts-and-benefits/index.md) |
 
 ---
 
@@ -66,6 +67,25 @@
   - [x] Async `UserAccountEditorModal` with busy state and inline error banner, design token `UserCreatedSuccessModal`, `SystemAdminControl` refresh guards, migration check, and unit tests (AC-9, AC-10, AC-11, AC-12)
 - [ ] Verify it: /check verify create-user-account
 - [ ] Test it: /test create-user-account
+
+---
+
+## Employee form shifts, statutory benefits, and validation (in-progress)
+
+**Spec:** [0006](../specs/0006-employee-form-shifts-and-benefits/index.md) · code in `src/MCT.PayrollAttendance/Forms/Modals/AddEmployeeModal.cs`, `src/MCT.PayrollAttendance/Forms/Validation/EmployeeFormValidator.cs`, `src/MCT.PayrollAttendance/Services/Employees/`, `src/MCT.PayrollAttendance/Data/Repositories/EmployeeRepository.cs`, `src/MCT.PayrollAttendance/Forms/Pages/EmployeeManagementControl.cs`
+
+**Intent:** Remove Position, Contact Number, and Employment Type from Add and Edit Employee, add Shift (Morning or Night), CashBond, and Others in Statutory Benefits, enforce frontend and backend validations with clean layer separation, and align PostgreSQL and EF Core storage to every form field.
+
+**Done when:** Add and Edit Employee and Employee Management reflect the updated fields, frontend and backend validators enforce all field rules, PostgreSQL stores `date_hired`, `shift`, `working_days`, and all 5 `employee_benefits` flags and amounts with unique non null emails, modal errors display inline without closing, and unit tests cover all acceptance criteria.
+
+- [x] Design it (spec)
+- [x] Build it: /develop employee-form-shifts-and-benefits
+  - [x] PostgreSQL migration, `EmployeeEntity` / `EmployeeBenefitsEntity`, `PayrollDbContext`, `UserAccountService` alignment, and `DbContextModelTests` (AC-2, AC-7)
+  - [x] `IEmployeeRepository` extraction, `EmployeeRecord` / `EmployeeDto` updates, `EmployeeValidator`, and `EmployeeService` business and auth rules (AC-2, AC-5, AC-7, AC-8)
+  - [x] `EmployeeFormValidator` and async `AddEmployeeModal` refactor with Shift, CashBond, Others, busy state, and inline error banner (AC-1, AC-2, AC-4, AC-6)
+  - [x] `EmployeeManagementControl` columns/filters, remaining caller alignment, and unit tests (AC-3, AC-4, AC-5, AC-6, AC-7, AC-8)
+- [ ] Verify it: /check verify employee-form-shifts-and-benefits
+- [ ] Test it: /test employee-form-shifts-and-benefits
 
 ## Deferred
 

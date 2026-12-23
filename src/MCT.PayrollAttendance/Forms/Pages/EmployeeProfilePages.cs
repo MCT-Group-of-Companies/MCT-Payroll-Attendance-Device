@@ -105,7 +105,7 @@ public class EmployeeProfileHostControl : UserControl
         });
         infoFlow.Controls.Add(new Label
         {
-            Text = $"{_employee.EmployeeId}  ·  {_employee.Position} ({_employee.Company})",
+            Text = $"{_employee.EmployeeId}  ·  {_employee.Shift} Shift ({_employee.Company})",
             Font = AppTheme.Typography.Body(),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
@@ -262,11 +262,10 @@ public class EmployeeProfileHostControl : UserControl
         var infoGrid = CreateKeyValueGrid([
             ("Employee ID", _employee.EmployeeId),
             ("Company", _employee.Company),
-            ("Position", _employee.Position),
-            ("Employment Type", _employee.EmploymentType),
+            ("Shift", _employee.Shift),
+            ("Status", _employee.Status),
             ("Date Hired", _employee.DateHired.ToString("MMMM d, yyyy")),
-            ("Email", _employee.Email),
-            ("Contact", _employee.Phone)
+            ("Email", string.IsNullOrWhiteSpace(_employee.Email) ? "—" : _employee.Email)
         ]);
         infoCard.BodyHost.Controls.Add(infoGrid);
 
@@ -678,7 +677,7 @@ public class EmployeeProfileHostControl : UserControl
             lblPreview.Text =
                 $"Employee: {_employee.FullName} ({_employee.EmployeeId})\n" +
                 $"Company: {_employee.Company}\n" +
-                $"Position: {_employee.Position}\n\n" +
+                $"Shift: {_employee.Shift}\n\n" +
                 $"Pay Period: {activePeriod}\n" +
                 $"Pay Date: {activePayDate}\n" +
                 $"Basic Pay: ₱{item.Detail.BasicSalary:N2}\n" +

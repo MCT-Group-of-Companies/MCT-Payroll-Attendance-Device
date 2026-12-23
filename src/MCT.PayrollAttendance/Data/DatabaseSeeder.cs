@@ -118,6 +118,9 @@ public static class DatabaseSeeder
             AuthUserId = authUserId,
             FailedLoginAttempts = 0,
             LockedUntil = null,
+            DateHired = DateOnly.FromDateTime(now.LocalDateTime),
+            Shift = "MORNING",
+            WorkingDays = "0111110",
             CreatedAt = now,
             UpdatedAt = now
         };

@@ -375,7 +375,7 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
     }
 
     [Fact]
-    public async Task EmployeeList_IncludesAdminAndSupervisorEmployees()
+    public async Task EmployeeList_FiltersToRegularEmployeesOnly()
     {
         var (admin, adminToken) = await SeedAdminAndLoginAsync();
         var compA = (await _companyService.CreateAsync(adminToken, "Company A")).Data!;
@@ -388,9 +388,9 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
 
         var listRes = await _employeeService.ListAsync(adminToken);
         Assert.True(listRes.IsSuccess);
-        Assert.Equal(3, listRes.Data!.Count);
-        Assert.Contains(listRes.Data, e => e.EmployeeId == admin.EmployeeId);
-        Assert.Contains(listRes.Data, e => e.EmployeeId == sup.EmployeeId);
+        Assert.Single(listRes.Data!);
+        Assert.DoesNotContain(listRes.Data, e => e.EmployeeId == admin.EmployeeId);
+        Assert.DoesNotContain(listRes.Data, e => e.EmployeeId == sup.EmployeeId);
         Assert.Contains(listRes.Data, e => e.EmployeeId == emp.EmployeeId);
 
         var supProfileRes = await _employeeService.GetProfileAsync(adminToken, sup.EmployeeId);

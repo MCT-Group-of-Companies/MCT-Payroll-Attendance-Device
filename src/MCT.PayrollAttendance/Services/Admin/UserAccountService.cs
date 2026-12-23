@@ -183,8 +183,7 @@ public sealed class UserAccountService : IUserAccountService
 
         bool emailExists = await db.Employees
             .AsNoTracking()
-            .AnyAsync(e => (e.Role == AuthRepository.RoleAdmin || e.Role == AuthRepository.RoleSupervisor)
-                           && e.EmployeeEmail != null
+            .AnyAsync(e => e.EmployeeEmail != null
                            && e.EmployeeEmail.ToLower() == email, ct);
 
         if (emailExists)
@@ -271,6 +270,9 @@ public sealed class UserAccountService : IUserAccountService
                 FailedLoginAttempts = 0,
                 MustChangePassword = true,
                 TempPasswordExpiresAt = tempPasswordExpiresAt,
+                DateHired = DateOnly.FromDateTime(now.LocalDateTime),
+                Shift = "MORNING",
+                WorkingDays = "0111110",
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -482,7 +484,6 @@ public sealed class UserAccountService : IUserAccountService
         bool duplicateEmail = await db.Employees
             .AsNoTracking()
             .AnyAsync(e => e.EmployeeId != employeeId
-                           && (e.Role == AuthRepository.RoleAdmin || e.Role == AuthRepository.RoleSupervisor)
                            && e.EmployeeEmail != null
                            && e.EmployeeEmail.ToLower() == email, ct);
 

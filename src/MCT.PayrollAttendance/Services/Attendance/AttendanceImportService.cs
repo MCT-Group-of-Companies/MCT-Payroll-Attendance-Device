@@ -344,7 +344,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 EmployeeId: a.Employee.EmployeeCode,
                 Initials: EmployeeDirectoryService.ComputeInitials(a.Employee.EmployeeName),
                 EmployeeName: a.Employee.EmployeeName,
-                Role: a.Employee.Department ?? "Staff",
+                Role: "Staff",
                 Company: a.Company.CompanyName,
                 Date: a.AttendanceDate.ToDateTime(TimeOnly.MinValue),
                 AmIn: a.DaysWorked > 0 ? new TimeSpan(8, a.LateMinutes, 0) : null,

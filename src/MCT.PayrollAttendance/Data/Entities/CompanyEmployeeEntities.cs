@@ -65,10 +65,6 @@ public class EmployeeEntity
     [Column("employee_email")]
     public string? EmployeeEmail { get; set; }
 
-    [MaxLength(50)]
-    [Column("department")]
-    public string? Department { get; set; }
-
     [Required, MaxLength(50)]
     [Column("status")]
     public string Status { get; set; } = "ACTIVE";

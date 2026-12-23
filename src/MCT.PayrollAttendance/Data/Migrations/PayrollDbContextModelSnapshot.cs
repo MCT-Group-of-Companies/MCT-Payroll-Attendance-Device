@@ -643,11 +643,6 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
 
-                    b.Property<string>("Department")
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)")
-                        .HasColumnName("department");
-
                     b.Property<string>("EmployeeCode")
                         .IsRequired()
                         .HasMaxLength(50)

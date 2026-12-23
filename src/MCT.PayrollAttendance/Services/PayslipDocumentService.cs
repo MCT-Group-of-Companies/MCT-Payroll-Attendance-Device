@@ -129,8 +129,8 @@ public static class PayslipDocumentService
 
         g.DrawString("Employee Name", subFont, secBrush, x + 16, y + 12);
         g.DrawString($"{employee.FullName} ({employee.EmployeeId})", boldFont, darkBrush, x + 16, y + 28);
-        g.DrawString("Company / Department", subFont, secBrush, x + 16, y + 50);
-        g.DrawString($"{employee.Company} — {employee.Department} ({employee.Position})", bodyFont, darkBrush, x + 16, y + 65);
+        g.DrawString("Company", subFont, secBrush, x + 16, y + 50);
+        g.DrawString($"{employee.Company} ({employee.Position})", bodyFont, darkBrush, x + 16, y + 65);
 
         float midX = x + w * 0.58f;
         g.DrawString("Pay Period", subFont, secBrush, midX, y + 12);
@@ -234,7 +234,7 @@ public static class PayslipDocumentService
             <td><div class=""lbl"">Pay Period</div><div class=""val"">{E(period)}</div></td>
           </tr>
           <tr>
-            <td><div class=""lbl"">Company &amp; Role</div><div class=""val"">{E(employee.Company)} — {E(employee.Department)} ({E(employee.Position)})</div></td>
+            <td><div class=""lbl"">Company &amp; Role</div><div class=""val"">{E(employee.Company)} ({E(employee.Position)})</div></td>
             <td><div class=""lbl"">Status</div><div class=""val"" style=""color:{statusColor}"">{E(status)}</div></td>
           </tr>
         </table>
@@ -271,7 +271,6 @@ public static class PayslipDocumentService
         sb.AppendLine($"Employee ID,\"{employee.EmployeeId}\"");
         sb.AppendLine($"Employee Name,\"{employee.FullName}\"");
         sb.AppendLine($"Company,\"{employee.Company}\"");
-        sb.AppendLine($"Department,\"{employee.Department}\"");
         sb.AppendLine($"Position,\"{employee.Position}\"");
         sb.AppendLine($"Pay Period,\"{period}\"");
         sb.AppendLine($"Pay Date,\"{payDate}\"");

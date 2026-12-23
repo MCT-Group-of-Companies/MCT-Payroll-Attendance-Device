@@ -762,7 +762,7 @@ public class PayslipManagementControl : UserControl
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine("PayslipID,EmployeeID,EmployeeName,Company,Department,Period,PayDate,BasicSemi,AllowancesSemi,GrossPay,Deductions,NetPay,Status");
+        sb.AppendLine("PayslipID,EmployeeID,EmployeeName,Company,Period,PayDate,BasicSemi,AllowancesSemi,GrossPay,Deductions,NetPay,Status");
         if (!ConfirmModal.Show(
             FindForm(),
             "Release Payslips",
@@ -774,7 +774,7 @@ public class PayslipManagementControl : UserControl
 
         foreach (var item in targets)
         {
-            sb.AppendLine($"\"{item.PayslipId}\",\"{item.Employee.EmployeeId}\",\"{item.Employee.FullName}\",\"{item.Employee.Company}\",\"{item.Employee.Department}\",\"{item.Period}\",\"{item.PayDate}\",{item.Breakdown.BasicSemi:F2},{item.Breakdown.AllowSemi:F2},{item.Breakdown.GrossSemi:F2},{item.Breakdown.DeductionsSemi:F2},{item.Breakdown.NetSemi:F2},\"{item.Status}\"");
+            sb.AppendLine($"\"{item.PayslipId}\",\"{item.Employee.EmployeeId}\",\"{item.Employee.FullName}\",\"{item.Employee.Company}\",\"{item.Period}\",\"{item.PayDate}\",{item.Breakdown.BasicSemi:F2},{item.Breakdown.AllowSemi:F2},{item.Breakdown.GrossSemi:F2},{item.Breakdown.DeductionsSemi:F2},{item.Breakdown.NetSemi:F2},\"{item.Status}\"");
         }
         File.WriteAllText(sfd.FileName, sb.ToString(), Encoding.UTF8);
         MessageBox.Show(FindForm(), $"Exported {targets.Count} payslip record(s).", "Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);

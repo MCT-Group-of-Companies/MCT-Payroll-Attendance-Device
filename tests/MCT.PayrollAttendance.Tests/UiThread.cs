@@ -13,6 +13,9 @@ internal static class UiThread
             try
             {
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException, threadScope: true);
+                // Without Application.Run, DoEvents removes the context that brings awaited code back to this thread.
+                WindowsFormsSynchronizationContext.AutoInstall = false;
+                SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
                 action();
                 Application.DoEvents();
             }

@@ -58,10 +58,18 @@ public class PayrollConfigControl : UserControl
         ("PAGIBIG", "Pag-IBIG", PayrollItemCodes.PagIbigEmployee)
     ];
 
-    private readonly Dictionary<string, (AppButton Button, Func<Control> Build)> _tabs = [];
+    private readonly Dictionary<string, (AppButton Button, Func<Task<Control>> Build)> _tabs = [];
+    private readonly FlowLayoutPanel _tabBar;
     private readonly Panel _host;
     private string _contributionType = "SSS";
     private int _holidayYear = DateTime.Today.Year;
+
+    // Every database trip is slow over the internet, so tabs share what was loaded for a short time.
+    private static readonly TimeSpan CacheTime = TimeSpan.FromMinutes(1);
+    private readonly Dictionary<string, (long LoadedAt, Task Load)> _cache = [];
+    private readonly SemaphoreSlim _oneLoadAtATime = new(1, 1);
+    private int _selection;
+    private int _pending;
 
     public PayrollConfigControl()
     {
@@ -70,38 +78,38 @@ public class PayrollConfigControl : UserControl
         Dock = DockStyle.Fill;
         Padding = new Padding(AppTheme.Spacing.PagePadding, 8, AppTheme.Spacing.PagePadding, 16);
 
-        var tabBar = new FlowLayoutPanel
+        _tabBar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             BackColor = AppTheme.Colors.SurfaceWhite,
             Padding = new Padding(0, 0, 0, 6)
         };
-        void AddTab(string label, Func<Control> build)
+        void AddTab(string label, Func<Task<Control>> build)
         {
             AppButton button = UiKit.Button(label, AppButtonVariant.SecondaryOutline, () => SelectTab(label), 34);
             button.Margin = new Padding(0, 0, 8, 6);
             _tabs[label] = (button, build);
-            tabBar.Controls.Add(button);
+            _tabBar.Controls.Add(button);
         }
 
-        AddTab("Salary", () => BuildSettings(SettingSection.Salary, "Salary Rules",
+        AddTab("Salary", () => BuildSettingsAsync("Salary", SettingSection.Salary, "Salary Rules",
             "How monthly pay becomes a daily and hourly rate."));
-        AddTab("Schedule", () => BuildSettings(SettingSection.Schedule, "Cutoffs and Paydays",
+        AddTab("Schedule", () => BuildSettingsAsync("Schedule", SettingSection.Schedule, "Cutoffs and Paydays",
             "Two cutoffs a month. Changes start on the 1st of a month."));
-        AddTab("Attendance", () => BuildSettings(SettingSection.Attendance, "Shift, Overtime, Late, and Undertime",
+        AddTab("Attendance", () => BuildSettingsAsync("Attendance", SettingSection.Attendance, "Shift, Overtime, Late, and Undertime",
             "Shift hours are applied when attendance is imported or adjusted."));
-        AddTab("Premium Pay", () => BuildSettings(SettingSection.Premium, "Holiday, Rest Day, and Night Pay",
+        AddTab("Premium Pay", () => BuildSettingsAsync("Premium Pay", SettingSection.Premium, "Holiday, Rest Day, and Night Pay",
             "Holidays pay the normal rate until you raise them here."));
-        AddTab("Holidays", BuildHolidays);
-        AddTab("Allowances & Deductions", BuildItems);
-        AddTab("Contributions", BuildContributions);
-        AddTab("Tax", BuildTax);
-        AddTab("History", BuildHistory);
+        AddTab("Holidays", BuildHolidaysAsync);
+        AddTab("Allowances & Deductions", BuildItemsAsync);
+        AddTab("Contributions", BuildContributionsAsync);
+        AddTab("Tax", BuildTaxAsync);
+        AddTab("History", BuildHistoryAsync);
 
         _host = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };
         Controls.Add(_host);
-        Controls.Add(tabBar);
+        Controls.Add(_tabBar);
         if (FilterDropdown.CreateSupervisorCompanyFilter(this) is { } company)
         {
             Panel bar = UiKit.ActionBar(null, company);
@@ -109,20 +117,56 @@ public class PayrollConfigControl : UserControl
             Controls.Add(bar);
         }
         SelectTab("Salary");
+        PreloadOtherTabs();
     }
 
     public IReadOnlyCollection<string> TabNames => _tabs.Keys;
 
-    public void SelectTab(string label)
+    /// <summary>True while a tab or its data is still loading.</summary>
+    public bool IsBusy => _pending > 0;
+
+    public async void SelectTab(string label)
     {
+        // Changing a button's style also changes its size, and each size change would lay out the whole page again.
+        _tabBar.SuspendLayout();
         foreach (var (key, tab) in _tabs)
         {
-            tab.Button.Variant = key == label ? AppButtonVariant.CompactAction : AppButtonVariant.SecondaryOutline;
-            tab.Button.Height = 34;
+            AppButtonVariant variant = key == label ? AppButtonVariant.CompactAction : AppButtonVariant.SecondaryOutline;
+            if (tab.Button.Variant != variant)
+            {
+                tab.Button.Variant = variant;
+                tab.Button.Height = 34;
+            }
         }
+        _tabBar.ResumeLayout();
 
+        int selection = ++_selection;
+        _pending++;
+        try
+        {
+            Task<Control> build = _tabs[label].Build();
+            if (!build.IsCompleted)
+            {
+                ShowPage(UiKit.Text("Loading...", AppTheme.Typography.Body(), AppTheme.Colors.TextMuted, ContentAlignment.MiddleCenter));
+            }
+            Control page = await build;
+            if (IsDisposed || selection != _selection)
+            {
+                // The user already moved on to another tab or page.
+                page.Dispose();
+                return;
+            }
+            ShowPage(page);
+        }
+        finally
+        {
+            _pending--;
+        }
+    }
+
+    private void ShowPage(Control page)
+    {
         Control[] old = _host.Controls.Cast<Control>().ToArray();
-        Control page = _tabs[label].Build();
         page.Dock = DockStyle.Fill;
         _host.SuspendLayout();
         _host.Controls.Clear();
@@ -132,6 +176,85 @@ public class PayrollConfigControl : UserControl
         {
             control.Dispose();
         }
+    }
+
+    /// <summary>Loads without freezing the window, and reuses a recent successful result.</summary>
+    private Task<ServiceResult<T>> LoadAsync<T>(string what, Func<string?, long, Task<ServiceResult<T>>> call)
+    {
+        string key = $"{AppSession.ActiveCompanyId}:{what}";
+        if (_cache.TryGetValue(key, out var saved)
+            && Environment.TickCount64 - saved.LoadedAt < CacheTime.TotalMilliseconds
+            && saved.Load is Task<ServiceResult<T>> recent
+            && (!recent.IsCompleted || (recent.IsCompletedSuccessfully && recent.Result.IsSuccess)))
+        {
+            return recent;
+        }
+
+        Task<ServiceResult<T>> load = Task.Run(async () =>
+        {
+            await _oneLoadAtATime.WaitAsync();
+            try
+            {
+                return await AppServices.ForActiveCompanyAsync(call);
+            }
+            finally
+            {
+                _oneLoadAtATime.Release();
+            }
+        });
+        _cache[key] = (Environment.TickCount64, load);
+        return load;
+    }
+
+    private Task<ServiceResult<CompanySettingsDto>> LoadSettingsAsync() =>
+        LoadAsync("settings", (token, company) => AppServices.Configuration.GetSettingsAsync(token, company));
+
+    private Task<ServiceResult<CompanyItemsDto>> LoadItemsAsync() =>
+        LoadAsync("items", (token, company) => AppServices.Configuration.ListItemsAsync(token, company));
+
+    private Task<ServiceResult<GovernmentRatesDto>> LoadRatesAsync() =>
+        LoadAsync("rates", (token, company) => AppServices.Configuration.GetGovernmentRatesAsync(token, company));
+
+    private Task<ServiceResult<IReadOnlyList<HolidayDto>>> LoadHolidaysAsync()
+    {
+        int year = _holidayYear;
+        return LoadAsync($"holidays {year}", (token, company) => AppServices.Configuration.ListHolidaysAsync(token, company, year));
+    }
+
+    private Task<ServiceResult<IReadOnlyList<ConfigurationHistoryDto>>> LoadHistoryAsync() =>
+        LoadAsync("history", (token, company) => AppServices.Configuration.GetHistoryAsync(token, company));
+
+    /// <summary>Gets the other tabs ready one at a time, so opening them is instant.</summary>
+    private async void PreloadOtherTabs()
+    {
+        _pending++;
+        try
+        {
+            foreach (Func<Task> load in new Func<Task>[] { LoadSettingsAsync, LoadItemsAsync, LoadRatesAsync, LoadHolidaysAsync, LoadHistoryAsync })
+            {
+                if (IsDisposed)
+                {
+                    return;
+                }
+                await load();
+            }
+        }
+        catch (Exception ex)
+        {
+            // Opening the tab loads again and shows the problem there.
+            System.Diagnostics.Trace.TraceWarning($"Configuration preload failed: {ex.Message}");
+        }
+        finally
+        {
+            _pending--;
+        }
+    }
+
+    /// <summary>Opens a tab with fresh data after something was changed.</summary>
+    private void Reload(string tab)
+    {
+        _cache.Clear();
+        SelectTab(tab);
     }
 
     private static Control Failed(string message) => new EmptyState
@@ -144,11 +267,12 @@ public class PayrollConfigControl : UserControl
     /// <summary>Shows a failure, or refreshes the tab after a successful change.</summary>
     private bool Finish<T>(ServiceResult<T> result, string tab, string? message = null)
     {
+        _cache.Clear();
         if (AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
             return false;
         }
-        SelectTab(tab);
+        Reload(tab);
         if (message is not null)
         {
             UiKit.Info(this, message, "Configuration Saved");
@@ -176,15 +300,14 @@ public class PayrollConfigControl : UserControl
     }
 
     // Salary, Schedule, Attendance, Premium Pay
-    private Control BuildSettings(SettingSection section, string title, string subtitle)
+    private async Task<Control> BuildSettingsAsync(string tab, SettingSection section, string title, string subtitle)
     {
-        var loaded = AppServices.LoadForActiveCompany((token, company) => AppServices.Configuration.GetSettingsAsync(token, company));
+        var loaded = await LoadSettingsAsync();
         if (loaded.Data is not { } data)
         {
             return Failed(loaded.Message);
         }
 
-        string tab = _tabs.First(t => t.Value.Button.Variant == AppButtonVariant.CompactAction).Key;
         var card = new SectionCard { Title = title, Subtitle = subtitle };
         List<SettingDto> settings = data.Settings.Where(s => s.Definition.Section == section).ToList();
         var inputs = new Dictionary<string, Control>();
@@ -302,10 +425,9 @@ public class PayrollConfigControl : UserControl
     }
 
     // Holidays
-    private Control BuildHolidays()
+    private async Task<Control> BuildHolidaysAsync()
     {
-        var loaded = AppServices.LoadForActiveCompany(
-            (token, company) => AppServices.Configuration.ListHolidaysAsync(token, company, _holidayYear));
+        var loaded = await LoadHolidaysAsync();
         if (loaded.Data is not { } holidays)
         {
             return Failed(loaded.Message);
@@ -333,7 +455,7 @@ public class PayrollConfigControl : UserControl
             using var modal = new HolidayModal(holiday, date);
             if (modal.ShowDialog(FindForm()) == DialogResult.OK)
             {
-                SelectTab("Holidays");
+                Reload("Holidays");
             }
         }
         card.SetHeaderAction(UiKit.Row(year, UiKit.Button("+ Add Holiday", AppButtonVariant.CompactAction, () => Edit(null))));
@@ -392,9 +514,9 @@ public class PayrollConfigControl : UserControl
     }
 
     // Allowances & Deductions
-    private Control BuildItems()
+    private async Task<Control> BuildItemsAsync()
     {
-        var loaded = AppServices.LoadForActiveCompany((token, company) => AppServices.Configuration.ListItemsAsync(token, company));
+        var loaded = await LoadItemsAsync();
         if (loaded.Data is not { } data)
         {
             return Failed(loaded.Message);
@@ -421,7 +543,7 @@ public class PayrollConfigControl : UserControl
             using var modal = new PayItemModal(item, data.EarliestEffectiveDate, choices);
             if (modal.ShowDialog(FindForm()) == DialogResult.OK)
             {
-                SelectTab("Allowances & Deductions");
+                Reload("Allowances & Deductions");
             }
         }
         card.SetHeaderAction(UiKit.Button("+ Add Category", AppButtonVariant.CompactAction, () => EditAsync(null)));
@@ -487,10 +609,10 @@ public class PayrollConfigControl : UserControl
     }
 
     // Contributions
-    private Control BuildContributions()
+    private async Task<Control> BuildContributionsAsync()
     {
-        var loaded = AppServices.LoadForActiveCompany((token, company) => AppServices.Configuration.GetGovernmentRatesAsync(token, company));
-        var items = AppServices.LoadForActiveCompany((token, company) => AppServices.Configuration.ListItemsAsync(token, company));
+        var loaded = await LoadRatesAsync();
+        var items = await LoadItemsAsync();
         if (loaded.Data is not { } data || items.Data is not { } itemData)
         {
             return Failed(loaded.IsSuccess ? items.Message : loaded.Message);
@@ -569,9 +691,9 @@ public class PayrollConfigControl : UserControl
     }
 
     // Tax
-    private Control BuildTax()
+    private async Task<Control> BuildTaxAsync()
     {
-        var loaded = AppServices.LoadForActiveCompany((token, company) => AppServices.Configuration.GetGovernmentRatesAsync(token, company));
+        var loaded = await LoadRatesAsync();
         if (loaded.Data is not { } data)
         {
             return Failed(loaded.Message);
@@ -712,9 +834,9 @@ public class PayrollConfigControl : UserControl
     }
 
     // History
-    private Control BuildHistory()
+    private async Task<Control> BuildHistoryAsync()
     {
-        var loaded = AppServices.LoadForActiveCompany((token, company) => AppServices.Configuration.GetHistoryAsync(token, company));
+        var loaded = await LoadHistoryAsync();
         if (loaded.Data is not { } history)
         {
             return Failed(loaded.Message);

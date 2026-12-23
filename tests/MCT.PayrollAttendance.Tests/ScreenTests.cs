@@ -95,6 +95,9 @@ public sealed class ScreenTests : PayrollTestBase
         foreach (string tab in config.TabNames.ToList())
         {
             config.SelectTab(tab);
+            WaitFor(config);
+            Assert.DoesNotContain("Loading...", Texts(config));
+            Assert.DoesNotContain("Configuration is not available", Texts(config));
             Paint(config, $"config-{tab}");
         }
         config.Dispose();
@@ -168,6 +171,7 @@ public sealed class ScreenTests : PayrollTestBase
             foreach (string page in new[] { "Dashboard", "Employees", "Attendance", "Payroll", "Deductions", "Payslips", "PayrollConfig" })
             {
                 main.NavigateTo(page);
+                FindControls<PayrollConfigControl>(main).ToList().ForEach(WaitFor);
                 using Bitmap bmp = UiThread.Paint(main);
                 foreach (AntdUI.Table table in FindControls<AntdUI.Table>(main))
                 {
@@ -175,6 +179,55 @@ public sealed class ScreenTests : PayrollTestBase
                     Assert.False(table.ScrollBar.ShowY, $"{page} table ({table.Width}x{table.Height}) scrolls down");
                 }
             }
+        });
+    }
+
+    private static void WaitFor(PayrollConfigControl config)
+    {
+        long giveUpAt = Environment.TickCount64 + 20_000;
+        while (config.IsBusy)
+        {
+            Assert.True(Environment.TickCount64 < giveUpAt, "The configuration page never finished loading.");
+            Application.DoEvents();
+            Thread.Sleep(5);
+        }
+    }
+
+    [Fact]
+    public async Task ConfigurationTabs_ShareLoadedDataAndNeverBlockTheWindow()
+    {
+        await SeedAsync();
+        var login = await _auth.LoginAsync(new LoginRequest("a@mct.local", "Password123!"));
+        AppSession.SetSession(login.User!, login.SessionToken!);
+        int trips = 0;
+        AppServices.InitializeDefaults(() =>
+        {
+            Interlocked.Increment(ref trips);
+            Thread.Sleep(100); // stands in for the internet
+            return NewDb();
+        }, _clock);
+
+        UiThread.Run(() =>
+        {
+            using var config = new PayrollConfigControl();
+            WaitFor(config);
+            int afterPreload = trips;
+            foreach (string tab in config.TabNames.ToList())
+            {
+                config.SelectTab(tab);
+                Assert.False(config.IsBusy, $"{tab} was not ready");
+            }
+            Assert.Equal(afterPreload, trips);
+
+            // The last tab clicked wins, even when an earlier one is still loading.
+            using var hurried = new PayrollConfigControl();
+            hurried.SelectTab("Tax");
+            Assert.True(hurried.IsBusy);
+            Assert.Contains("Loading...", Texts(hurried));
+            hurried.SelectTab("Holidays");
+            WaitFor(hurried);
+            Assert.Contains("+ Add Holiday", Texts(hurried));
+            Assert.DoesNotContain("Save Tax Table", Texts(hurried));
         });
     }
 

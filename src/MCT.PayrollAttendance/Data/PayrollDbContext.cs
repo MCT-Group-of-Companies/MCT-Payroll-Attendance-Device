@@ -4,7 +4,8 @@ using MCT.PayrollAttendance.Data.Entities;
 namespace MCT.PayrollAttendance.Data;
 
 /// <summary>
-/// Entity Framework Core DbContext mapped 1:1 to docs/payroll_schema_v4.sql (PostgreSQL).
+/// Entity Framework Core DbContext for the MCT Payroll &amp; Attendance PostgreSQL schema.
+/// Schema changes are managed via EF Core Migrations in <c>Data/Migrations</c>.
 /// </summary>
 public sealed class PayrollDbContext : DbContext
 {
@@ -247,7 +248,7 @@ public sealed class PayrollDbContext : DbContext
             fk.DeleteBehavior = DeleteBehavior.Restrict;
         }
 
-        // Explicit CASCADE and SET NULL delete behaviors per docs/migrations/v5_to_v6_authorization_and_cascades.sql.
+        // Explicit CASCADE and SET NULL delete behaviors per spec 0003.
         modelBuilder.Entity<EmployeeEntity>()
             .HasOne(e => e.Company)
             .WithMany(c => c.Employees)

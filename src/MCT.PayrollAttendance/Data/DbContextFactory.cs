@@ -151,7 +151,8 @@ public static class DbContextFactory
                     .SetBasePath(AppContext.BaseDirectory)
                     .AddJsonFile("appsettings.json", optional: true, reloadOnChange: false)
                     .Build();
-                baseConfigConnection = config.GetConnectionString("PayrollDb");
+                baseConfigConnection = config.GetConnectionString("PayrollDb")
+                    ?? config.GetConnectionString("DefaultConnection");
             }
 
             builder = new NpgsqlConnectionStringBuilder(baseConfigConnection ?? string.Empty);

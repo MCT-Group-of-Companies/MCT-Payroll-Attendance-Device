@@ -346,6 +346,13 @@ public sealed class CompanyManagementTests : IDisposable
 
             Assert.True(await db.AuditLogs.AnyAsync(a => a.Module == CompanyService.AuditModuleCompany && a.Action == "DEACTIVATE"));
             Assert.True(await db.AuditLogs.AnyAsync(a => a.Module == CompanyService.AuditModuleCompany && a.Action == "REACTIVATE"));
+
+            // Cascaded employee and supervisor changes must also be recorded in AuditLogs
+            Assert.True(await db.AuditLogs.AnyAsync(a => a.Module == "EMPLOYEE" && a.Action == "DEACTIVATE" && a.RecordId == empInAId));
+            Assert.False(await db.AuditLogs.AnyAsync(a => a.Module == "EMPLOYEE" && a.Action == "DEACTIVATE" && a.RecordId == empNullCompanyId));
+            Assert.False(await db.AuditLogs.AnyAsync(a => a.Module == "EMPLOYEE" && a.Action == "DEACTIVATE" && a.RecordId == empResignedInAId));
+            Assert.True(await db.AuditLogs.AnyAsync(a => a.Module == "USER" && a.Action == "DEACTIVATE" && a.RecordId == singleSup.EmployeeId));
+            Assert.True(await db.AuditLogs.AnyAsync(a => a.Module == "USER" && a.Action == "REASSIGN" && a.RecordId == multiSup.EmployeeId));
         }
     }
 
@@ -408,6 +415,16 @@ public sealed class CompanyManagementTests : IDisposable
             using var doc = JsonDocument.Parse(audit.NewValues!);
             Assert.Equal(1, doc.RootElement.GetProperty("inactivated_employees").GetInt32());
             Assert.Equal(1, doc.RootElement.GetProperty("inactivated_supervisors").GetInt32());
+
+            // Cascaded employee and supervisor changes must also be recorded in AuditLogs
+            var empAudit = await db.AuditLogs.SingleAsync(a => a.Module == "EMPLOYEE" && a.Action == "DEACTIVATE" && a.RecordId == empId);
+            Assert.Null(empAudit.CompanyId);
+
+            var singleSupAudit = await db.AuditLogs.SingleAsync(a => a.Module == "USER" && a.Action == "DEACTIVATE" && a.RecordId == singleSup.EmployeeId);
+            Assert.Null(singleSupAudit.CompanyId);
+
+            var multiSupAudit = await db.AuditLogs.SingleAsync(a => a.Module == "USER" && a.Action == "REASSIGN" && a.RecordId == multiSup.EmployeeId);
+            Assert.Equal(companyB.CompanyId, multiSupAudit.CompanyId);
         }
     }
 

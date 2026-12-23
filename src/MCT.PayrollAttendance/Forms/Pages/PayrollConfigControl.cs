@@ -93,10 +93,24 @@ public class PayrollConfigControl : UserControl
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
             Margin = new Padding(0)
         };
-        btnReset.Click += (_, _) =>
+        btnReset.Click += async (_, _) =>
         {
             if (ConfirmModal.Show(FindForm(), "Reset Configuration", "Restore all payroll computation rules, rates, and tax settings to defaults?", "Reset", isDestructive: true))
             {
+                var previous = PayrollConfigStore.Shared.Current;
+                var auditRes = await AppServices.Operations.RecordPayrollConfigChangedAsync(
+                    AppSession.SessionToken,
+                    AppSession.ActiveCompanyId,
+                    "RESET",
+                    "payroll_config",
+                    previous,
+                    PayrollConfiguration.Default);
+
+                if (AppServices.HandleAuthorizationFailure(auditRes, FindForm()))
+                {
+                    return;
+                }
+
                 PayrollConfigStore.Shared.ResetToDefaults();
                 LoadFromStore();
             }
@@ -184,7 +198,7 @@ public class PayrollConfigControl : UserControl
             Font = AppTheme.Typography.CreateFont(9f, FontStyle.Bold),
             Margin = new Padding(0, 0, 8, 0)
         };
-        btnAddPeriod.Click += (_, _) => AddNextSemiMonthlyPeriod();
+        btnAddPeriod.Click += async (_, _) => await AddNextSemiMonthlyPeriodAsync();
         periodsCard.SetHeaderAction(CreateActionRow(btnAddPeriod, CreateTabSaveButton()));
 
         _periodsGrid = MctTableHelper.CreateTable(rowHeight: 40, headerHeight: 36);
@@ -251,10 +265,24 @@ public class PayrollConfigControl : UserControl
             new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "14%" },
             new AntdUI.Column("Action", "TOGGLE", AntdUI.ColumnAlign.Center) { Width = "14%" }
         ];
-        _allowancesGrid.CellClick += (_, e) =>
+        _allowancesGrid.CellClick += async (_, e) =>
         {
             if (e.Record is AllowanceRow row && e.Column?.Key == "Action")
             {
+                bool nextActive = !row.Source.IsActive;
+                var auditRes = await AppServices.Operations.RecordPayrollConfigChangedAsync(
+                    AppSession.SessionToken,
+                    AppSession.ActiveCompanyId,
+                    nextActive ? "REACTIVATE" : "DEACTIVATE",
+                    "allowance_rules",
+                    new { allowance_id = row.Source.AllowanceId, name = row.Source.Name, is_active = row.Source.IsActive },
+                    new { allowance_id = row.Source.AllowanceId, name = row.Source.Name, is_active = nextActive });
+
+                if (AppServices.HandleAuthorizationFailure(auditRes, FindForm()))
+                {
+                    return;
+                }
+
                 PayrollConfigStore.Shared.ToggleAllowanceActive(row.Source.AllowanceId);
                 BindGrids();
             }
@@ -347,7 +375,7 @@ public class PayrollConfigControl : UserControl
             Size = new Size(92, 32),
             Font = AppTheme.Typography.CreateFont(9f, FontStyle.Bold)
         };
-        btn.Click += (_, _) => SaveConfiguration();
+        btn.Click += async (_, _) => await SaveConfigurationAsync();
         return btn;
     }
 
@@ -445,7 +473,7 @@ public class PayrollConfigControl : UserControl
         }).ToList();
     }
 
-    private void SaveConfiguration()
+    private async Task SaveConfigurationAsync()
     {
         try
         {
@@ -493,6 +521,20 @@ public class PayrollConfigControl : UserControl
                 return;
             }
 
+            var previous = PayrollConfigStore.Shared.Current;
+            var auditRes = await AppServices.Operations.RecordPayrollConfigChangedAsync(
+                AppSession.SessionToken,
+                AppSession.ActiveCompanyId,
+                "UPDATE",
+                "payroll_config",
+                previous,
+                updated);
+
+            if (AppServices.HandleAuthorizationFailure(auditRes, FindForm()))
+            {
+                return;
+            }
+
             PayrollConfigStore.Shared.UpdateConfiguration(updated);
             MessageBox.Show(FindForm(), "Payroll configuration saved and applied.", "Configuration Saved", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
@@ -502,7 +544,7 @@ public class PayrollConfigControl : UserControl
         }
     }
 
-    private void AddNextSemiMonthlyPeriod()
+    private async Task AddNextSemiMonthlyPeriodAsync()
     {
         var latest = PayrollConfigStore.Shared.GetPeriods().FirstOrDefault();
         DateTime nextStart = latest is not null ? latest.EndDate.AddDays(1) : new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
@@ -524,7 +566,16 @@ public class PayrollConfigControl : UserControl
 
         try
         {
-            PayrollConfigStore.Shared.CreatePeriod(nextStart, nextEnd, nextEnd, cutoffType);
+            var created = PayrollConfigStore.Shared.CreatePeriod(nextStart, nextEnd, nextEnd, cutoffType);
+            var auditRes = await AppServices.Operations.RecordPayrollConfigChangedAsync(
+                AppSession.SessionToken,
+                AppSession.ActiveCompanyId,
+                "CREATE",
+                "payroll_periods",
+                null,
+                created);
+
+            AppServices.HandleAuthorizationFailure(auditRes, FindForm());
             BindGrids();
         }
         catch (Exception ex)
@@ -549,13 +600,22 @@ public class PayrollConfigControl : UserControl
         var txtAmt = new AppTextBox { LabelText = "Default Monthly Amount (PHP)", PlaceholderText = "1000", Dock = DockStyle.Top, Height = 68, BoxHeight = 38 };
         var chkTax = new CheckBox { Text = "Taxable Allowance", Dock = DockStyle.Top, Height = 28 };
         var btnOk = new AppButton { Variant = AppButtonVariant.PrimaryStandard, Text = "Add Allowance", Dock = DockStyle.Bottom, Height = 38 };
-        btnOk.Click += (_, _) =>
+        btnOk.Click += async (_, _) =>
         {
             if (decimal.TryParse(txtAmt.Text, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal amt))
             {
                 try
                 {
-                    PayrollConfigStore.Shared.AddAllowanceRule(txtName.Text, amt, chkTax.Checked);
+                    var created = PayrollConfigStore.Shared.AddAllowanceRule(txtName.Text, amt, chkTax.Checked);
+                    var auditRes = await AppServices.Operations.RecordPayrollConfigChangedAsync(
+                        AppSession.SessionToken,
+                        AppSession.ActiveCompanyId,
+                        "CREATE",
+                        "allowance_rules",
+                        null,
+                        created);
+
+                    AppServices.HandleAuthorizationFailure(auditRes, dlg);
                     dlg.DialogResult = DialogResult.OK;
                     dlg.Close();
                 }

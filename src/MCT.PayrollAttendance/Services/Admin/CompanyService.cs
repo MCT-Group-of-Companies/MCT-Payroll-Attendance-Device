@@ -332,7 +332,10 @@ public sealed class CompanyService : ICompanyService
                 companyId,
                 clearCompanyId: false,
                 now,
-                ct);
+                actorEmployeeId: auth.Actor.EmployeeId,
+                companyName: entity.CompanyName,
+                reason: "company_deactivated",
+                ct: ct);
 
             inactivatedSupervisors = await _companyRepository.ReassignOrInactivateSupervisorsAsync(
                 db,
@@ -340,7 +343,10 @@ public sealed class CompanyService : ICompanyService
                 candidateSupervisorIds: null,
                 clearCompanyIdOnInactivate: false,
                 now,
-                ct);
+                actorEmployeeId: auth.Actor.EmployeeId,
+                lostCompanyName: entity.CompanyName,
+                reason: "company_deactivated",
+                ct: ct);
         }
 
         _companyRepository.AddAuditLog(db, new AuditLogEntity
@@ -424,7 +430,11 @@ public sealed class CompanyService : ICompanyService
             affectedEmployeeIds,
             clearCompanyId: true,
             now,
-            ct);
+            actorEmployeeId: auth.Actor.EmployeeId,
+            sourceCompanyId: companyId,
+            sourceCompanyName: companyName,
+            reason: "company_deleted",
+            ct: ct);
 
         int inactivatedSupervisors = await _companyRepository.ReassignOrInactivateSupervisorsAsync(
             db,
@@ -432,7 +442,10 @@ public sealed class CompanyService : ICompanyService
             affectedSupervisorIds,
             clearCompanyIdOnInactivate: true,
             now,
-            ct);
+            actorEmployeeId: auth.Actor.EmployeeId,
+            lostCompanyName: companyName,
+            reason: "company_deleted",
+            ct: ct);
 
         _companyRepository.AddAuditLog(db, new AuditLogEntity
         {

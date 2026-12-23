@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Services.Admin;
@@ -41,6 +42,9 @@ public interface ICompanyRepository
         long companyId,
         bool clearCompanyId,
         DateTimeOffset now,
+        long? actorEmployeeId = null,
+        string? companyName = null,
+        string? reason = null,
         CancellationToken ct = default);
 
     Task<int> InactivateEmployeesByIdsAsync(
@@ -48,6 +52,10 @@ public interface ICompanyRepository
         IReadOnlyCollection<long> employeeIds,
         bool clearCompanyId,
         DateTimeOffset now,
+        long? actorEmployeeId = null,
+        long? sourceCompanyId = null,
+        string? sourceCompanyName = null,
+        string? reason = null,
         CancellationToken ct = default);
 
     Task<int> ReassignOrInactivateSupervisorsAsync(
@@ -56,6 +64,9 @@ public interface ICompanyRepository
         IReadOnlyCollection<long>? candidateSupervisorIds,
         bool clearCompanyIdOnInactivate,
         DateTimeOffset now,
+        long? actorEmployeeId = null,
+        string? lostCompanyName = null,
+        string? reason = null,
         CancellationToken ct = default);
 
     void Add(PayrollDbContext db, CompanyEntity entity);
@@ -189,6 +200,9 @@ public sealed class CompanyRepository : ICompanyRepository
         long companyId,
         bool clearCompanyId,
         DateTimeOffset now,
+        long? actorEmployeeId = null,
+        string? companyName = null,
+        string? reason = null,
         CancellationToken ct = default)
     {
         var activeEmployees = await db.Employees
@@ -199,12 +213,37 @@ public sealed class CompanyRepository : ICompanyRepository
 
         foreach (var emp in activeEmployees)
         {
+            long? oldCompanyId = emp.CompanyId;
+            string oldStatus = emp.Status;
             emp.Status = "INACTIVE";
             if (clearCompanyId)
             {
                 emp.CompanyId = null;
             }
             emp.UpdatedAt = now;
+
+            if (actorEmployeeId.HasValue)
+            {
+                db.AuditLogs.Add(new AuditLogEntity
+                {
+                    EmployeeId = actorEmployeeId.Value,
+                    CompanyId = emp.CompanyId,
+                    Module = "EMPLOYEE",
+                    Action = "DEACTIVATE",
+                    TableName = "employees",
+                    RecordId = emp.EmployeeId,
+                    OldValues = JsonSerializer.Serialize(new { company_id = oldCompanyId, status = oldStatus }),
+                    NewValues = JsonSerializer.Serialize(new
+                    {
+                        company_id = emp.CompanyId,
+                        status = emp.Status,
+                        reason = reason ?? "company_deactivated",
+                        source_company_id = companyId,
+                        source_company_name = companyName
+                    }),
+                    CreatedAt = now
+                });
+            }
         }
 
         return activeEmployees.Count;
@@ -215,6 +254,10 @@ public sealed class CompanyRepository : ICompanyRepository
         IReadOnlyCollection<long> employeeIds,
         bool clearCompanyId,
         DateTimeOffset now,
+        long? actorEmployeeId = null,
+        long? sourceCompanyId = null,
+        string? sourceCompanyName = null,
+        string? reason = null,
         CancellationToken ct = default)
     {
         if (employeeIds.Count == 0)
@@ -228,12 +271,37 @@ public sealed class CompanyRepository : ICompanyRepository
 
         foreach (var emp in employeesToInactivate)
         {
+            long? oldCompanyId = emp.CompanyId;
+            string oldStatus = emp.Status;
             emp.Status = "INACTIVE";
             if (clearCompanyId)
             {
                 emp.CompanyId = null;
             }
             emp.UpdatedAt = now;
+
+            if (actorEmployeeId.HasValue)
+            {
+                db.AuditLogs.Add(new AuditLogEntity
+                {
+                    EmployeeId = actorEmployeeId.Value,
+                    CompanyId = emp.CompanyId,
+                    Module = "EMPLOYEE",
+                    Action = "DEACTIVATE",
+                    TableName = "employees",
+                    RecordId = emp.EmployeeId,
+                    OldValues = JsonSerializer.Serialize(new { company_id = oldCompanyId, status = oldStatus }),
+                    NewValues = JsonSerializer.Serialize(new
+                    {
+                        company_id = emp.CompanyId,
+                        status = emp.Status,
+                        reason = reason ?? "company_deleted",
+                        source_company_id = sourceCompanyId,
+                        source_company_name = sourceCompanyName
+                    }),
+                    CreatedAt = now
+                });
+            }
         }
 
         return employeesToInactivate.Count;
@@ -245,6 +313,9 @@ public sealed class CompanyRepository : ICompanyRepository
         IReadOnlyCollection<long>? candidateSupervisorIds,
         bool clearCompanyIdOnInactivate,
         DateTimeOffset now,
+        long? actorEmployeeId = null,
+        string? lostCompanyName = null,
+        string? reason = null,
         CancellationToken ct = default)
     {
         List<EmployeeEntity> supervisors;
@@ -282,6 +353,8 @@ public sealed class CompanyRepository : ICompanyRepository
 
             if (remainingActiveCompanies.Count == 0)
             {
+                long? oldCompanyId = supervisor.CompanyId;
+                string oldStatus = supervisor.Status;
                 supervisor.Status = "INACTIVE";
                 if (clearCompanyIdOnInactivate)
                 {
@@ -298,11 +371,57 @@ public sealed class CompanyRepository : ICompanyRepository
                 {
                     session.RevokedAt = now;
                 }
+
+                if (actorEmployeeId.HasValue)
+                {
+                    db.AuditLogs.Add(new AuditLogEntity
+                    {
+                        EmployeeId = actorEmployeeId.Value,
+                        CompanyId = supervisor.CompanyId,
+                        Module = "USER",
+                        Action = "DEACTIVATE",
+                        TableName = "employees",
+                        RecordId = supervisor.EmployeeId,
+                        OldValues = JsonSerializer.Serialize(new { company_id = oldCompanyId, status = oldStatus }),
+                        NewValues = JsonSerializer.Serialize(new
+                        {
+                            company_id = supervisor.CompanyId,
+                            status = supervisor.Status,
+                            reason = reason ?? (clearCompanyIdOnInactivate ? "company_deleted" : "company_deactivated"),
+                            source_company_id = lostCompanyId,
+                            source_company_name = lostCompanyName
+                        }),
+                        CreatedAt = now
+                    });
+                }
             }
             else if (supervisor.CompanyId == lostCompanyId || supervisor.CompanyId is null)
             {
+                long? oldCompanyId = supervisor.CompanyId;
                 supervisor.CompanyId = remainingActiveCompanies[0].CompanyId;
                 supervisor.UpdatedAt = now;
+
+                if (actorEmployeeId.HasValue)
+                {
+                    db.AuditLogs.Add(new AuditLogEntity
+                    {
+                        EmployeeId = actorEmployeeId.Value,
+                        CompanyId = supervisor.CompanyId,
+                        Module = "USER",
+                        Action = "REASSIGN",
+                        TableName = "employees",
+                        RecordId = supervisor.EmployeeId,
+                        OldValues = JsonSerializer.Serialize(new { company_id = oldCompanyId }),
+                        NewValues = JsonSerializer.Serialize(new
+                        {
+                            company_id = supervisor.CompanyId,
+                            reason = reason ?? (clearCompanyIdOnInactivate ? "company_deleted" : "company_deactivated"),
+                            source_company_id = lostCompanyId,
+                            source_company_name = lostCompanyName
+                        }),
+                        CreatedAt = now
+                    });
+                }
             }
         }
 

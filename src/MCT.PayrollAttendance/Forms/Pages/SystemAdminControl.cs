@@ -241,11 +241,11 @@ public class SystemAdminControl : UserControl
         };
 
         _cboAuditModule = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 135, Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular) };
-        _cboAuditModule.Items.AddRange(["All Modules", "AUTH", "AUTHZ", "COMPANY", "USER", "EMPLOYEE", "ATTENDANCE", "PAYROLL", "PAYSLIP"]);
+        _cboAuditModule.Items.AddRange(["All Modules", "AUTH", "AUTHZ", "COMPANY", "USER", "EMPLOYEE", "ATTENDANCE", "DEDUCTION", "PAYROLL", "PAYROLL_CONFIG", "PAYSLIP"]);
         _cboAuditModule.SelectedIndex = 0;
 
         _cboAuditAction = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 155, Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular) };
-        _cboAuditAction.Items.AddRange(["All Actions", "CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "REASSIGN", "DELETE", "IMPORT", "GENERATE_PAYROLL", "DOWNLOAD_PAYSLIP", "ACCESS_DENIED", "LOGIN_SUCCESS", "LOGIN_FAILED"]);
+        _cboAuditAction.Items.AddRange(["All Actions", "CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "REASSIGN", "DELETE", "RESET", "IMPORT", "GENERATE_PAYROLL", "DOWNLOAD_PAYSLIP", "ACCESS_DENIED", "LOGIN_SUCCESS", "LOGIN_FAILED"]);
         _cboAuditAction.SelectedIndex = 0;
 
         _cboAuditCompany = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160, Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular) };

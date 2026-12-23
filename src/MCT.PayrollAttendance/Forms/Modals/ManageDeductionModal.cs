@@ -54,7 +54,7 @@ public class ManageDeductionModal : BaseModalForm
             Size = new Size(150, 40),
             Margin = new Padding(10, 0, 0, 0)
         };
-        btnSave.Click += (_, _) => Save();
+        btnSave.Click += async (_, _) => await SaveAsync();
 
         var footer = BuildUnifiedFooter(btnCancel, btnSave);
 
@@ -138,7 +138,7 @@ public class ManageDeductionModal : BaseModalForm
         return p;
     }
 
-    private void Save()
+    private async Task SaveAsync()
     {
         _lblError.Text = string.Empty;
         if (_employees.Count == 0)
@@ -170,6 +170,27 @@ public class ManageDeductionModal : BaseModalForm
             string.IsNullOrWhiteSpace(_txtDescription.Text) ? _cmbCategory.SelectedItem : _txtDescription.Text,
             amount,
             balance > 0 ? balance : amount);
+
+        if (AppSession.ActiveCompanyId is long companyId)
+        {
+            var auditRes = await AppServices.Operations.RecordDeductionAddedAsync(
+                AppSession.SessionToken,
+                companyId,
+                CreatedItem.DeductionId,
+                emp.EmployeeId,
+                emp.FullName,
+                category.ToString(),
+                CreatedItem.Description,
+                CreatedItem.AmountPerPeriod,
+                CreatedItem.TotalBalance);
+
+            if (AppServices.HandleAuthorizationFailure(auditRes, this))
+            {
+                DeductionStore.Shared.RemoveDeduction(CreatedItem.DeductionId);
+                CreatedItem = null;
+                return;
+            }
+        }
 
         DialogResult = DialogResult.OK;
         Close();

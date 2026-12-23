@@ -29,6 +29,37 @@ public interface IOperationalAuditService
         string payslipId,
         string format,
         CancellationToken ct = default);
+
+    Task<ServiceResult<bool>> RecordAttendanceUpdatedAsync(
+        string? sessionToken,
+        long companyId,
+        string employeeCode,
+        string employeeName,
+        DateTime date,
+        object? oldValues,
+        object newValues,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<bool>> RecordDeductionAddedAsync(
+        string? sessionToken,
+        long companyId,
+        string deductionId,
+        string employeeCode,
+        string employeeName,
+        string category,
+        string description,
+        decimal amountPerPeriod,
+        decimal totalBalance,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<bool>> RecordPayrollConfigChangedAsync(
+        string? sessionToken,
+        long? companyId,
+        string action,
+        string tableName,
+        object? oldValues,
+        object? newValues,
+        CancellationToken ct = default);
 }
 
 /// <summary>
@@ -146,6 +177,133 @@ public sealed class OperationalAuditService : IOperationalAuditService
                 payslip_id = payslipId,
                 format
             }),
+            CreatedAt = _timeProvider.GetUtcNow()
+        }, ct);
+
+        return ServiceResult<bool>.Ok(true, auth);
+    }
+
+    public async Task<ServiceResult<bool>> RecordAttendanceUpdatedAsync(
+        string? sessionToken,
+        long companyId,
+        string employeeCode,
+        string employeeName,
+        DateTime date,
+        object? oldValues,
+        object newValues,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<bool>.FromAuthorizationFailure(auth);
+        }
+
+        await _auditLogRepository.WriteAsync(new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = companyId,
+            Module = "ATTENDANCE",
+            Action = "UPDATE",
+            TableName = "attendance_logs",
+            RecordId = null,
+            OldValues = oldValues is null ? null : JsonSerializer.Serialize(oldValues),
+            NewValues = JsonSerializer.Serialize(new
+            {
+                employee_code = employeeCode,
+                employee_name = employeeName,
+                date = date.ToString("yyyy-MM-dd"),
+                changes = newValues
+            }),
+            CreatedAt = _timeProvider.GetUtcNow()
+        }, ct);
+
+        return ServiceResult<bool>.Ok(true, auth);
+    }
+
+    public async Task<ServiceResult<bool>> RecordDeductionAddedAsync(
+        string? sessionToken,
+        long companyId,
+        string deductionId,
+        string employeeCode,
+        string employeeName,
+        string category,
+        string description,
+        decimal amountPerPeriod,
+        decimal totalBalance,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageDeductions,
+            targetCompanyId: companyId,
+            ct: ct);
+
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<bool>.FromAuthorizationFailure(auth);
+        }
+
+        await _auditLogRepository.WriteAsync(new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = companyId,
+            Module = "DEDUCTION",
+            Action = "CREATE",
+            TableName = "employee_deductions",
+            RecordId = null,
+            OldValues = null,
+            NewValues = JsonSerializer.Serialize(new
+            {
+                deduction_id = deductionId,
+                employee_code = employeeCode,
+                employee_name = employeeName,
+                category,
+                description,
+                amount_per_period = amountPerPeriod,
+                total_balance = totalBalance
+            }),
+            CreatedAt = _timeProvider.GetUtcNow()
+        }, ct);
+
+        return ServiceResult<bool>.Ok(true, auth);
+    }
+
+    public async Task<ServiceResult<bool>> RecordPayrollConfigChangedAsync(
+        string? sessionToken,
+        long? companyId,
+        string action,
+        string tableName,
+        object? oldValues,
+        object? newValues,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManagePayroll,
+            targetCompanyId: companyId,
+            ct: ct);
+
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<bool>.FromAuthorizationFailure(auth);
+        }
+
+        await _auditLogRepository.WriteAsync(new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = companyId,
+            Module = "PAYROLL_CONFIG",
+            Action = action,
+            TableName = tableName,
+            RecordId = null,
+            OldValues = oldValues is null ? null : JsonSerializer.Serialize(oldValues),
+            NewValues = newValues is null ? null : JsonSerializer.Serialize(newValues),
             CreatedAt = _timeProvider.GetUtcNow()
         }, ct);
 

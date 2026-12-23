@@ -52,7 +52,7 @@ public class EditAttendanceModal : BaseModalForm
             Size = new Size(164, 40),
             Margin = new Padding(10, 0, 0, 0)
         };
-        btnSave.Click += (_, _) => Save();
+        btnSave.Click += async (_, _) => await SaveAsync();
 
         var footer = BuildUnifiedFooter(btnCancel, btnSave);
 
@@ -214,7 +214,7 @@ public class EditAttendanceModal : BaseModalForm
         return false;
     }
 
-    private void Save()
+    private async Task SaveAsync()
     {
         _lblError.Text = string.Empty;
 
@@ -256,6 +256,41 @@ public class EditAttendanceModal : BaseModalForm
             Source = "Manual Adjustment",
             Remarks = _txtRemarks.Text.Trim()
         };
+
+        if (AppSession.ActiveCompanyId is long companyId)
+        {
+            var auditRes = await AppServices.Operations.RecordAttendanceUpdatedAsync(
+                AppSession.SessionToken,
+                companyId,
+                UpdatedRecord.EmployeeId,
+                UpdatedRecord.EmployeeName,
+                UpdatedRecord.Date,
+                new
+                {
+                    am_in = _source.AmIn,
+                    am_out = _source.AmOut,
+                    pm_in = _source.PmIn,
+                    pm_out = _source.PmOut,
+                    status = _source.Status,
+                    location = _source.Location,
+                    remarks = _source.Remarks
+                },
+                new
+                {
+                    am_in = UpdatedRecord.AmIn,
+                    am_out = UpdatedRecord.AmOut,
+                    pm_in = UpdatedRecord.PmIn,
+                    pm_out = UpdatedRecord.PmOut,
+                    status = UpdatedRecord.Status,
+                    location = UpdatedRecord.Location,
+                    remarks = UpdatedRecord.Remarks
+                });
+
+            if (AppServices.HandleAuthorizationFailure(auditRes, this))
+            {
+                return;
+            }
+        }
 
         AttendanceStore.Shared.UpsertRecord(UpdatedRecord);
         DialogResult = DialogResult.OK;

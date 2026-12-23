@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Services;
@@ -23,6 +24,25 @@ static class Program
     static void Main()
     {
         ApplicationConfiguration.Initialize();
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, args) =>
+        {
+            Trace.TraceError($"Unhandled UI exception: {args.Exception}");
+            MessageBox.Show(
+                Form.ActiveForm,
+                "An unexpected error occurred. Please try again or contact your administrator.",
+                "Error",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            if (args.ExceptionObject is Exception ex)
+            {
+                Trace.TraceError($"Unhandled domain exception: {ex}");
+            }
+        };
+
         AntdUI.Localization.DefaultLanguage = "en-US";
         AntdUI.Localization.SetLanguage("en-US");
         AntdUI.Config.Mode = AntdUI.TMode.Light;

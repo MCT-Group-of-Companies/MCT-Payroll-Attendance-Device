@@ -1,3 +1,5 @@
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Modals;
@@ -317,36 +319,47 @@ public class SystemAdminControl : UserControl
 
     private async Task LoadCompaniesAsync()
     {
-        var result = await AppServices.Companies.ListAsync(AppSession.SessionToken, includeInactive: true);
-        if (AppServices.HandleAuthorizationFailure(result, FindForm()))
+        try
         {
-            return;
+            var result = await AppServices.Companies.ListAsync(AppSession.SessionToken, includeInactive: true);
+            if (AppServices.HandleAuthorizationFailure(result, FindForm()))
+            {
+                return;
+            }
+
+            _companies = result.Data ?? [];
+            _cardCompanies.Value = $"{_companies.Count(c => c.IsActive)} / {_companies.Count}";
+
+            _companiesGrid.DataSource = _companies.Select(c => new CompanyRow
+            {
+                Source = c,
+                CompanyName = c.CompanyName,
+                Employees = c.ActiveEmployeeCount.ToString(),
+                Supervisors = c.AssignedSupervisorCount.ToString(),
+                Status = MctTableHelper.CreateStatusTag(c.IsActive ? "Active" : "Inactive"),
+                Action = new AntdUI.CellLink("manage", "Manage")
+            }).ToList();
+
+            // Refresh audit company filter dropdown
+            object? previousSelection = _cboAuditCompany.SelectedItem;
+            _cboAuditCompany.Items.Clear();
+            _cboAuditCompany.Items.Add("All Companies");
+            foreach (var c in _companies)
+            {
+                _cboAuditCompany.Items.Add(c.CompanyName);
+            }
+            _cboAuditCompany.SelectedItem = previousSelection is not null && _cboAuditCompany.Items.Contains(previousSelection)
+                ? previousSelection
+                : "All Companies";
         }
-
-        _companies = result.Data ?? [];
-        _cardCompanies.Value = $"{_companies.Count(c => c.IsActive)} / {_companies.Count}";
-
-        _companiesGrid.DataSource = _companies.Select(c => new CompanyRow
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or DbUpdateException)
         {
-            Source = c,
-            CompanyName = c.CompanyName,
-            Employees = c.ActiveEmployeeCount.ToString(),
-            Supervisors = c.AssignedSupervisorCount.ToString(),
-            Status = MctTableHelper.CreateStatusTag(c.IsActive ? "Active" : "Inactive"),
-            Action = new AntdUI.CellLink("manage", "Manage")
-        }).ToList();
-
-        // Refresh audit company filter dropdown
-        object? previousSelection = _cboAuditCompany.SelectedItem;
-        _cboAuditCompany.Items.Clear();
-        _cboAuditCompany.Items.Add("All Companies");
-        foreach (var c in _companies)
-        {
-            _cboAuditCompany.Items.Add(c.CompanyName);
+            ShowTransientDatabaseError("load companies");
         }
-        _cboAuditCompany.SelectedItem = previousSelection is not null && _cboAuditCompany.Items.Contains(previousSelection)
-            ? previousSelection
-            : "All Companies";
+        catch (Exception)
+        {
+            ShowFriendlyError("Unable to load companies right now. Please try again.");
+        }
     }
 
     private async Task LoadUsersAsync()
@@ -422,11 +435,18 @@ public class SystemAdminControl : UserControl
 
     private async Task CreateCompanyAsync()
     {
-        using var modal = new CompanyEditorModal();
-        if (modal.ShowDialog(FindForm()) != DialogResult.OK) return;
+        using var modal = new CompanyEditorModal(
+            onSubmitAsync: (name, isActive) =>
+                AppServices.Companies.CreateAsync(AppSession.SessionToken, name, isActive));
 
-        var result = await AppServices.Companies.CreateAsync(AppSession.SessionToken, modal.CompanyNameValue, modal.IsActiveValue);
-        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        DialogResult dialogResult = modal.ShowDialog(FindForm());
+        if (dialogResult == DialogResult.Abort && modal.LastResult is not null)
+        {
+            AppServices.HandleAuthorizationFailure(modal.LastResult, FindForm());
+            return;
+        }
+
+        if (dialogResult == DialogResult.OK)
         {
             await RefreshAllAsync();
         }
@@ -434,11 +454,19 @@ public class SystemAdminControl : UserControl
 
     private async Task EditCompanyAsync(CompanyDto company)
     {
-        using var modal = new CompanyEditorModal(company);
-        if (modal.ShowDialog(FindForm()) != DialogResult.OK) return;
+        using var modal = new CompanyEditorModal(
+            company,
+            onSubmitAsync: (name, _) =>
+                AppServices.Companies.UpdateAsync(AppSession.SessionToken, company.CompanyId, name));
 
-        var result = await AppServices.Companies.UpdateAsync(AppSession.SessionToken, company.CompanyId, modal.CompanyNameValue);
-        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        DialogResult dialogResult = modal.ShowDialog(FindForm());
+        if (dialogResult == DialogResult.Abort && modal.LastResult is not null)
+        {
+            AppServices.HandleAuthorizationFailure(modal.LastResult, FindForm());
+            return;
+        }
+
+        if (dialogResult == DialogResult.OK)
         {
             await RefreshAllAsync();
         }
@@ -456,35 +484,65 @@ public class SystemAdminControl : UserControl
             return;
         }
 
-        var result = await AppServices.Companies.SetActiveAsync(AppSession.SessionToken, company.CompanyId, nextActive);
-        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        try
         {
-            await RefreshAllAsync();
+            var result = await AppServices.Companies.SetActiveAsync(AppSession.SessionToken, company.CompanyId, nextActive);
+            if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+            {
+                await RefreshAllAsync();
+            }
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or DbUpdateException)
+        {
+            ShowTransientDatabaseError(nextActive ? "reactivate the company" : "deactivate the company");
+        }
+        catch (Exception)
+        {
+            ShowFriendlyError($"Unable to {(nextActive ? "reactivate" : "deactivate")} the company right now. Please try again.");
         }
     }
 
     private async Task DeleteCompanyAsync(CompanyDto company)
     {
-        if (!ConfirmModal.Show(
-            FindForm(),
-            "Permanently Delete Company",
-            $"Permanently delete '{company.CompanyName}'? All payroll and attendance records for this company will be permanently deleted, employees will be marked INACTIVE, and supervisors with no remaining active companies will be inactivated and logged out.",
-            confirmText: "Delete Permanently",
-            isDestructive: true))
+        using var modal = new DeleteCompanyConfirmModal(
+            company,
+            () => AppServices.Companies.DeleteAsync(AppSession.SessionToken, company.CompanyId));
+
+        DialogResult dialogResult = modal.ShowDialog(FindForm());
+        if (dialogResult == DialogResult.Abort && modal.LastResult is not null)
         {
+            AppServices.HandleAuthorizationFailure(modal.LastResult, FindForm());
             return;
         }
 
-        var result = await AppServices.Companies.DeleteAsync(AppSession.SessionToken, company.CompanyId);
-        if (!AppServices.HandleAuthorizationFailure(result, FindForm()) && result.Data is not null)
+        if (dialogResult == DialogResult.OK && modal.LastResult?.Data is { } deleted)
         {
             MessageBox.Show(
                 FindForm(),
-                $"Deleted '{result.Data.CompanyName}'. Inactivated {result.Data.InactivatedEmployeesCount} employee(s) and {result.Data.InactivatedSupervisorsCount} supervisor(s).",
+                $"Deleted '{deleted.CompanyName}'. Inactivated {deleted.InactivatedEmployeesCount} employee(s) and {deleted.InactivatedSupervisorsCount} supervisor(s).",
                 "Company Deleted",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
             await RefreshAllAsync();
+        }
+    }
+
+    private void ShowTransientDatabaseError(string actionDescription)
+    {
+        ShowFriendlyError($"Unable to {actionDescription} due to a temporary database connection issue. Please try again.");
+    }
+
+    private void ShowFriendlyError(string message)
+    {
+        var owner = FindForm();
+        if (owner is not null && !owner.IsDisposed)
+        {
+            MessageBox.Show(
+                owner,
+                message,
+                "Notice",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
         }
     }
 

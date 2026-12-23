@@ -7,6 +7,7 @@
 | Feature | Status | Spec |
 |---|---|---|
 | Role based authorization and multi company access control | in-progress | [0003](../specs/0003-role-based-authorization/index.md) |
+| Company management | in-progress | [0004](../specs/0004-company-management/index.md) |
 
 ---
 
@@ -26,6 +27,25 @@
   - [x] WinForms UI wiring (`MainForm`, `AppSidebar`, `AppHeader` company switcher, `SystemAdminControl` audit logs, Supervisor operational screens and `.xlsx` import scoping), legacy JSON store removal, and unit tests (AC-3, AC-8, AC-9, AC-10)
 - [ ] Verify it: /check verify role-based-authorization
 - [ ] Test it: /test role-based-authorization
+
+---
+
+## Company management (in-progress)
+
+**Spec:** [0004](../specs/0004-company-management/index.md) · code in `src/MCT.PayrollAttendance/Data/Repositories/CompanyRepository.cs`, `src/MCT.PayrollAttendance/Services/Admin/`, `src/MCT.PayrollAttendance/Forms/Validation/CompanyFormValidator.cs`, `src/MCT.PayrollAttendance/Forms/Modals/`, `src/MCT.PayrollAttendance/Forms/Pages/SystemAdminControl.cs`
+
+**Intent:** Separate company management across repository, validator, service, and modal layers while hardening rename, deactivation/reactivation, and permanent deletion with Admin only authorization, PostgreSQL row locking, and typed delete confirmation.
+
+**Done when:** Admins can safely rename, deactivate, reactivate, and permanently delete companies with inline modal feedback and exact name delete confirmation, non Admins are denied and audited, and unit tests cover all acceptance criteria.
+
+- [x] Design it (spec)
+- [x] Build it: /develop company-management
+  - [x] Case insensitive unique index migration and `ICompanyRepository` / `CompanyRepository` with `FOR UPDATE` row locking (AC-1, AC-4, AC-5, AC-6)
+  - [x] Frontend and backend validators (`CompanyFormValidator`, `CompanyValidator`) with control character and length checks (AC-1, AC-3)
+  - [x] Refactored `CompanyService` with Admin only `AuthorizationService`, transaction ordering, no op guards, `CompanyId == null` fix, and `audit_logs` (AC-2, AC-4, AC-5, AC-6)
+  - [x] Upgraded `CompanyEditorModal`, `DeleteCompanyConfirmModal`, `SystemAdminControl` error handling/refresh, and SQLite unit tests (AC-7, AC-8)
+- [ ] Verify it: /check verify company-management
+- [ ] Test it: /test company-management
 
 ## Deferred
 

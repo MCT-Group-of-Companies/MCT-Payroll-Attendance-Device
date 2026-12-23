@@ -27,7 +27,7 @@ public sealed class EmployeeRepository
             .Include(e => e.Company)
             .Include(e => e.Salary)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
-            .Where(e => e.Role == AuthRepository.RoleEmployee);
+            .AsQueryable();
 
         if (companyId.HasValue)
         {
@@ -49,7 +49,7 @@ public sealed class EmployeeRepository
             .Include(e => e.Company)
             .Include(e => e.Salary)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
-            .FirstOrDefaultAsync(e => e.Role == AuthRepository.RoleEmployee && e.EmployeeCode == employeeCode, ct);
+            .FirstOrDefaultAsync(e => e.EmployeeCode == employeeCode, ct);
 
         return entity is null ? null : MapToRecord(entity);
     }

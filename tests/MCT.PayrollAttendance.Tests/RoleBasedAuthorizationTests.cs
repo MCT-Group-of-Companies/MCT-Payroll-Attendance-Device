@@ -374,6 +374,30 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
         Assert.True(slipAudit.IsSuccess);
     }
 
+    [Fact]
+    public async Task EmployeeList_IncludesAdminAndSupervisorEmployees()
+    {
+        var (admin, adminToken) = await SeedAdminAndLoginAsync();
+        var compA = (await _companyService.CreateAsync(adminToken, "Company A")).Data!;
+
+        var sup = (await _userService.CreateAsync(adminToken, new CreateUserRequest(
+            "SUP-001", "Sup One", "sup1@mct.local", "SUPERVISOR", [compA.CompanyId]))).Data!;
+
+        var emp = (await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest(
+            compA.CompanyId, "EMP-001", "Regular Worker", null, "MONTHLY", 25000m, "ACTIVE"))).Data!;
+
+        var listRes = await _employeeService.ListAsync(adminToken);
+        Assert.True(listRes.IsSuccess);
+        Assert.Equal(3, listRes.Data!.Count);
+        Assert.Contains(listRes.Data, e => e.EmployeeId == admin.EmployeeId);
+        Assert.Contains(listRes.Data, e => e.EmployeeId == sup.EmployeeId);
+        Assert.Contains(listRes.Data, e => e.EmployeeId == emp.EmployeeId);
+
+        var supProfileRes = await _employeeService.GetProfileAsync(adminToken, sup.EmployeeId);
+        Assert.True(supProfileRes.IsSuccess);
+        Assert.Equal(sup.EmployeeId, supProfileRes.Data!.Employee.EmployeeId);
+    }
+
     private async Task<AuthResult> LoginSupervisorAsync(string email, string tempPassword = "SupPass123!")
     {
         var initial = await _authService.LoginAsync(new LoginRequest(email, tempPassword));

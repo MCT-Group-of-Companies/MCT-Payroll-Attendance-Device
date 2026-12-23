@@ -171,17 +171,21 @@ public sealed class EmployeeService : IEmployeeService
         IQueryable<EmployeeEntity> query = db.Employees
             .AsNoTracking()
             .Include(e => e.Company)
-            .Include(e => e.Salary)
-            .Where(e => e.Role == AuthRepository.RoleEmployee);
+            .Include(e => e.Salary);
 
         if (auth.Actor.IsSupervisor)
         {
             long scopedCompanyId = companyIdFilter!.Value;
-            query = query.Where(e => e.CompanyId == scopedCompanyId);
+            query = query.Where(e =>
+                e.CompanyId == scopedCompanyId
+                || e.EmployeeCompanies.Any(ec => ec.CompanyId == scopedCompanyId));
         }
         else if (companyIdFilter.HasValue)
         {
-            query = query.Where(e => e.CompanyId == companyIdFilter.Value);
+            long targetCompanyId = companyIdFilter.Value;
+            query = query.Where(e =>
+                e.CompanyId == targetCompanyId
+                || e.EmployeeCompanies.Any(ec => ec.CompanyId == targetCompanyId));
         }
 
         var list = await query
@@ -230,14 +234,17 @@ public sealed class EmployeeService : IEmployeeService
             .Include(e => e.Company)
             .Include(e => e.Salary)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
-            .FirstOrDefaultAsync(e => e.EmployeeId == employeeId && e.Role == AuthRepository.RoleEmployee, ct);
+            .Include(e => e.EmployeeCompanies)
+            .FirstOrDefaultAsync(e => e.EmployeeId == employeeId, ct);
 
         if (employeeEntity is null)
         {
             return ServiceResult<EmployeeProfileDto>.Fail(ServiceErrorCode.NotFound, "Employee record not found.");
         }
 
-        if (auth.Actor.IsSupervisor && employeeEntity.CompanyId != activeCompanyId)
+        if (auth.Actor.IsSupervisor
+            && employeeEntity.CompanyId != activeCompanyId
+            && !employeeEntity.EmployeeCompanies.Any(ec => ec.CompanyId == activeCompanyId))
         {
             return ServiceResult<EmployeeProfileDto>.Fail(
                 ServiceErrorCode.Forbidden,
@@ -318,11 +325,12 @@ public sealed class EmployeeService : IEmployeeService
 
         decimal grossMonthly = dto.BasicSalary + dto.ActiveAllowances;
         decimal taxable = Math.Max(0m, grossMonthly - sss - philHealth - pagIbig);
-        var taxBrackets = await db.TaxBrackets
+        var taxBrackets = (await db.TaxBrackets
             .AsNoTracking()
             .Where(t => t.PayBasis == "MONTHLY" && t.EffectiveFrom <= today && (t.EffectiveTo == null || t.EffectiveTo >= today))
+            .ToListAsync(ct))
             .OrderBy(t => t.BracketFrom)
-            .ToListAsync(ct);
+            .ToList();
 
         decimal estimatedTax = ComputeTax(taxBrackets, taxable);
 

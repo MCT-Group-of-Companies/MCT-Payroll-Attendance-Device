@@ -30,7 +30,7 @@ public sealed class AuthenticationService : IAuthenticationService
     private readonly IAuthRepository _authRepository;
     private readonly ISessionRepository _sessionRepository;
     private readonly IAuditLogRepository _auditLogRepository;
-    private readonly IPasswordResetTokenRepository? _passwordResetTokenRepository;
+    private readonly ISupabaseAuthClient _supabaseAuthClient;
     private readonly TimeProvider _timeProvider;
     private readonly AuthSecurityOptions _options;
 
@@ -40,12 +40,12 @@ public sealed class AuthenticationService : IAuthenticationService
         IAuditLogRepository auditLogRepository,
         TimeProvider? timeProvider = null,
         AuthSecurityOptions? options = null,
-        IPasswordResetTokenRepository? passwordResetTokenRepository = null)
+        ISupabaseAuthClient? supabaseAuthClient = null)
     {
         _authRepository = authRepository ?? throw new ArgumentNullException(nameof(authRepository));
         _sessionRepository = sessionRepository ?? throw new ArgumentNullException(nameof(sessionRepository));
         _auditLogRepository = auditLogRepository ?? throw new ArgumentNullException(nameof(auditLogRepository));
-        _passwordResetTokenRepository = passwordResetTokenRepository;
+        _supabaseAuthClient = supabaseAuthClient ?? new SupabaseAuthClient();
         _timeProvider = timeProvider ?? TimeProvider.System;
         _options = options ?? new AuthSecurityOptions();
     }
@@ -71,8 +71,6 @@ public sealed class AuthenticationService : IAuthenticationService
 
             if (employee is null || !AuthRepository.IsEligibleForLogin(employee))
             {
-                await Task.Run(() => PasswordHasher.VerifyDummyPassword(password), ct);
-
                 await TryWriteAuditAsync(new AuditLogEntity
                 {
                     EmployeeId = employee?.EmployeeId,
@@ -93,13 +91,25 @@ public sealed class AuthenticationService : IAuthenticationService
                 return BuildLockoutResult(employee.LockedUntil.Value, now);
             }
 
-            (bool passwordValid, bool needsRehash) = await Task.Run(() =>
-            {
-                bool matched = PasswordHasher.VerifyPassword(password, employee.PasswordHash!, out bool rehash);
-                return (matched, rehash);
-            }, ct);
+            SupabaseSignInResult signIn = await _supabaseAuthClient.SignInWithPasswordAsync(
+                normalizedEmail,
+                password,
+                ct);
 
-            if (!passwordValid)
+            if (signIn.IsServiceUnavailable)
+            {
+                return AuthResult.DatabaseUnavailable(
+                    string.IsNullOrWhiteSpace(signIn.ErrorMessage)
+                        ? DatabaseUnavailableMessage
+                        : signIn.ErrorMessage);
+            }
+
+            bool identityMismatch = signIn.Succeeded
+                && employee.AuthUserId.HasValue
+                && signIn.AuthUserId.HasValue
+                && employee.AuthUserId.Value != signIn.AuthUserId.Value;
+
+            if (!signIn.Succeeded || identityMismatch)
             {
                 FailedAttemptUpdateResult attempt = await _authRepository.RecordFailedAttemptAsync(
                     employee.EmployeeId,
@@ -136,23 +146,19 @@ public sealed class AuthenticationService : IAuthenticationService
                     Action = "LOGIN_FAILED",
                     TableName = "employees",
                     RecordId = employee.EmployeeId,
-                    NewValues = $"{{\"failed_attempts\":{attempt.FailedAttempts}}}",
+                    NewValues = identityMismatch
+                        ? "{\"reason\":\"auth_user_id_mismatch\"}"
+                        : $"{{\"failed_attempts\":{attempt.FailedAttempts}}}",
                     CreatedAt = now
                 }, ct);
 
                 return AuthResult.InvalidCredentials(InvalidCredentialsMessage);
             }
 
-            string? upgradedHash = null;
-            if (needsRehash)
-            {
-                upgradedHash = await Task.Run(() => PasswordHasher.HashPassword(password), ct);
-            }
-
             bool recordedSuccess = await _authRepository.RecordSuccessfulLoginAsync(
                 employee.EmployeeId,
                 now,
-                upgradedHash,
+                signIn.AuthUserId,
                 ct);
 
             if (!recordedSuccess)
@@ -221,7 +227,7 @@ public sealed class AuthenticationService : IAuthenticationService
                 assignedCompanyIds,
                 assignedCompanies);
 
-            return AuthResult.Success(user, rawToken);
+            return AuthResult.Success(user, rawToken, signIn.AccessToken);
         }
         catch (Exception ex) when (IsDatabaseOrConfigException(ex))
         {
@@ -315,11 +321,6 @@ public sealed class AuthenticationService : IAuthenticationService
 
         await _sessionRepository.DeleteAllForEmployeeAsync(session.EmployeeId, ct);
 
-        if (_passwordResetTokenRepository is not null)
-        {
-            await _passwordResetTokenRepository.DeleteAllForEmployeeAsync(session.EmployeeId, ct);
-        }
-
         await TryCleanupStaleTokensAsync(now, ct);
 
         if (!wasNotRevoked)
@@ -411,10 +412,6 @@ public sealed class AuthenticationService : IAuthenticationService
         try
         {
             await _sessionRepository.DeleteExpiredOrRevokedAsync(now, ct);
-            if (_passwordResetTokenRepository is not null)
-            {
-                await _passwordResetTokenRepository.DeleteExpiredOrRevokedAsync(now, ct);
-            }
         }
         catch
         {

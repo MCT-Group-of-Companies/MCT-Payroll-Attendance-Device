@@ -91,45 +91,6 @@ public class AuthValidatorsAndCryptoTests
     }
 
     [Fact]
-    public void PasswordHasher_Uses600kIterationsAndSignalsRehashFor100k()
-    {
-        string hash600k = PasswordHasher.HashPassword("PayrollAdmin#2026");
-        Assert.StartsWith("pbkdf2$600000$", hash600k, StringComparison.Ordinal);
-
-        Assert.True(PasswordHasher.VerifyPassword("PayrollAdmin#2026", hash600k, out bool needsRehash600k));
-        Assert.False(needsRehash600k);
-
-        Assert.False(PasswordHasher.VerifyPassword("WrongPassword!", hash600k, out bool needsRehashWrong));
-        Assert.False(needsRehashWrong);
-
-        // Legacy 100k PBKDF2 verifies and requests transparent upgrade to 600k
-        string hash100k = PasswordHasher.HashPasswordWithIterations("PayrollAdmin#2026", 100_000);
-        Assert.StartsWith("pbkdf2$100000$", hash100k, StringComparison.Ordinal);
-        Assert.True(PasswordHasher.VerifyPassword("PayrollAdmin#2026", hash100k, out bool needsRehash100k));
-        Assert.True(needsRehash100k);
-    }
-
-    [Fact]
-    public void PasswordHasher_RejectsLegacyUnsaltedSha256AndMalformedHashes()
-    {
-        string unsaltedSha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("PayrollAdmin#2026")));
-        Assert.False(PasswordHasher.VerifyPassword("PayrollAdmin#2026", unsaltedSha256, out _));
-
-        // Out-of-bounds iterations
-        string lowIter = $"pbkdf2$50000${Convert.ToBase64String(new byte[16])}${Convert.ToBase64String(new byte[32])}";
-        string highIter = $"pbkdf2$2500000${Convert.ToBase64String(new byte[16])}${Convert.ToBase64String(new byte[32])}";
-        Assert.False(PasswordHasher.VerifyPassword("PayrollAdmin#2026", lowIter, out _));
-        Assert.False(PasswordHasher.VerifyPassword("PayrollAdmin#2026", highIter, out _));
-
-        // Malformed Base64 safely returns false (no uncaught FormatException)
-        Assert.False(PasswordHasher.VerifyPassword("PayrollAdmin#2026", "pbkdf2$600000$!!!notbase64!!!$!!!notbase64!!!", out _));
-
-        // Wrong salt/hash length
-        string badLen = $"pbkdf2$600000${Convert.ToBase64String(new byte[8])}${Convert.ToBase64String(new byte[16])}";
-        Assert.False(PasswordHasher.VerifyPassword("PayrollAdmin#2026", badLen, out _));
-    }
-
-    [Fact]
     public void TokenGenerator_GeneratesUniqueBase64UrlTokensAnd64CharSha256Hex()
     {
         string t1 = TokenGenerator.GenerateToken();

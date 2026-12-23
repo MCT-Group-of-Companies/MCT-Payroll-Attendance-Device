@@ -22,6 +22,7 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
     private readonly AuthRepository _authRepo;
     private readonly SessionRepository _sessionRepo;
     private readonly AuditLogRepository _auditRepo;
+    private readonly FakeSupabaseAuthClient _supabaseAuth;
     private readonly AuthenticationService _authService;
     private readonly AuthorizationService _authzService;
     private readonly CompanyService _companyService;
@@ -50,10 +51,11 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
         _authRepo = new AuthRepository(CreateContext);
         _sessionRepo = new SessionRepository(CreateContext);
         _auditRepo = new AuditLogRepository(CreateContext);
-        _authService = new AuthenticationService(_authRepo, _sessionRepo, _auditRepo, _clock);
+        _supabaseAuth = new FakeSupabaseAuthClient();
+        _authService = new AuthenticationService(_authRepo, _sessionRepo, _auditRepo, _clock, new AuthSecurityOptions(), _supabaseAuth);
         _authzService = new AuthorizationService(CreateContext, _auditRepo, _clock);
         _companyService = new CompanyService(_authzService, CreateContext, _clock);
-        _userService = new UserAccountService(_authzService, CreateContext, _clock);
+        _userService = new UserAccountService(_authzService, CreateContext, _clock, _supabaseAuth, () => "fake-admin-jwt");
         _employeeService = new EmployeeService(_authzService, CreateContext, _auditRepo, _clock);
         _auditQueryService = new AuditLogQueryService(_authzService, CreateContext);
         _attendanceService = new AttendanceImportService(_authzService, CreateContext, _clock);
@@ -69,6 +71,7 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
         string password = "AdminPassword123!",
         string code = "ADM-001")
     {
+        Guid authId = _supabaseAuth.Register(email, password);
         await using var db = CreateContext();
         var admin = new EmployeeEntity
         {
@@ -78,7 +81,7 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
             EmployeeEmail = email,
             Status = "ACTIVE",
             Role = AuthRepository.RoleAdmin,
-            PasswordHash = PasswordHasher.HashPassword(password),
+            AuthUserId = authId,
             CreatedAt = _clock.GetUtcNow(),
             UpdatedAt = _clock.GetUtcNow()
         };

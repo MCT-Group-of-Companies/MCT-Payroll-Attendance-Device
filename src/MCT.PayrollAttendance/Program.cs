@@ -14,7 +14,7 @@ static class Program
             new AuditLogRepository(),
             TimeProvider.System,
             new AuthSecurityOptions(),
-            new PasswordResetTokenRepository());
+            new SupabaseAuthClient());
 
     /// <summary>
     ///  The main entry point for the application.

@@ -35,32 +35,3 @@ public class AuthSessionEntity
 
     public EmployeeEntity Employee { get; set; } = null!;
 }
-
-[Table("password_reset_tokens")]
-public class PasswordResetTokenEntity
-{
-    [Key]
-    [Column("token_id")]
-    public long TokenId { get; set; }
-
-    [Column("employee_id")]
-    public long EmployeeId { get; set; }
-
-    [Required, MaxLength(64)]
-    [Column("token_hash")]
-    public string TokenHash { get; set; } = string.Empty;
-
-    [Column("created_at")]
-    public DateTimeOffset CreatedAt { get; set; }
-
-    [Column("expires_at")]
-    public DateTimeOffset ExpiresAt { get; set; }
-
-    [Column("used_at")]
-    public DateTimeOffset? UsedAt { get; set; }
-
-    [Column("revoked_at")]
-    public DateTimeOffset? RevokedAt { get; set; }
-
-    public EmployeeEntity Employee { get; set; } = null!;
-}

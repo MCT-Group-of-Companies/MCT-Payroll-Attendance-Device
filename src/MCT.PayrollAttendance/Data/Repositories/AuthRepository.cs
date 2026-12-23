@@ -40,7 +40,7 @@ public interface IAuthRepository
     Task<bool> RecordSuccessfulLoginAsync(
         long employeeId,
         DateTimeOffset now,
-        string? upgradedPasswordHash = null,
+        Guid? authUserId = null,
         CancellationToken ct = default);
 }
 
@@ -212,7 +212,7 @@ public sealed class AuthRepository : IAuthRepository
     public async Task<bool> RecordSuccessfulLoginAsync(
         long employeeId,
         DateTimeOffset now,
-        string? upgradedPasswordHash = null,
+        Guid? authUserId = null,
         CancellationToken ct = default)
     {
         await using var db = _contextFactory();
@@ -227,7 +227,7 @@ public sealed class AuthRepository : IAuthRepository
                     .SetProperty(e => e.LockedUntil, (DateTimeOffset?)null)
                     .SetProperty(e => e.LastLoginAt, now)
                     .SetProperty(e => e.UpdatedAt, now)
-                    .SetProperty(e => e.PasswordHash, e => upgradedPasswordHash ?? e.PasswordHash),
+                    .SetProperty(e => e.AuthUserId, e => e.AuthUserId ?? authUserId),
                     ct);
 
             return affected > 0;
@@ -244,9 +244,9 @@ public sealed class AuthRepository : IAuthRepository
         employee.LockedUntil = null;
         employee.LastLoginAt = now;
         employee.UpdatedAt = now;
-        if (!string.IsNullOrEmpty(upgradedPasswordHash))
+        if (!employee.AuthUserId.HasValue && authUserId.HasValue)
         {
-            employee.PasswordHash = upgradedPasswordHash;
+            employee.AuthUserId = authUserId;
         }
 
         await db.SaveChangesAsync(ct);
@@ -263,10 +263,9 @@ public sealed class AuthRepository : IAuthRepository
         bool isActive = string.Equals(employee.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase);
         bool isAdmin = string.Equals(employee.Role, RoleAdmin, StringComparison.OrdinalIgnoreCase);
         bool isSupervisor = string.Equals(employee.Role, RoleSupervisor, StringComparison.OrdinalIgnoreCase);
-        bool hasCredentials = !string.IsNullOrWhiteSpace(employee.EmployeeEmail)
-            && !string.IsNullOrWhiteSpace(employee.PasswordHash);
+        bool hasEmail = !string.IsNullOrWhiteSpace(employee.EmployeeEmail);
 
-        if (!isActive || (!isAdmin && !isSupervisor) || !hasCredentials)
+        if (!isActive || (!isAdmin && !isSupervisor) || !hasEmail)
         {
             return false;
         }

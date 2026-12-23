@@ -77,15 +77,21 @@ public sealed class UserAccountService : IUserAccountService
     private readonly IAuthorizationService _authorizationService;
     private readonly Func<PayrollDbContext> _contextFactory;
     private readonly TimeProvider _timeProvider;
+    private readonly ISupabaseAuthClient _supabaseAuthClient;
+    private readonly Func<string?> _accessTokenProvider;
 
     public UserAccountService(
         IAuthorizationService authorizationService,
         Func<PayrollDbContext>? contextFactory = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        ISupabaseAuthClient? supabaseAuthClient = null,
+        Func<string?>? accessTokenProvider = null)
     {
         _authorizationService = authorizationService ?? throw new ArgumentNullException(nameof(authorizationService));
         _contextFactory = contextFactory ?? DbContextFactory.Create;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _supabaseAuthClient = supabaseAuthClient ?? new SupabaseAuthClient();
+        _accessTokenProvider = accessTokenProvider ?? (() => AppSession.SupabaseAccessToken);
     }
 
     public async Task<ServiceResult<IReadOnlyList<UserAccountDto>>> ListAsync(
@@ -207,26 +213,43 @@ public sealed class UserAccountService : IUserAccountService
             ? "INACTIVE"
             : (request.IsActive ? "ACTIVE" : "INACTIVE");
 
-        string passwordHash = await Task.Run(() => PasswordHasher.HashPassword(request.Password), ct);
+        string adminAccessToken = _accessTokenProvider() ?? string.Empty;
+        ServiceResult<Guid> authCreate = await _supabaseAuthClient.CreateUserAsync(
+            adminAccessToken,
+            email,
+            request.Password,
+            role,
+            fullName,
+            status == "ACTIVE",
+            ct);
 
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-
-        var entity = new EmployeeEntity
+        if (!authCreate.IsSuccess)
         {
-            CompanyId = homeCompanyId,
-            EmployeeCode = employeeCode,
-            EmployeeName = fullName,
-            EmployeeEmail = email,
-            Status = status,
-            Role = role,
-            PasswordHash = passwordHash,
-            FailedLoginAttempts = 0,
-            CreatedAt = now,
-            UpdatedAt = now
-        };
+            return ServiceResult<UserAccountDto>.Fail(authCreate.ErrorCode, authCreate.Message);
+        }
 
-        db.Employees.Add(entity);
-        await db.SaveChangesAsync(ct);
+        Guid authUserId = authCreate.Data;
+
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+            var entity = new EmployeeEntity
+            {
+                CompanyId = homeCompanyId,
+                EmployeeCode = employeeCode,
+                EmployeeName = fullName,
+                EmployeeEmail = email,
+                Status = status,
+                Role = role,
+                AuthUserId = authUserId,
+                FailedLoginAttempts = 0,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+
+            db.Employees.Add(entity);
+            await db.SaveChangesAsync(ct);
 
         if (role == AuthRepository.RoleSupervisor && assignedActiveCompanies.Count > 0)
         {
@@ -282,10 +305,24 @@ public sealed class UserAccountService : IUserAccountService
             });
         }
 
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
 
-        return ServiceResult<UserAccountDto>.Ok(await LoadDtoAsync(db, entity.EmployeeId, ct), auth);
+            return ServiceResult<UserAccountDto>.Ok(await LoadDtoAsync(db, entity.EmployeeId, ct), auth);
+        }
+        catch
+        {
+            try
+            {
+                await _supabaseAuthClient.DeleteUserAsync(adminAccessToken, authUserId, CancellationToken.None);
+            }
+            catch
+            {
+                // Best-effort cleanup of orphaned Supabase Auth user.
+            }
+
+            throw;
+        }
     }
 
     public async Task<ServiceResult<UserAccountDto>> UpdateAsync(
@@ -439,9 +476,50 @@ public sealed class UserAccountService : IUserAccountService
         }
 
         bool passwordChanged = !string.IsNullOrEmpty(request.NewPassword);
+        bool identityOrStatusChanged =
+            !string.Equals(entity.EmployeeEmail, email, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(entity.EmployeeName, fullName, StringComparison.Ordinal)
+            || !string.Equals(entity.Role, targetRole, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(entity.Status, newStatus, StringComparison.OrdinalIgnoreCase);
+
+        if (entity.AuthUserId.HasValue && (passwordChanged || identityOrStatusChanged))
+        {
+            ServiceResult<bool> authUpdate = await _supabaseAuthClient.UpdateUserAsync(
+                _accessTokenProvider() ?? string.Empty,
+                entity.AuthUserId.Value,
+                email,
+                passwordChanged ? request.NewPassword : null,
+                targetRole,
+                fullName,
+                newStatus == "ACTIVE",
+                ct);
+
+            if (!authUpdate.IsSuccess)
+            {
+                return ServiceResult<UserAccountDto>.Fail(authUpdate.ErrorCode, authUpdate.Message);
+            }
+        }
+        else if (!entity.AuthUserId.HasValue && passwordChanged)
+        {
+            ServiceResult<Guid> authCreate = await _supabaseAuthClient.CreateUserAsync(
+                _accessTokenProvider() ?? string.Empty,
+                email,
+                request.NewPassword!,
+                targetRole,
+                fullName,
+                newStatus == "ACTIVE",
+                ct);
+
+            if (!authCreate.IsSuccess)
+            {
+                return ServiceResult<UserAccountDto>.Fail(authCreate.ErrorCode, authCreate.Message);
+            }
+
+            entity.AuthUserId = authCreate.Data;
+        }
+
         if (passwordChanged)
         {
-            entity.PasswordHash = await Task.Run(() => PasswordHasher.HashPassword(request.NewPassword!), ct);
             entity.FailedLoginAttempts = 0;
             entity.LockedUntil = null;
         }
@@ -597,7 +675,27 @@ public sealed class UserAccountService : IUserAccountService
         }
 
         string oldStatus = entity.Status;
-        entity.Status = isActive ? "ACTIVE" : "INACTIVE";
+        string newStatus = isActive ? "ACTIVE" : "INACTIVE";
+
+        if (entity.AuthUserId.HasValue && !string.Equals(oldStatus, newStatus, StringComparison.OrdinalIgnoreCase))
+        {
+            ServiceResult<bool> authUpdate = await _supabaseAuthClient.UpdateUserAsync(
+                _accessTokenProvider() ?? string.Empty,
+                entity.AuthUserId.Value,
+                email: null,
+                password: null,
+                role: null,
+                fullName: null,
+                isActive: isActive,
+                ct: ct);
+
+            if (!authUpdate.IsSuccess)
+            {
+                return ServiceResult<UserAccountDto>.Fail(authUpdate.ErrorCode, authUpdate.Message);
+            }
+        }
+
+        entity.Status = newStatus;
         entity.UpdatedAt = now;
 
         if (!isActive)
@@ -688,6 +786,7 @@ public sealed class UserAccountService : IUserAccountService
         });
 
         long? companyId = entity.CompanyId;
+        Guid? authUserId = entity.AuthUserId;
         db.Employees.Remove(entity);
         await db.SaveChangesAsync(ct);
 
@@ -705,6 +804,20 @@ public sealed class UserAccountService : IUserAccountService
         });
 
         await db.SaveChangesAsync(ct);
+
+        if (authUserId.HasValue)
+        {
+            ServiceResult<bool> authDelete = await _supabaseAuthClient.DeleteUserAsync(
+                _accessTokenProvider() ?? string.Empty,
+                authUserId.Value,
+                ct);
+
+            if (!authDelete.IsSuccess)
+            {
+                return ServiceResult<bool>.Fail(authDelete.ErrorCode, authDelete.Message);
+            }
+        }
+
         await tx.CommitAsync(ct);
 
         return ServiceResult<bool>.Ok(true, auth);

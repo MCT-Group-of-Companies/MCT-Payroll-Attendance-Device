@@ -209,6 +209,7 @@ public static class AttendanceCsvImportService
             || rawStatus.Equals("On Leave", StringComparison.OrdinalIgnoreCase);
 
         int lateMinutes = 0;
+        int undertimeMinutes = 0;
         int overtimeMinutes = 0;
         double workedHours = 0;
         string status;
@@ -224,30 +225,13 @@ public static class AttendanceCsvImportService
         }
         else
         {
-            workedHours = ComputeWorkedHours(amIn, amOut, pmIn, pmOut);
+            (workedHours, lateMinutes, undertimeMinutes, overtimeMinutes, status) =
+                ComputeMetricsForTimes(amIn, amOut, pmIn, pmOut, schedule);
 
-            var amGraceCutoff = schedule.AmStart.Add(TimeSpan.FromMinutes(schedule.GracePeriodMinutes));
-            var pmGraceCutoff = schedule.PmStart.Add(TimeSpan.FromMinutes(schedule.GracePeriodMinutes));
-
-            if (amIn is not null && amIn.Value > amGraceCutoff)
-            {
-                lateMinutes = (int)Math.Round((amIn.Value - schedule.AmStart).TotalMinutes);
-            }
-            else if (amIn is null && pmIn is not null && pmIn.Value > pmGraceCutoff)
-            {
-                lateMinutes = (int)Math.Round((pmIn.Value - schedule.PmStart).TotalMinutes);
-            }
-
-            if (pmOut is not null && pmOut.Value > schedule.PmEnd)
-            {
-                overtimeMinutes = (int)Math.Round((pmOut.Value - schedule.PmEnd).TotalMinutes);
-            }
-            else if (colMap.ContainsKey("overtime"))
+            if (overtimeMinutes == 0 && colMap.ContainsKey("overtime"))
             {
                 overtimeMinutes = ParseOvertimeMinutes(GetField(fields, colMap, "overtime"));
             }
-
-            status = lateMinutes > 0 ? "Late" : "Early";
         }
 
         return new AttendanceRecord(
@@ -266,7 +250,51 @@ public static class AttendanceCsvImportService
             WorkedHours: Math.Round(workedHours, 2),
             Location: location,
             Status: status,
-            Source: "Biometrics CSV");
+            Source: "Biometrics CSV",
+            UndertimeMinutes: undertimeMinutes);
+    }
+
+    public static (double WorkedHours, int LateMinutes, int UndertimeMinutes, int OvertimeMinutes, string SuggestedStatus)
+        ComputeMetricsForTimes(
+            TimeSpan? amIn,
+            TimeSpan? amOut,
+            TimeSpan? pmIn,
+            TimeSpan? pmOut,
+            ShiftScheduleConfig schedule)
+    {
+        double workedHours = ComputeWorkedHours(amIn, amOut, pmIn, pmOut);
+        int lateMinutes = 0;
+        int undertimeMinutes = 0;
+        int overtimeMinutes = 0;
+
+        var amGraceCutoff = schedule.AmStart.Add(TimeSpan.FromMinutes(schedule.GracePeriodMinutes));
+        var pmGraceCutoff = schedule.PmStart.Add(TimeSpan.FromMinutes(schedule.GracePeriodMinutes));
+
+        if (amIn is not null && amIn.Value > amGraceCutoff)
+        {
+            lateMinutes = (int)Math.Round((amIn.Value - schedule.AmStart).TotalMinutes);
+        }
+        else if (amIn is null && pmIn is not null && pmIn.Value > pmGraceCutoff)
+        {
+            lateMinutes = (int)Math.Round((pmIn.Value - schedule.PmStart).TotalMinutes);
+        }
+
+        if (amOut is not null && amOut.Value < schedule.AmEnd)
+        {
+            undertimeMinutes += (int)Math.Round((schedule.AmEnd - amOut.Value).TotalMinutes);
+        }
+        if (pmOut is not null && pmOut.Value < schedule.PmEnd)
+        {
+            undertimeMinutes += (int)Math.Round((schedule.PmEnd - pmOut.Value).TotalMinutes);
+        }
+
+        if (pmOut is not null && pmOut.Value > schedule.PmEnd)
+        {
+            overtimeMinutes = (int)Math.Round((pmOut.Value - schedule.PmEnd).TotalMinutes);
+        }
+
+        string status = lateMinutes > 0 ? "Late" : "Early";
+        return (Math.Round(workedHours, 2), lateMinutes, undertimeMinutes, overtimeMinutes, status);
     }
 
     private static double ComputeWorkedHours(TimeSpan? amIn, TimeSpan? amOut, TimeSpan? pmIn, TimeSpan? pmOut)

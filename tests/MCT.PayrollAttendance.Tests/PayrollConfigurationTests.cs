@@ -23,6 +23,7 @@ public sealed class PayrollConfigurationTests : IDisposable
     private readonly SqliteConnection _connection = new("Data Source=:memory:");
     private readonly DbContextOptions<PayrollDbContext> _options;
     private readonly FixedClock _clock = new();
+    private readonly FakeSupabaseAuthClient _supabaseAuth = new();
     private readonly AuthenticationService _auth;
     private readonly AuthorizationService _authz;
     private readonly CompanyService _companies;
@@ -49,10 +50,10 @@ public sealed class PayrollConfigurationTests : IDisposable
         }
 
         var audit = new AuditLogRepository(NewDb);
-        _auth = new AuthenticationService(new AuthRepository(NewDb), new SessionRepository(NewDb), audit, _clock);
+        _auth = new AuthenticationService(new AuthRepository(NewDb), new SessionRepository(NewDb), audit, _clock, new AuthSecurityOptions(), _supabaseAuth);
         _authz = new AuthorizationService(NewDb, audit, _clock);
         _companies = new CompanyService(_authz, NewDb, _clock);
-        _users = new UserAccountService(_authz, NewDb, _clock);
+        _users = new UserAccountService(_authz, NewDb, _clock, _supabaseAuth, () => "fake-admin-jwt");
         _employees = new EmployeeService(_authz, NewDb, audit, _clock);
         _config = new PayrollConfigurationService(_authz, NewDb, _clock);
         _payroll = new PayrollComputationService(_config, _employees, new AttendanceImportService(_authz, NewDb, _clock));
@@ -80,6 +81,7 @@ public sealed class PayrollConfigurationTests : IDisposable
 
     private async Task<World> SeedAsync()
     {
+        Guid authId = _supabaseAuth.Register("admin@mct.local", "Password123!");
         await using (var db = NewDb())
         {
             db.Employees.Add(new EmployeeEntity
@@ -88,7 +90,7 @@ public sealed class PayrollConfigurationTests : IDisposable
                 EmployeeName = "Admin",
                 EmployeeEmail = "admin@mct.local",
                 Role = AuthRepository.RoleAdmin,
-                PasswordHash = PasswordHasher.HashPassword("Password123!")
+                AuthUserId = authId
             });
             await db.SaveChangesAsync();
         }

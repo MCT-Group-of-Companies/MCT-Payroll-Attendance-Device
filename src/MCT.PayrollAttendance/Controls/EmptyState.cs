@@ -24,27 +24,32 @@ public class EmptyState : UserControl
         var centerStack = new TableLayoutPanel
         {
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 1,
             RowCount = 4,
             BackColor = Color.Transparent
         };
-        centerStack.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 360f));
+        centerStack.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 420f));
+        centerStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        centerStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        centerStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        centerStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var iconCanvas = new Panel
         {
-            Size = new Size(360, 64),
+            Size = new Size(420, 64),
             BackColor = Color.Transparent
         };
         iconCanvas.Paint += (_, e) =>
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            var circle = new Rectangle(152, 4, 56, 56);
+            var circle = new Rectangle(182, 4, 56, 56);
             using var bgBrush = new SolidBrush(AppTheme.Colors.SurfaceMuted);
             e.Graphics.FillEllipse(bgBrush, circle);
 
             using var pen = new Pen(AppTheme.Colors.TextMuted, 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-            e.Graphics.DrawEllipse(pen, 169, 20, 16, 16);
-            e.Graphics.DrawLine(pen, 182, 33, 190, 41);
+            e.Graphics.DrawEllipse(pen, 199, 20, 16, 16);
+            e.Graphics.DrawLine(pen, 212, 33, 220, 41);
         };
 
         _lblTitle = new Label
@@ -53,8 +58,8 @@ public class EmptyState : UserControl
             Font = AppTheme.Typography.Heading(),
             ForeColor = AppTheme.Colors.TextDark,
             UseCompatibleTextRendering = true,
-            Dock = DockStyle.Fill,
-            Height = 32,
+            AutoSize = false,
+            Size = new Size(420, 34),
             TextAlign = ContentAlignment.MiddleCenter
         };
 
@@ -64,14 +69,16 @@ public class EmptyState : UserControl
             Font = AppTheme.Typography.Body(),
             ForeColor = AppTheme.Colors.TextMuted,
             UseCompatibleTextRendering = true,
-            Dock = DockStyle.Fill,
-            Height = 40,
+            AutoSize = true,
+            MinimumSize = new Size(420, 34),
+            MaximumSize = new Size(420, 0),
+            Padding = new Padding(8, 2, 8, 12),
             TextAlign = ContentAlignment.TopCenter
         };
 
         var btnHost = new Panel
         {
-            Size = new Size(360, 44),
+            Size = new Size(420, 46),
             BackColor = Color.Transparent
         };
         _btnAction = new AppButton
@@ -79,7 +86,7 @@ public class EmptyState : UserControl
             Variant = AppButtonVariant.SecondaryOutline,
             Text = "Reset filters",
             Size = new Size(140, 36),
-            Location = new Point(110, 4)
+            Location = new Point(140, 4)
         };
         _btnAction.Click += (_, _) => ActionClicked?.Invoke(this, EventArgs.Empty);
         btnHost.Controls.Add(_btnAction);

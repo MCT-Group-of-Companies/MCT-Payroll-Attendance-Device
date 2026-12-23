@@ -259,7 +259,6 @@ public sealed class EmployeeService : IEmployeeService
             Department = string.IsNullOrWhiteSpace(request.Department) ? null : request.Department.Trim(),
             Status = status,
             Role = AuthRepository.RoleEmployee,
-            PasswordHash = null,
             FailedLoginAttempts = 0,
             CreatedAt = now,
             UpdatedAt = now

@@ -129,6 +129,7 @@ public class PaginationBar : UserControl
         _visibleCount = Math.Max(0, visibleCount);
         _totalCount = Math.Max(0, totalCount);
         _lblSummary.Text = $"Showing {_visibleCount} of {_totalCount} {entityLabel}";
+        Visible = _totalCount > 0;
         UpdateState();
     }
 
@@ -153,6 +154,10 @@ public class PaginationBar : UserControl
 
     private void UpdateState()
     {
+        bool showPager = _totalCount > 0 && _totalPages > 1;
+        _btnPrev.Visible = showPager;
+        _btnPage.Visible = showPager;
+        _btnNext.Visible = showPager;
         _btnPage.Text = _currentPage.ToString();
         _btnPrev.Enabled = _currentPage > 1;
         _btnNext.Enabled = _currentPage < _totalPages;

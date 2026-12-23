@@ -2,6 +2,7 @@ using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Services.Admin;
 using MCT.PayrollAttendance.Services.Attendance;
 using MCT.PayrollAttendance.Services.Auth;
+using MCT.PayrollAttendance.Services.Email;
 using MCT.PayrollAttendance.Services.Employees;
 using MCT.PayrollAttendance.Services.Operations;
 using MCT.PayrollAttendance.Services.Payroll;
@@ -20,6 +21,7 @@ public static class AppServices
     public static IAuditLogQueryService AuditLogs { get; private set; } = new AuditLogQueryService(Authorization);
     public static IAttendanceImportService Attendance { get; private set; } = new AttendanceImportService(Authorization);
     public static IOperationalAuditService Operations { get; private set; } = new OperationalAuditService(Authorization);
+    public static IEmailService Email { get; private set; } = new SupabaseEmailService();
 
     public static IPayrollConfigurationService Configuration { get; private set; } = new PayrollConfigurationService(Authorization);
     public static IPayrollComputationService PayrollComputation { get; private set; } = new PayrollComputationService(Configuration, Employees, Attendance);
@@ -37,6 +39,7 @@ public static class AppServices
         AuditLogs = new AuditLogQueryService(Authorization);
         Attendance = new AttendanceImportService(Authorization);
         Operations = new OperationalAuditService(Authorization, auditRepo);
+        Email = new SupabaseEmailService();
         Configuration = new PayrollConfigurationService(Authorization);
         PayrollComputation = new PayrollComputationService(Configuration, Employees, Attendance);
     }

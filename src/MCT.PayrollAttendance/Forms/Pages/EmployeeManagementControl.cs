@@ -88,11 +88,21 @@ public class EmployeeManagementControl : UserControl
         };
         btnExport.Click += (_, _) => ShowExportMenu(btnExport);
 
+        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36);
+
         actionBar.Resize += (_, _) =>
         {
             btnExport.Location = new Point(actionBar.Width - btnExport.Width, 4);
             btnAdd.Location = new Point(btnExport.Left - 10 - btnAdd.Width, 4);
+            if (supCompanyFilter is not null)
+            {
+                supCompanyFilter.Location = new Point(Math.Max(0, btnAdd.Left - 10 - supCompanyFilter.Width), 4);
+            }
         };
+        if (supCompanyFilter is not null)
+        {
+            actionBar.Controls.Add(supCompanyFilter);
+        }
         actionBar.Controls.Add(btnAdd);
         actionBar.Controls.Add(btnExport);
 

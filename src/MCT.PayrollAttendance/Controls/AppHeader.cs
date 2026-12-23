@@ -14,35 +14,27 @@ public class AppHeader : UserControl
     private readonly Label _lblClock;
     private readonly Label _lblDate;
     private readonly Label _lblSystem;
-    private readonly Panel _companySwitcherHost;
-    private readonly Label _lblCompanyPrefix;
-    private readonly ComboBox _cboActiveCompany;
+    private readonly TableLayoutPanel _layout;
     private readonly System.Windows.Forms.Timer _clockTimer;
-
-    private IReadOnlyList<AssignedCompanyInfo> _companies = [];
-    private bool _suppressCompanyEvent;
-
-    public event EventHandler<long>? ActiveCompanySelected;
 
     public AppHeader()
     {
         DoubleBuffered = true;
         Dock = DockStyle.Top;
-        Height = 136;
+        Height = 140;
         BackColor = AppTheme.Colors.SurfaceWhite;
         Padding = new Padding(AppTheme.Spacing.PagePadding, 14, AppTheme.Spacing.PagePadding, 8);
 
-        var layout = new TableLayoutPanel
+        _layout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 3,
+            ColumnCount = 2,
             RowCount = 1,
             BackColor = AppTheme.Colors.SurfaceWhite
         };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 22f));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28f));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        _layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        _layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 290f));
+        _layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         var leftPanel = new TableLayoutPanel
         {
@@ -50,76 +42,40 @@ public class AppHeader : UserControl
             ColumnCount = 1,
             RowCount = 2,
             BackColor = AppTheme.Colors.SurfaceWhite,
-            Margin = new Padding(0)
+            Margin = new Padding(0, 0, 12, 0)
         };
         leftPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        leftPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        leftPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        leftPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 52f));
+        leftPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 32f));
 
         _lblPageTitle = new Label
         {
             Text = "Dashboard",
-            Font = AppTheme.Typography.CreateFont(28f, FontStyle.Bold),
+            Font = AppTheme.Typography.CreateFont(26f, FontStyle.Bold),
             ForeColor = AppTheme.Colors.Primary,
             UseCompatibleTextRendering = true,
-            AutoSize = true,
-            Margin = new Padding(0, 0, 0, 2)
+            AutoSize = false,
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = new Padding(0)
         };
 
         _lblPageSubtitle = new Label
         {
             Text = "Workforce overview, attendance pulse, and payroll status.",
-            Font = AppTheme.Typography.CreateFont(12.5f, FontStyle.Regular),
+            Font = AppTheme.Typography.CreateFont(11.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextMuted,
             UseCompatibleTextRendering = true,
-            AutoSize = true,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.TopLeft,
             Margin = new Padding(2, 0, 0, 0)
         };
 
         leftPanel.Controls.Add(_lblPageTitle, 0, 0);
         leftPanel.Controls.Add(_lblPageSubtitle, 0, 1);
-
-        _companySwitcherHost = new Panel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            Padding = new Padding(8, 16, 8, 8),
-            Visible = false
-        };
-
-        _lblCompanyPrefix = new Label
-        {
-            Text = "ACTIVE COMPANY",
-            Font = AppTheme.Typography.CreateFont(8.5f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.TextSecondary,
-            AutoSize = true,
-            Location = new Point(8, 12)
-        };
-
-        _cboActiveCompany = new ComboBox
-        {
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.TextDark,
-            BackColor = AppTheme.Colors.SurfaceMuted,
-            FlatStyle = FlatStyle.Flat,
-            Location = new Point(8, 32),
-            Width = 220,
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
-        };
-        _cboActiveCompany.SelectedIndexChanged += (_, _) =>
-        {
-            if (_suppressCompanyEvent || _cboActiveCompany.SelectedIndex < 0 || _cboActiveCompany.SelectedIndex >= _companies.Count)
-            {
-                return;
-            }
-
-            long selectedId = _companies[_cboActiveCompany.SelectedIndex].CompanyId;
-            ActiveCompanySelected?.Invoke(this, selectedId);
-        };
-
-        _companySwitcherHost.Controls.Add(_lblCompanyPrefix);
-        _companySwitcherHost.Controls.Add(_cboActiveCompany);
 
         var rightPanel = new TableLayoutPanel
         {
@@ -160,6 +116,8 @@ public class AppHeader : UserControl
             Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
+            AutoSize = false,
+            AutoEllipsis = true,
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleRight
         };
@@ -168,10 +126,9 @@ public class AppHeader : UserControl
         rightPanel.Controls.Add(_lblDate, 0, 1);
         rightPanel.Controls.Add(_lblSystem, 0, 2);
 
-        layout.Controls.Add(leftPanel, 0, 0);
-        layout.Controls.Add(_companySwitcherHost, 1, 0);
-        layout.Controls.Add(rightPanel, 2, 0);
-        Controls.Add(layout);
+        _layout.Controls.Add(leftPanel, 0, 0);
+        _layout.Controls.Add(rightPanel, 1, 0);
+        Controls.Add(_layout);
 
         _clockTimer = new System.Windows.Forms.Timer { Interval = 5000 };
         _clockTimer.Tick += (_, _) =>
@@ -198,54 +155,12 @@ public class AppHeader : UserControl
         if (user is null)
         {
             _lblSystem.Text = "MCT Payroll Management System";
-            _companySwitcherHost.Visible = false;
             return;
         }
 
-        if (user.IsAdmin)
-        {
-            _lblSystem.Text = $"{user.FullName} · System Admin";
-            _companySwitcherHost.Visible = false;
-            _companies = [];
-            return;
-        }
-
-        var list = (assignedCompanies ?? user.AssignedCompanies ?? [])
-            .DistinctBy(c => c.CompanyId)
-            .OrderBy(c => c.CompanyName, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        _companies = list;
-        _companySwitcherHost.Visible = list.Count > 0;
-
-        _suppressCompanyEvent = true;
-        try
-        {
-            _cboActiveCompany.Items.Clear();
-            int selectedIndex = 0;
-            for (int i = 0; i < list.Count; i++)
-            {
-                _cboActiveCompany.Items.Add(list[i].CompanyName);
-                if (activeCompanyId.HasValue && list[i].CompanyId == activeCompanyId.Value)
-                {
-                    selectedIndex = i;
-                }
-            }
-
-            if (_cboActiveCompany.Items.Count > 0)
-            {
-                _cboActiveCompany.SelectedIndex = selectedIndex;
-            }
-        }
-        finally
-        {
-            _suppressCompanyEvent = false;
-        }
-
-        string activeName = list.FirstOrDefault(c => c.CompanyId == activeCompanyId)?.CompanyName
-            ?? list.FirstOrDefault()?.CompanyName
-            ?? "No Active Company";
-        _lblSystem.Text = $"{user.FullName} · Supervisor ({activeName})";
+        _lblSystem.Text = user.IsAdmin
+            ? $"{user.FullName} · System Admin"
+            : $"{user.FullName} · Supervisor";
     }
 
     protected override void Dispose(bool disposing)

@@ -30,13 +30,14 @@ public class PayslipManagementControl : UserControl
         public bool IsSelected { get; set; }
     }
 
-    private static readonly PayPeriodDefinition[] Periods =
-    [
-        new("May 1 – May 15, 2025", "2025-05A", "May 15, 2025", "Pending"),
-        new("Apr 16 – Apr 30, 2025", "2025-04B", "Apr 30, 2025", "Released"),
-        new("Apr 1 – Apr 15, 2025", "2025-04A", "Apr 15, 2025", "Released"),
-        new("Mar 16 – Mar 31, 2025", "2025-03B", "Mar 31, 2025", "Released")
-    ];
+    private static PayPeriodDefinition[] GetPeriods() =>
+        PayrollConfigStore.Shared.GetPeriods()
+            .Select(p => new PayPeriodDefinition(
+                p.Label,
+                p.PeriodId,
+                p.PayDate.ToString("MMM d, yyyy"),
+                p.Status == "Open" ? "Pending" : "Released"))
+            .ToArray();
 
     private sealed class PayslipTableRow
     {
@@ -68,7 +69,7 @@ public class PayslipManagementControl : UserControl
     private readonly SectionCard _previewCard;
     private readonly Panel _previewBody;
 
-    private string _selectedPeriod = Periods[0].Label;
+    private string _selectedPeriod = GetPeriods().FirstOrDefault()?.Label ?? "May 1 – May 15, 2025";
     private string _selectedCompany = "All Companies";
     private string _selectedStatus = "All Status";
     private int _currentPage = 1;
@@ -97,7 +98,7 @@ public class PayslipManagementControl : UserControl
             Size = new Size(220, 40),
             Location = new Point(AppTheme.Spacing.PagePadding, 0)
         };
-        _periodFilter.SetItems(Periods.Select(p => p.Label).ToArray(), _selectedPeriod);
+        _periodFilter.SetItems(GetPeriods().Select(p => p.Label).ToArray(), _selectedPeriod);
         _periodFilter.SelectedItemChanged += (_, val) =>
         {
             _selectedPeriod = val;
@@ -148,6 +149,11 @@ public class PayslipManagementControl : UserControl
         };
         btnRelease.Click += (_, _) => ReleasePayslips();
 
+        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36);
+        if (supCompanyFilter is not null)
+        {
+            actionFlow.Controls.Add(supCompanyFilter);
+        }
         actionFlow.Controls.Add(btnPrint);
         actionFlow.Controls.Add(btnExport);
         actionFlow.Controls.Add(btnRelease);
@@ -188,7 +194,7 @@ public class PayslipManagementControl : UserControl
             Padding = new Padding(AppTheme.Spacing.PagePadding, 4, AppTheme.Spacing.PagePadding, 10)
         };
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 168f));
+        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0f));
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 148f + AppTheme.Spacing.PagePadding));
 
         _searchInput = new SearchInput
@@ -230,11 +236,11 @@ public class PayslipManagementControl : UserControl
         _grid = MctTableHelper.CreateTable(rowHeight: 42, headerHeight: 38);
         _grid.Columns =
         [
-            new AntdUI.ColumnCheck("Select") { Width = "7%" },
-            new AntdUI.Column("PayslipId", "ID", AntdUI.ColumnAlign.Left) { Width = "20%", Ellipsis = true },
+            new AntdUI.ColumnCheck("Select") { Width = "8%" },
+            new AntdUI.Column("PayslipId", "ID", AntdUI.ColumnAlign.Left) { Width = "22%", Ellipsis = true },
             new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
-            new AntdUI.Column("NetPay", "NET", AntdUI.ColumnAlign.Left) { Width = "16%", Ellipsis = true },
-            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "14%" }
+            new AntdUI.Column("NetPay", "NET PAY", AntdUI.ColumnAlign.Left) { Width = "18%", Ellipsis = true },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "16%" }
         ];
 
         _grid.CheckedOverallChanged += (_, e) =>
@@ -317,7 +323,7 @@ public class PayslipManagementControl : UserControl
             .Where(e => e.Status.Equals("Active", StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        foreach (var period in Periods)
+        foreach (var period in GetPeriods())
         {
             var list = new List<PayslipItem>(activeEmployees.Count);
             for (int i = 0; i < activeEmployees.Count; i++)

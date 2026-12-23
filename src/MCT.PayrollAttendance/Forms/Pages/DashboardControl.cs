@@ -86,6 +86,22 @@ public class DashboardControl : UserControl
         root.Controls.Add(BuildRecentActivitySection(), 0, 2);
 
         Controls.Add(root);
+        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36);
+        if (supCompanyFilter is not null)
+        {
+            var topFilterBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 44,
+                BackColor = AppTheme.Colors.SurfaceWhite,
+                Padding = new Padding(0, 0, 0, 6)
+            };
+            supCompanyFilter.Dock = DockStyle.Right;
+            supCompanyFilter.Margin = new Padding(0);
+            topFilterBar.Controls.Add(supCompanyFilter);
+            Controls.Add(topFilterBar);
+            root.Top = 54;
+        }
         Resize += (_, _) =>
         {
             int scrollW = VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0;

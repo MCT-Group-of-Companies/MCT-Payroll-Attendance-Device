@@ -29,13 +29,17 @@ public sealed record AuthResult(
     AuthFailureReason FailureReason,
     string Message,
     IReadOnlyDictionary<string, string> FieldErrors,
-    DateTimeOffset? LockedUntil = null)
+    DateTimeOffset? LockedUntil = null,
+    string? SupabaseAccessToken = null)
 {
     private static readonly IReadOnlyDictionary<string, string> EmptyErrors =
         new Dictionary<string, string>(StringComparer.Ordinal);
 
-    public static AuthResult Success(AuthenticatedUser user, string sessionToken) =>
-        new(true, user, sessionToken, AuthFailureReason.None, string.Empty, EmptyErrors);
+    public static AuthResult Success(
+        AuthenticatedUser user,
+        string sessionToken,
+        string? supabaseAccessToken = null) =>
+        new(true, user, sessionToken, AuthFailureReason.None, string.Empty, EmptyErrors, null, supabaseAccessToken);
 
     public static AuthResult ValidationFailed(IReadOnlyDictionary<string, string> fieldErrors, string? message = null) =>
         new(false, null, null, AuthFailureReason.ValidationFailed,

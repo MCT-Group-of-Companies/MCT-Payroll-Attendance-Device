@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Data.Repositories;
-using MCT.PayrollAttendance.Utils;
 
 namespace MCT.PayrollAttendance.Data;
 
@@ -10,17 +9,15 @@ namespace MCT.PayrollAttendance.Data;
 /// </summary>
 public static class DatabaseSeeder
 {
-    public const int MinPasswordLength = 8;
-    public const int MaxPasswordLength = 128;
-
     /// <summary>
     /// Ensures the initial ADMIN employee, default company, and employee_companies link exist
-    /// (idempotent by case-insensitive employee_email or employee_code), and upgrades existing 100k PBKDF2 hashes to 600k.
+    /// (idempotent by case-insensitive employee_email or employee_code).
+    /// Authentication credentials live in Supabase Auth (auth.users).
     /// </summary>
     public static async Task<EmployeeEntity> SeedAdminAsync(
         string fullName,
         string email,
-        string password,
+        Guid? authUserId = null,
         string companyName = "MCT",
         string employeeCode = "ADMIN-001",
         Func<PayrollDbContext>? contextFactory = null,
@@ -34,16 +31,6 @@ public static class DatabaseSeeder
         if (string.IsNullOrWhiteSpace(email))
         {
             throw new ArgumentException("Admin email address is required.", nameof(email));
-        }
-
-        if (string.IsNullOrEmpty(password)
-            || password.Length < MinPasswordLength
-            || password.Length > MaxPasswordLength
-            || password.Any(char.IsControl))
-        {
-            throw new ArgumentException(
-                $"Admin password must be between {MinPasswordLength} and {MaxPasswordLength} characters and contain no control characters.",
-                nameof(password));
         }
 
         contextFactory ??= DbContextFactory.Create;
@@ -66,11 +53,9 @@ public static class DatabaseSeeder
         {
             bool changed = false;
 
-            if (!string.IsNullOrWhiteSpace(existing.PasswordHash)
-                && PasswordHasher.VerifyPassword(password, existing.PasswordHash, out bool needsRehash)
-                && needsRehash)
+            if (authUserId.HasValue && existing.AuthUserId != authUserId)
             {
-                existing.PasswordHash = PasswordHasher.HashPassword(password);
+                existing.AuthUserId = authUserId;
                 existing.UpdatedAt = DateTimeOffset.UtcNow;
                 changed = true;
             }
@@ -130,7 +115,7 @@ public static class DatabaseSeeder
             EmployeeEmail = normalizedEmail,
             Status = "ACTIVE",
             Role = AuthRepository.RoleAdmin,
-            PasswordHash = PasswordHasher.HashPassword(password),
+            AuthUserId = authUserId,
             FailedLoginAttempts = 0,
             LockedUntil = null,
             CreatedAt = now,

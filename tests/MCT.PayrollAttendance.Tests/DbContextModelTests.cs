@@ -19,13 +19,13 @@ public class DbContextModelTests
     }
 
     [Fact]
-    public void PayrollDbContext_Builds24EntitySchemaWithAuthTablesAndEmailOnlyEmployees()
+    public void PayrollDbContext_Builds23EntitySchemaWithSupabaseAuthLinkAndNoPasswordHash()
     {
         using var db = CreateDesignTimeContext();
         var entityTypes = db.Model.GetEntityTypes().ToList();
         var tableNames = entityTypes.Select(e => e.GetTableName()).ToHashSet(StringComparer.Ordinal);
 
-        Assert.Equal(24, entityTypes.Count);
+        Assert.Equal(23, entityTypes.Count);
 
         // Dropped tables must not exist
         Assert.DoesNotContain("users", tableNames);
@@ -33,24 +33,25 @@ public class DbContextModelTests
         Assert.DoesNotContain("roles", tableNames);
         Assert.DoesNotContain("permissions", tableNames);
         Assert.DoesNotContain("role_permissions", tableNames);
+        Assert.DoesNotContain("password_reset_tokens", tableNames);
 
         // Core and auth tables must exist
         Assert.Contains("companies", tableNames);
         Assert.Contains("employees", tableNames);
         Assert.Contains("employee_companies", tableNames);
         Assert.Contains("auth_sessions", tableNames);
-        Assert.Contains("password_reset_tokens", tableNames);
         Assert.Contains("attendance", tableNames);
         Assert.Contains("payrolls", tableNames);
         Assert.Contains("audit_logs", tableNames);
 
-        // Employees dropped username and added failed_login_attempts + locked_until
+        // Employees dropped password_hash and added auth_user_id
         var employeesEntity = entityTypes.Single(e => e.GetTableName() == "employees");
         var employeeColumns = employeesEntity.GetProperties().Select(p => p.GetColumnName()).ToHashSet(StringComparer.Ordinal);
         Assert.DoesNotContain("username", employeeColumns);
+        Assert.DoesNotContain("password_hash", employeeColumns);
         Assert.Contains("employee_email", employeeColumns);
         Assert.Contains("role", employeeColumns);
-        Assert.Contains("password_hash", employeeColumns);
+        Assert.Contains("auth_user_id", employeeColumns);
         Assert.Contains("failed_login_attempts", employeeColumns);
         Assert.Contains("locked_until", employeeColumns);
         Assert.Contains("last_login_at", employeeColumns);
@@ -67,17 +68,6 @@ public class DbContextModelTests
         Assert.Contains("expires_at", sessionColumns);
         Assert.Contains("revoked_at", sessionColumns);
 
-        // password_reset_tokens columns
-        var resetTokensEntity = entityTypes.Single(e => e.GetTableName() == "password_reset_tokens");
-        var resetColumns = resetTokensEntity.GetProperties().Select(p => p.GetColumnName()).ToHashSet(StringComparer.Ordinal);
-        Assert.Contains("token_id", resetColumns);
-        Assert.Contains("employee_id", resetColumns);
-        Assert.Contains("token_hash", resetColumns);
-        Assert.Contains("created_at", resetColumns);
-        Assert.Contains("expires_at", resetColumns);
-        Assert.Contains("used_at", resetColumns);
-        Assert.Contains("revoked_at", resetColumns);
-
         // audit_logs renamed user_id -> employee_id
         var auditLogsEntity = entityTypes.Single(e => e.GetTableName() == "audit_logs");
         var auditColumns = auditLogsEntity.GetProperties().Select(p => p.GetColumnName()).ToHashSet(StringComparer.Ordinal);
@@ -93,7 +83,7 @@ public class DbContextModelTests
     }
 
     [Fact]
-    public void PayrollDbContext_All19EmployeeForeignKeysTargetEmployeesWithExpectedDeleteBehaviorsAndNoShadowFks()
+    public void PayrollDbContext_All18EmployeeForeignKeysTargetEmployeesWithExpectedDeleteBehaviorsAndNoShadowFks()
     {
         using var db = CreateDesignTimeContext();
         var entityTypes = db.Model.GetEntityTypes().ToList();
@@ -106,7 +96,7 @@ public class DbContextModelTests
             .ToList();
         Assert.Empty(shadowProperties);
 
-        // Verify all 19 foreign keys pointing to employees(employee_id)
+        // Verify all 18 foreign keys pointing to employees(employee_id)
         var employeeFks = entityTypes
             .SelectMany(e => e.GetForeignKeys())
             .Where(fk => fk.PrincipalEntityType.GetTableName() == "employees")
@@ -132,7 +122,6 @@ public class DbContextModelTests
             ("employee_deductions", "created_by", "employee_id", DeleteBehavior.SetNull),
             ("employee_deductions", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("employee_salaries", "employee_id", "employee_id", DeleteBehavior.Cascade),
-            ("password_reset_tokens", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("payroll_adjustments", "created_by", "employee_id", DeleteBehavior.SetNull),
             ("payroll_adjustments", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("payroll_details", "employee_id", "employee_id", DeleteBehavior.Cascade),
@@ -142,7 +131,7 @@ public class DbContextModelTests
             ("payrolls", "distributed_by", "employee_id", DeleteBehavior.SetNull),
         };
 
-        Assert.Equal(19, employeeFks.Count);
+        Assert.Equal(18, employeeFks.Count);
         Assert.Equal(expectedEmployeeFks, employeeFks);
 
         // Verify employees.company_id is nullable and ON DELETE SET NULL, and audit_logs.company_id is ON DELETE SET NULL.
@@ -205,11 +194,10 @@ public class DbContextModelTests
         Assert.True(sessionTokenIndex.IsUnique);
         Assert.Contains(sessionsEntity.GetIndexes(), i => i.GetDatabaseName() == "ix_auth_sessions_employee_active");
 
-        var resetTokensEntity = designTimeModel.FindEntityType(typeof(PasswordResetTokenEntity))!;
-        var resetTokenIndex = resetTokensEntity.GetIndexes()
-            .Single(i => i.GetDatabaseName() == "ux_password_reset_tokens_token_hash");
-        Assert.True(resetTokenIndex.IsUnique);
-        Assert.Contains(resetTokensEntity.GetIndexes(), i => i.GetDatabaseName() == "ix_password_reset_tokens_employee_expires");
+        var employeeEntity = designTimeModel.FindEntityType(typeof(EmployeeEntity))!;
+        var authUserIndex = employeeEntity.GetIndexes()
+            .Single(i => i.GetDatabaseName() == "ux_employees_auth_user_id");
+        Assert.True(authUserIndex.IsUnique);
 
         var auditLogsEntity = designTimeModel.FindEntityType(typeof(AuditLogEntity))!;
         var auditEmployeeIndex = auditLogsEntity.GetIndexes()
@@ -220,23 +208,20 @@ public class DbContextModelTests
     }
 
     [Theory]
-    [InlineData("ACTIVE", "ADMIN", "admin@mct.local", "hash", false, true)]
-    [InlineData("ACTIVE", "SUPERVISOR", "sup1@mct.local", "hash", true, true)]
-    [InlineData("ACTIVE", "SUPERVISOR", "sup2@mct.local", "hash", false, false)]
-    [InlineData("ACTIVE", "EMPLOYEE", "emp1@mct.local", "hash", true, false)]
-    [InlineData("ACTIVE", "EMPLOYEE", null, null, false, false)]
-    [InlineData("INACTIVE", "ADMIN", "admin@mct.local", "hash", true, false)]
-    [InlineData("RESIGNED", "SUPERVISOR", "sup1@mct.local", "hash", true, false)]
-    [InlineData("TERMINATED", "ADMIN", "admin@mct.local", "hash", true, false)]
-    [InlineData("ACTIVE", "ADMIN", null, "hash", true, false)]
-    [InlineData("ACTIVE", "ADMIN", "   ", "hash", true, false)]
-    [InlineData("ACTIVE", "SUPERVISOR", "sup1@mct.local", null, true, false)]
-    [InlineData("ACTIVE", "SUPERVISOR", "sup1@mct.local", "   ", true, false)]
-    public void AuthRepository_IsEligibleForLogin_EnforcesStatusRoleAndEmailCredentials(
+    [InlineData("ACTIVE", "ADMIN", "admin@mct.local", false, true)]
+    [InlineData("ACTIVE", "SUPERVISOR", "sup1@mct.local", true, true)]
+    [InlineData("ACTIVE", "SUPERVISOR", "sup2@mct.local", false, false)]
+    [InlineData("ACTIVE", "EMPLOYEE", "emp1@mct.local", true, false)]
+    [InlineData("ACTIVE", "EMPLOYEE", null, false, false)]
+    [InlineData("INACTIVE", "ADMIN", "admin@mct.local", true, false)]
+    [InlineData("RESIGNED", "SUPERVISOR", "sup1@mct.local", true, false)]
+    [InlineData("TERMINATED", "ADMIN", "admin@mct.local", true, false)]
+    [InlineData("ACTIVE", "ADMIN", null, true, false)]
+    [InlineData("ACTIVE", "ADMIN", "   ", true, false)]
+    public void AuthRepository_IsEligibleForLogin_EnforcesStatusRoleAndEmail(
         string status,
         string role,
         string? email,
-        string? passwordHash,
         bool hasActiveCompany,
         bool expected)
     {
@@ -249,7 +234,6 @@ public class DbContextModelTests
             EmployeeEmail = email,
             Status = status,
             Role = role,
-            PasswordHash = passwordHash,
             EmployeeCompanies = hasActiveCompany
                 ? [new EmployeeCompanyEntity { EmployeeId = 1, CompanyId = 1, Company = new CompanyEntity { CompanyId = 1, CompanyName = "MCT", IsActive = true } }]
                 : []
@@ -327,5 +311,16 @@ public class DbContextModelTests
 
         const string verifyFullConn = "Host=db.example.com;Port=5432;Database=mct_payroll;Username=postgres;SSL Mode=VerifyFull";
         Assert.Equal(verifyFullConn, DbContextFactory.ResolveReachableHost(verifyFullConn));
+    }
+
+    [Fact]
+    public void PayrollDbContext_HasEfCoreMigrationsWithNoPendingModelChanges()
+    {
+        using var db = CreateDesignTimeContext();
+        var migrations = db.Database.GetMigrations().ToList();
+
+        Assert.NotEmpty(migrations);
+        Assert.Contains(migrations, m => m.EndsWith("_InitialCreate", StringComparison.Ordinal));
+        Assert.False(db.Database.HasPendingModelChanges());
     }
 }

@@ -28,8 +28,9 @@ public static class AppServices
     public static void InitializeDefaults()
     {
         var auditRepo = new AuditLogRepository();
+        var companyRepo = new CompanyRepository();
         Authorization = new AuthorizationService(auditLogRepository: auditRepo);
-        Companies = new CompanyService(Authorization);
+        Companies = new CompanyService(Authorization, companyRepository: companyRepo);
         Users = new UserAccountService(Authorization);
         Employees = new EmployeeService(Authorization, auditLogRepository: auditRepo);
         AuditLogs = new AuditLogQueryService(Authorization);

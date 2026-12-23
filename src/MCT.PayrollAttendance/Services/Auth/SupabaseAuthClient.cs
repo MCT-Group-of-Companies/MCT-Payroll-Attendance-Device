@@ -330,10 +330,7 @@ public sealed class SupabaseAuthClient : ISupabaseAuthClient
             return await _httpClient.SendAsync(request, ct);
         }
 
-        using var ownedClient = new HttpClient
-        {
-            Timeout = TimeSpan.FromMilliseconds(timeoutMs)
-        };
+        using var ownedClient = SupabaseHttpClientFactory.CreateClient(timeoutMs);
         return await ownedClient.SendAsync(request, ct);
     }
 

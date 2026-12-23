@@ -1,4 +1,5 @@
 using System.Runtime.ExceptionServices;
+using MCT.PayrollAttendance.Controls;
 
 namespace MCT.PayrollAttendance.Tests;
 
@@ -30,14 +31,28 @@ internal static class UiThread
         failure?.Throw();
     }
 
-    /// <summary>Shows a window outside the visible screen and returns what it painted.</summary>
+    /// <summary>Keeps the window running until every screen has its data.</summary>
+    public static void WaitForData()
+    {
+        long giveUpAt = Environment.TickCount64 + 20_000;
+        do
+        {
+            Assert.True(Environment.TickCount64 < giveUpAt, "A screen never finished loading.");
+            Application.DoEvents();
+            Thread.Sleep(1);
+        }
+        while (ScreenLoader.IsBusy);
+        Application.DoEvents();
+    }
+
+    /// <summary>Shows a window outside the visible screen, waits for its data, and returns what it painted.</summary>
     public static Bitmap Paint(Form form)
     {
         form.StartPosition = FormStartPosition.Manual;
         form.Location = new Point(-20000, -20000);
         form.ShowInTaskbar = false;
         form.Show();
-        Application.DoEvents();
+        WaitForData();
         var bmp = new Bitmap(form.Width, form.Height);
         form.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
         return bmp;

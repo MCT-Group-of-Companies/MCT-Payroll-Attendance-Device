@@ -94,6 +94,7 @@ public class DeductionsControl : UserControl
 
         PageLayout.Fill(this, actionBar, [_cardSss, _cardPhilHealth, _cardPagIbig, _cardTax], _searchInput, _pagination, _grid, _emptyState);
         ShowSheet();
+        _payroll.Start();
     }
 
     private static decimal Other(PayrollResult pay) => pay.OtherLoans + pay.CompanyDeductions;
@@ -115,6 +116,7 @@ public class DeductionsControl : UserControl
         _cardPagIbig.Subtext = EmployerTotal(PayrollItemCodes.PagIbigEmployer);
         _cardTax.Value = UiKit.Peso(rows.Sum(r => r.Pay.Tax));
         _cardTax.Subtext = _payroll.Sheet?.State == PayrollState.Open ? "Estimate until approved" : "Final amounts";
+        _payroll.MarkLoading(_cardSss, _cardPhilHealth, _cardPagIbig, _cardTax);
         BindRows();
     }
 
@@ -153,6 +155,10 @@ public class DeductionsControl : UserControl
         _emptyState.Visible = pageRows.Count == 0;
         _emptyState.Title = _payroll.Error is null ? "No deductions found" : "Deductions are not available";
         _emptyState.Description = _payroll.Error ?? "No employee matches this cutoff and search.";
+        if (_payroll.IsLoading)
+        {
+            (_emptyState.Title, _emptyState.Description) = (ScreenLoader.LoadingText, string.Empty);
+        }
         _pagination.SetPageInfo(pageRows.Count, filtered.Count, _currentPage, totalPages, "employees");
     }
 

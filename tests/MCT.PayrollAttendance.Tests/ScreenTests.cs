@@ -182,6 +182,41 @@ public sealed class ScreenTests : PayrollTestBase
         });
     }
 
+    [Fact]
+    public async Task Pages_OpenBeforeTheirDataArrives_AndSearchingDoesNotLoadAgain()
+    {
+        await SeedAsync();
+        var login = await _auth.LoginAsync(new LoginRequest("a@mct.local", "Password123!"));
+        AppSession.SetSession(login.User!, login.SessionToken!);
+        int trips = 0;
+        using var internet = new ManualResetEventSlim();
+        AppServices.InitializeDefaults(() =>
+        {
+            Interlocked.Increment(ref trips);
+            internet.Wait(TimeSpan.FromSeconds(20)); // no answer until the test allows it
+            return NewDb();
+        }, _clock);
+
+        UiThread.Run(() =>
+        {
+            var closedEarly = new PayrollProcessingControl();
+            using var attendance = new AttendanceTimekeepingControl();
+            Assert.True(ScreenLoader.IsBusy);
+            Assert.Contains(FindControls<EmptyState>(attendance), e => e.Title == ScreenLoader.LoadingText);
+            Assert.All(FindControls<StatCard>(closedEarly), card => Assert.Equal("-", card.Value));
+
+            closedEarly.Dispose();
+            internet.Set();
+            UiThread.WaitForData();
+            Assert.DoesNotContain(FindControls<EmptyState>(attendance), e => e.Title == ScreenLoader.LoadingText);
+
+            int afterLoading = trips;
+            FindControls<SearchInput>(attendance).Single().Text = "Ana";
+            UiThread.WaitForData();
+            Assert.Equal(afterLoading, trips);
+        });
+    }
+
     private static void WaitFor(PayrollConfigControl config)
     {
         long giveUpAt = Environment.TickCount64 + 20_000;

@@ -25,19 +25,57 @@ public class DashboardControl : UserControl
         public required AntdUI.CellTag Status { get; init; }
     }
 
-    private readonly List<CompanyMetric> _companyMetrics;
-    private readonly List<RecentScan> _recentScans;
-    private readonly IReadOnlyList<EmployeeRecord> _scopedEmployees;
-    private readonly IReadOnlyList<AttendanceRecord> _scopedAttendance;
-    private readonly PayrollSheet? _payroll;
+    private List<CompanyMetric> _companyMetrics = [];
+    private List<RecentScan> _recentScans = [];
+    private IReadOnlyList<EmployeeRecord> _scopedEmployees = [];
+    private IReadOnlyList<AttendanceRecord> _scopedAttendance = [];
+    private PayrollSheet? _payroll;
 
     public event EventHandler<string>? NavigateRequested;
 
     public DashboardControl()
     {
-        _scopedEmployees = CompanyScopeLoader.LoadActiveCompanyEmployeesSync(Permission.ViewDashboard);
-        _payroll = AppServices.LoadForActiveCompany((token, company) => AppServices.PayrollRuns.GetAsync(token, company)).Data;
-        IReadOnlyList<AttendanceRecord> attendance = CompanyScopeLoader.LoadActiveCompanyAttendanceSync();
+        DoubleBuffered = true;
+        Dock = DockStyle.Fill;
+        AutoScroll = true;
+        BackColor = AppTheme.Colors.SurfaceWhite;
+        Padding = new Padding(AppTheme.Spacing.PagePadding, 8, AppTheme.Spacing.PagePadding, AppTheme.Spacing.PagePadding);
+
+        var loading = new EmptyState { Title = ScreenLoader.LoadingText, Description = string.Empty, ActionText = string.Empty };
+        Controls.Add(loading);
+        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36);
+        if (supCompanyFilter is not null)
+        {
+            var topFilterBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 44,
+                BackColor = AppTheme.Colors.SurfaceWhite,
+                Padding = new Padding(0, 0, 0, 6)
+            };
+            supCompanyFilter.Dock = DockStyle.Right;
+            supCompanyFilter.Margin = new Padding(0);
+            topFilterBar.Controls.Add(supCompanyFilter);
+            Controls.Add(topFilterBar);
+        }
+
+        ScreenLoader.Run(this, LoadAsync, data =>
+        {
+            loading.Dispose();
+            (_scopedEmployees, _payroll) = (data.Employees, data.Payroll);
+            ShowOverview(data.Attendance, top: supCompanyFilter is null ? 8 : 54);
+        });
+    }
+
+    private static async Task<(IReadOnlyList<EmployeeRecord> Employees, PayrollSheet? Payroll, IReadOnlyList<AttendanceRecord> Attendance)> LoadAsync()
+    {
+        IReadOnlyList<EmployeeRecord> employees = await CompanyScopeLoader.LoadActiveCompanyEmployeesAsync(Permission.ViewDashboard);
+        var payroll = await AppServices.LoadForActiveCompanyAsync((token, company) => AppServices.PayrollRuns.GetAsync(token, company));
+        return (employees, payroll.Data, await CompanyScopeLoader.LoadActiveCompanyAttendanceAsync());
+    }
+
+    private void ShowOverview(IReadOnlyList<AttendanceRecord> attendance, int top)
+    {
         _scopedAttendance = _payroll is null
             ? attendance
             : attendance.Where(r => DateOnly.FromDateTime(r.Date) >= _payroll.Period.Start && DateOnly.FromDateTime(r.Date) <= _payroll.Period.End).ToList();
@@ -66,15 +104,9 @@ public class DashboardControl : UserControl
                 r.Status))
             .ToList();
 
-        DoubleBuffered = true;
-        Dock = DockStyle.Fill;
-        AutoScroll = true;
-        BackColor = AppTheme.Colors.SurfaceWhite;
-        Padding = new Padding(AppTheme.Spacing.PagePadding, 8, AppTheme.Spacing.PagePadding, AppTheme.Spacing.PagePadding);
-
         var root = new TableLayoutPanel
         {
-            Location = new Point(AppTheme.Spacing.PagePadding, 8),
+            Location = new Point(AppTheme.Spacing.PagePadding, top),
             Width = 1080,
             Height = 880,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
@@ -91,28 +123,14 @@ public class DashboardControl : UserControl
         root.Controls.Add(BuildMiddleSummaryRow(), 0, 1);
         root.Controls.Add(BuildRecentActivitySection(), 0, 2);
 
-        Controls.Add(root);
-        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36);
-        if (supCompanyFilter is not null)
-        {
-            var topFilterBar = new Panel
-            {
-                Dock = DockStyle.Top,
-                Height = 44,
-                BackColor = AppTheme.Colors.SurfaceWhite,
-                Padding = new Padding(0, 0, 0, 6)
-            };
-            supCompanyFilter.Dock = DockStyle.Right;
-            supCompanyFilter.Margin = new Padding(0);
-            topFilterBar.Controls.Add(supCompanyFilter);
-            Controls.Add(topFilterBar);
-            root.Top = 54;
-        }
-        Resize += (_, _) =>
+        void FitWidth()
         {
             int scrollW = VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0;
             root.Width = Math.Max(640, ClientSize.Width - Padding.Horizontal - scrollW);
-        };
+        }
+        Controls.Add(root);
+        FitWidth();
+        Resize += (_, _) => FitWidth();
     }
 
     private TableLayoutPanel BuildKpiRow()

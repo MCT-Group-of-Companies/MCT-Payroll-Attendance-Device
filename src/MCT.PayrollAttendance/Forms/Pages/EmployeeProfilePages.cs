@@ -14,8 +14,9 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 public class EmployeeProfileHostControl : UserControl
 {
     private readonly EmployeeRecord _employee;
-    private readonly ServiceResult<IReadOnlyList<PayrollSheet>> _payrolls;
-    private readonly IReadOnlyList<AttendanceRecord> _attendance;
+    private ServiceResult<IReadOnlyList<PayrollSheet>> _payrolls = null!;
+    private IReadOnlyList<AttendanceRecord> _attendance = [];
+    private bool _isLoading = true;
     private readonly Panel _tabBodyHost;
     private readonly Dictionary<string, AppButton> _tabButtons = new();
     private string _activeTab;
@@ -29,11 +30,6 @@ public class EmployeeProfileHostControl : UserControl
     public EmployeeProfileHostControl(EmployeeRecord employee, string initialTab = "Overview")
     {
         _employee = employee;
-        _payrolls = AppServices.LoadForActiveCompany((token, company) =>
-            AppServices.PayrollRuns.ListForEmployeeAsync(token, company, employee.DatabaseId ?? 0));
-        _attendance = CompanyScopeLoader.LoadActiveCompanyAttendanceSync()
-            .Where(r => r.EmployeeId.Equals(employee.EmployeeId, StringComparison.OrdinalIgnoreCase))
-            .ToList();
         _activeTab = initialTab;
 
         DoubleBuffered = true;
@@ -178,6 +174,22 @@ public class EmployeeProfileHostControl : UserControl
         Controls.Add(topContainer);
 
         SelectTab(_activeTab);
+        ScreenLoader.Run(this, LoadAsync, data =>
+        {
+            (_payrolls, _attendance) = data;
+            _isLoading = false;
+            SelectTab(_activeTab);
+        });
+    }
+
+    private async Task<(ServiceResult<IReadOnlyList<PayrollSheet>> Payrolls, IReadOnlyList<AttendanceRecord> Attendance)> LoadAsync()
+    {
+        var payrolls = await AppServices.LoadForActiveCompanyAsync((token, company) =>
+            AppServices.PayrollRuns.ListForEmployeeAsync(token, company, _employee.DatabaseId ?? 0));
+        IReadOnlyList<AttendanceRecord> attendance = await CompanyScopeLoader.LoadActiveCompanyAttendanceAsync();
+        return (payrolls, attendance
+            .Where(r => r.EmployeeId.Equals(_employee.EmployeeId, StringComparison.OrdinalIgnoreCase))
+            .ToList());
     }
 
     public void SelectTab(string tabKey)
@@ -190,6 +202,11 @@ public class EmployeeProfileHostControl : UserControl
         }
 
         _tabBodyHost.Controls.Clear();
+        if (_isLoading)
+        {
+            _tabBodyHost.Controls.Add(Unavailable(ScreenLoader.LoadingText, string.Empty));
+            return;
+        }
         Control page = tabKey switch
         {
             "Attendance" => BuildAttendancePage(),

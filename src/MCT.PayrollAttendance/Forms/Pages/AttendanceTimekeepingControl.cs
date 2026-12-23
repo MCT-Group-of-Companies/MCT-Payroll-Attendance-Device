@@ -38,6 +38,8 @@ public class AttendanceTimekeepingControl : UserControl
     private readonly PaginationBar _pagination;
     private string _selectedCompany = "All Companies";
     private int _currentPage = 1;
+    private IReadOnlyList<AttendanceRecord>? _records;
+    private int _request;
 
     public AttendanceTimekeepingControl()
     {
@@ -182,7 +184,7 @@ public class AttendanceTimekeepingControl : UserControl
                 using var modal = new EditAttendanceModal(row.Source);
                 if (modal.ShowDialog(FindForm()) == DialogResult.OK)
                 {
-                    BindRows();
+                    Reload();
                 }
                 return;
             }
@@ -192,8 +194,6 @@ public class AttendanceTimekeepingControl : UserControl
 
         _emptyState = new EmptyState
         {
-            Title = "No attendance records found",
-            Description = "Try clearing your search query, switching the company filter, or importing a biometrics CSV.",
             ActionText = "Reset filters",
             Visible = false
         };
@@ -228,6 +228,21 @@ public class AttendanceTimekeepingControl : UserControl
         Controls.Add(_pagination);
 
         BindRows();
+        Reload();
+    }
+
+    /// <summary>Gets the attendance again. Searching and changing pages only filter what is already here.</summary>
+    private void Reload()
+    {
+        int request = ++_request;
+        ScreenLoader.Run(this, () => CompanyScopeLoader.LoadActiveCompanyAttendanceAsync(FindForm()), records =>
+        {
+            if (request == _request)
+            {
+                _records = records;
+                BindRows();
+            }
+        });
     }
 
     private async Task ImportAttendanceFileAsync()
@@ -261,7 +276,7 @@ public class AttendanceTimekeepingControl : UserControl
         }
 
         _currentPage = 1;
-        BindRows();
+        Reload();
 
         string summary = $"Imported {result.Data.ImportedCount} attendance row(s) for {AppSession.ActiveCompanyName}.";
         if (result.Data.FailedCount > 0)
@@ -311,9 +326,9 @@ public class AttendanceTimekeepingControl : UserControl
 
     private void BindRows()
     {
-        var allRecords = CompanyScopeLoader.LoadActiveCompanyAttendanceSync(FindForm());
-        _shiftSummaryLabel.Text =
-            $"Active Company: {AppSession.ActiveCompanyName ?? "None"}  ·  Showing {allRecords.Count} attendance record(s)";
+        IReadOnlyList<AttendanceRecord> allRecords = _records ?? [];
+        _shiftSummaryLabel.Text = $"Active Company: {AppSession.ActiveCompanyName ?? "None"}  ·  "
+            + (_records is null ? ScreenLoader.LoadingText : $"Showing {allRecords.Count} attendance record(s)");
 
         string query = _searchInput.Text.Trim();
 
@@ -347,6 +362,10 @@ public class AttendanceTimekeepingControl : UserControl
         bool hasRows = pageRows.Count > 0;
         _grid.Visible = hasRows;
         _emptyState.Visible = !hasRows;
+        _emptyState.ActionText = _records is null ? string.Empty : "Reset filters";
+        (_emptyState.Title, _emptyState.Description) = _records is null
+            ? (ScreenLoader.LoadingText, string.Empty)
+            : ("No attendance records found", "Try clearing your search query, switching the company filter, or importing a biometrics CSV.");
 
         _pagination.SetPageInfo(pageRows.Count, filtered.Count, _currentPage, totalPages);
     }

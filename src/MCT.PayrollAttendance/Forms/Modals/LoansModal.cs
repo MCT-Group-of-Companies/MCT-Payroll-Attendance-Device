@@ -21,7 +21,10 @@ public sealed class LoansModal : BaseModalForm
         public required AntdUI.CellLink Action { get; init; }
     }
 
+    private const string NoLoans = "No loans or cash advances yet";
+
     private readonly AntdUI.Table _table;
+    private int _request;
 
     /// <summary>True once something changed, so the page behind reloads.</summary>
     public bool HasChanges { get; private set; }
@@ -30,7 +33,7 @@ public sealed class LoansModal : BaseModalForm
     {
         Size = new Size(980, 620);
         _table = MctTableHelper.CreateTable(rowHeight: 40, headerHeight: 36);
-        _table.EmptyText = "No loans or cash advances yet";
+        _table.EmptyText = ScreenLoader.LoadingText;
         _table.Columns =
         [
             new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
@@ -70,15 +73,27 @@ public sealed class LoansModal : BaseModalForm
             UiKit.Button("+ Add Loan or Advance", AppButtonVariant.PrimaryStandard, AddAsync, 42)));
         Controls.Add(BuildUnifiedHeader("Loans and Cash Advances"));
 
-        Show(AppServices.LoadForActiveCompany((token, company) => AppServices.Loans.ListAsync(token, company)));
+        LoadLoans();
+    }
+
+    private void LoadLoans()
+    {
+        int request = ++_request;
+        ScreenLoader.Run(
+            this,
+            () => AppServices.LoadForActiveCompanyAsync((token, company) => AppServices.Loans.ListAsync(token, company)),
+            result =>
+            {
+                if (request == _request)
+                {
+                    Show(result);
+                }
+            });
     }
 
     private void Show(ServiceResult<IReadOnlyList<LoanDto>> result)
     {
-        if (!result.IsSuccess)
-        {
-            _table.EmptyText = result.Message;
-        }
+        _table.EmptyText = result.IsSuccess ? NoLoans : result.Message;
         _table.DataSource = (result.Data ?? []).Select(l => new Row
         {
             Source = l,
@@ -99,14 +114,10 @@ public sealed class LoansModal : BaseModalForm
         }).ToList();
     }
 
-    private async Task ReloadAsync()
+    private void Reload()
     {
         HasChanges = true;
-        var result = await AppServices.ForActiveCompanyAsync((token, company) => AppServices.Loans.ListAsync(token, company));
-        if (!IsDisposed)
-        {
-            Show(result);
-        }
+        LoadLoans();
     }
 
     private async Task AddAsync()
@@ -126,7 +137,7 @@ public sealed class LoansModal : BaseModalForm
         using var modal = new ManageDeductionModal(active);
         if (modal.ShowDialog(this) == DialogResult.OK)
         {
-            await ReloadAsync();
+            Reload();
         }
     }
 
@@ -136,7 +147,7 @@ public sealed class LoansModal : BaseModalForm
             (token, company) => AppServices.Loans.SetStatusAsync(token, company, loan.DeductionId, status));
         if (!AppServices.HandleAuthorizationFailure(result, this))
         {
-            await ReloadAsync();
+            Reload();
         }
     }
 }

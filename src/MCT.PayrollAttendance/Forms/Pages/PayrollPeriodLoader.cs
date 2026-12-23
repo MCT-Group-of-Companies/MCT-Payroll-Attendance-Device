@@ -10,28 +10,56 @@ public sealed class PayrollPeriodLoader
 {
     private readonly Control _owner;
     private readonly Action _changed;
-    private readonly IReadOnlyList<PayrollPeriod> _periods;
+    private IReadOnlyList<PayrollPeriod> _periods = [];
     private int _request;
 
     public PayrollPeriodLoader(Control owner, Action changed)
     {
         _owner = owner;
         _changed = changed;
-        var periods = AppServices.LoadForActiveCompany((token, company) => AppServices.PayrollRuns.ListPeriodsAsync(token, company));
-        _periods = periods.Data ?? [];
-        Picker = UiKit.Dropdown(_periods.Select(p => p.Label));
+        Picker = UiKit.Dropdown([]);
         Picker.Dock = DockStyle.None;
         Picker.Size = new Size(235, 38);
         Picker.SelectedItemChanged += (_, _) => _ = ReloadAsync();
+    }
 
-        if (periods.IsSuccess)
+    /// <summary>True until the first payroll arrives.</summary>
+    public bool IsLoading { get; private set; } = true;
+
+    /// <summary>Loads the cutoffs and the current payroll. Call once the page is fully built.</summary>
+    public void Start() => ScreenLoader.Run(_owner, LoadFirstAsync, first =>
+    {
+        IsLoading = false;
+        _periods = first.Periods;
+        Picker.SetItems(_periods.Select(p => p.Label));
+        Accept(first.Sheet);
+        _changed();
+    });
+
+    /// <summary>Shows on the totals that the amounts are not known yet, instead of zeros.</summary>
+    public void MarkLoading(params StatCard[] cards)
+    {
+        if (!IsLoading)
         {
-            Accept(AppServices.LoadForActiveCompany((token, company) => AppServices.PayrollRuns.GetAsync(token, company, _periods[0].Start)));
+            return;
         }
-        else
+        foreach (StatCard card in cards)
         {
-            Error = periods.Message;
+            card.Value = "-";
+            card.Subtext = ScreenLoader.LoadingText;
         }
+    }
+
+    private static async Task<(IReadOnlyList<PayrollPeriod> Periods, ServiceResult<PayrollSheet> Sheet)> LoadFirstAsync()
+    {
+        var periods = await AppServices.LoadForActiveCompanyAsync(
+            (token, company) => AppServices.PayrollRuns.ListPeriodsAsync(token, company));
+        if (periods.Data is not { Count: > 0 } list)
+        {
+            return ([], ServiceResult<PayrollSheet>.Fail(periods.ErrorCode, periods.Message));
+        }
+        return (list, await AppServices.LoadForActiveCompanyAsync(
+            (token, company) => AppServices.PayrollRuns.GetAsync(token, company, list[0].Start)));
     }
 
     public FilterDropdown Picker { get; }

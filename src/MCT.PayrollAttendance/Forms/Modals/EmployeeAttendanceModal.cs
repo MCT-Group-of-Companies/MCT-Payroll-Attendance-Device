@@ -22,7 +22,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         public required AntdUI.CellTag Status { get; init; }
     }
 
-    private readonly IReadOnlyList<AttendanceRecord> _employeeRecords;
+    private IReadOnlyList<AttendanceRecord> _employeeRecords = [];
     private readonly AntdUI.Table _grid;
     private string _statusFilter = "All";
 
@@ -35,12 +35,6 @@ public class EmployeeAttendanceModal : BaseModalForm
     {
         Size = new Size(774, 683);
         BackColor = AppTheme.Colors.SurfaceModal;
-
-        var companyRecords = CompanyScopeLoader.LoadActiveCompanyAttendanceSync();
-        _employeeRecords = companyRecords
-            .Where(r => r.EmployeeId.Equals(empId, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        var summary = CompanyScopeLoader.ComputeAttendanceSummary(_employeeRecords);
 
         var header = BuildUnifiedHeader("Employee Attendance Details", asBadge: true);
 
@@ -86,13 +80,16 @@ public class EmployeeAttendanceModal : BaseModalForm
         };
         btnViewDetails.Click += (_, _) =>
         {
-            var emp = CompanyScopeLoader.LoadActiveCompanyEmployeesSync(Permission.ManageEmployees, this)
-                .FirstOrDefault(e => e.EmployeeId.Equals(empId, StringComparison.OrdinalIgnoreCase));
-            if (emp is not null)
+            btnViewDetails.Enabled = false;
+            ScreenLoader.Run(this, () => CompanyScopeLoader.LoadActiveCompanyEmployeesAsync(Permission.ManageEmployees, this), employees =>
             {
-                using var view = new ViewDetailsModal(emp);
-                view.ShowDialog(this);
-            }
+                btnViewDetails.Enabled = true;
+                if (employees.FirstOrDefault(e => e.EmployeeId.Equals(empId, StringComparison.OrdinalIgnoreCase)) is { } emp)
+                {
+                    using var view = new ViewDetailsModal(emp);
+                    view.ShowDialog(this);
+                }
+            });
         };
 
         var lblEmpId = new Label
@@ -144,15 +141,10 @@ public class EmployeeAttendanceModal : BaseModalForm
         profileCard.Controls.Add(lblRoleSub);
         detailsCard.Controls.Add(profileCard);
 
-        string avgHoursDisplay = FormatHours(summary.AvgWorkHours);
-        string avgOtDisplay = summary.AvgOvertimeMinutes > 0
-            ? AttendanceRecord.FormatDuration(summary.AvgOvertimeMinutes)
-            : "0 mins";
-
         AddMetadataRow(detailsCard, 375, 22, "Company", company, false);
         AddMetadataRow(detailsCard, 375, 62, "Role", role, false);
-        AddMetadataRow(detailsCard, 375, 102, "Avg. Work Hours", avgHoursDisplay, true);
-        AddMetadataRow(detailsCard, 375, 142, "Avg. Overtime", avgOtDisplay, true);
+        Control avgHours = AddMetadataRow(detailsCard, 375, 102, "Avg. Work Hours", "-", true);
+        Control avgOvertime = AddMetadataRow(detailsCard, 375, 142, "Avg. Overtime", "-", true);
 
         // Attendance Summary (730x107)
         var lblSummaryHeading = new Label
@@ -179,17 +171,13 @@ public class EmployeeAttendanceModal : BaseModalForm
             e.Graphics.DrawLine(pen, 243, 0, 243, 74);
             e.Graphics.DrawLine(pen, 486, 0, 486, 74);
         };
-        AddSummaryColumn(summaryBox, 16, "Total Present Days", $"{summary.PresentDays} {(summary.PresentDays == 1 ? "day" : "days")}");
-        AddSummaryColumn(summaryBox, 259, "Total Absent Days", $"{summary.AbsentDays} {(summary.AbsentDays == 1 ? "Day" : "Days")}");
-        AddSummaryColumn(summaryBox, 502, "Total Late Days", $"{summary.LateDays} {(summary.LateDays == 1 ? "Day" : "Days")}");
-
-        string periodText = _employeeRecords.Count > 0
-            ? _employeeRecords[0].Date.ToString("MMMM yyyy")
-            : DateTime.Today.ToString("MMMM yyyy");
+        Label present = AddSummaryColumn(summaryBox, 16, "Total Present Days", "-");
+        Label absent = AddSummaryColumn(summaryBox, 259, "Total Absent Days", "-");
+        Label late = AddSummaryColumn(summaryBox, 502, "Total Late Days", "-");
 
         var lblMonth = new Label
         {
-            Text = periodText,
+            Text = DateTime.Today.ToString("MMMM yyyy"),
             Font = AppTheme.Typography.CreateFont(11.5f, FontStyle.Bold),
             ForeColor = AppTheme.Colors.TextPrimary,
             UseCompatibleTextRendering = true,
@@ -207,6 +195,7 @@ public class EmployeeAttendanceModal : BaseModalForm
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
             Location = new Point(492, 446)
         };
+        btnExport.Enabled = false;
         btnExport.Click += (_, _) => ExportEmployeeCsv(name);
 
         var filterDropdown = new FilterDropdown
@@ -235,6 +224,8 @@ public class EmployeeAttendanceModal : BaseModalForm
             new AntdUI.Column("Status", "Status", AntdUI.ColumnAlign.Center) { Width = "16%" }
         ];
 
+        string emptyText = _grid.EmptyText ?? string.Empty;
+        _grid.EmptyText = ScreenLoader.LoadingText;
         BindGridRows();
 
         Controls.Add(header);
@@ -245,6 +236,26 @@ public class EmployeeAttendanceModal : BaseModalForm
         Controls.Add(btnExport);
         Controls.Add(filterDropdown);
         Controls.Add(_grid);
+
+        ScreenLoader.Run(this, () => CompanyScopeLoader.LoadActiveCompanyAttendanceAsync(), records =>
+        {
+            _employeeRecords = records.Where(r => r.EmployeeId.Equals(empId, StringComparison.OrdinalIgnoreCase)).ToList();
+            var summary = CompanyScopeLoader.ComputeAttendanceSummary(_employeeRecords);
+            avgHours.Text = FormatHours(summary.AvgWorkHours);
+            avgOvertime.Text = summary.AvgOvertimeMinutes > 0
+                ? AttendanceRecord.FormatDuration(summary.AvgOvertimeMinutes)
+                : "0 mins";
+            present.Text = $"{summary.PresentDays} {(summary.PresentDays == 1 ? "day" : "days")}";
+            absent.Text = $"{summary.AbsentDays} {(summary.AbsentDays == 1 ? "Day" : "Days")}";
+            late.Text = $"{summary.LateDays} {(summary.LateDays == 1 ? "Day" : "Days")}";
+            if (_employeeRecords.Count > 0)
+            {
+                lblMonth.Text = _employeeRecords[0].Date.ToString("MMMM yyyy");
+            }
+            btnExport.Enabled = true;
+            _grid.EmptyText = emptyText;
+            BindGridRows();
+        });
     }
 
     private void BindGridRows()
@@ -301,7 +312,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         return $"{h}hrs {m} mins";
     }
 
-    private static void AddMetadataRow(Control parent, int x, int y, string label, string value, bool asChip)
+    private static Control AddMetadataRow(Control parent, int x, int y, string label, string value, bool asChip)
     {
         parent.Controls.Add(new Label
         {
@@ -323,10 +334,11 @@ public class EmployeeAttendanceModal : BaseModalForm
                 Location = new Point(x + 180, y - 2)
             };
             parent.Controls.Add(chip);
+            return chip;
         }
         else
         {
-            parent.Controls.Add(new Label
+            var text = new Label
             {
                 Text = value,
                 Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular),
@@ -334,11 +346,13 @@ public class EmployeeAttendanceModal : BaseModalForm
                 UseCompatibleTextRendering = true,
                 AutoSize = true,
                 Location = new Point(x + 180, y)
-            });
+            };
+            parent.Controls.Add(text);
+            return text;
         }
     }
 
-    private static void AddSummaryColumn(Control parent, int x, string title, string value)
+    private static Label AddSummaryColumn(Control parent, int x, string title, string value)
     {
         parent.Controls.Add(new Label
         {
@@ -349,7 +363,7 @@ public class EmployeeAttendanceModal : BaseModalForm
             AutoSize = true,
             Location = new Point(x, 12)
         });
-        parent.Controls.Add(new Label
+        var number = new Label
         {
             Text = value,
             Font = AppTheme.Typography.CreateFont(12f, FontStyle.Bold),
@@ -357,6 +371,8 @@ public class EmployeeAttendanceModal : BaseModalForm
             UseCompatibleTextRendering = true,
             AutoSize = true,
             Location = new Point(x, 38)
-        });
+        };
+        parent.Controls.Add(number);
+        return number;
     }
 }

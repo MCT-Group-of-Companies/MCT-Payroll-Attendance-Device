@@ -25,7 +25,9 @@ public static class CompanyScopeLoader
 
         return new AttendanceSummaryStats(present, late, early, absent, avgHours, avgOt, totalLate, totalOt, list.Sum(r => r.UndertimeMinutes));
     }
-    public static IReadOnlyList<EmployeeRecord> LoadActiveCompanyEmployeesSync(
+
+    /// <summary>Call from the UI thread; the database work runs in the background.</summary>
+    public static async Task<IReadOnlyList<EmployeeRecord>> LoadActiveCompanyEmployeesAsync(
         Permission permission,
         Form? owner = null)
     {
@@ -36,20 +38,20 @@ public static class CompanyScopeLoader
 
         try
         {
-            var authRes = Task.Run(() => AppServices.Operations.AuthorizeScreenAsync(
+            var authRes = await Task.Run(() => AppServices.Operations.AuthorizeScreenAsync(
                 AppSession.SessionToken,
                 permission,
-                AppSession.ActiveCompanyId)).GetAwaiter().GetResult();
+                AppSession.ActiveCompanyId));
 
             if (AppServices.HandleAuthorizationFailure(authRes, owner))
             {
                 return [];
             }
 
-            var empRes = Task.Run(() => AppServices.Employees.ListAsync(
+            var empRes = await Task.Run(() => AppServices.Employees.ListAsync(
                 AppSession.SessionToken,
                 companyIdFilter: AppSession.ActiveCompanyId,
-                isActiveCompanyContext: true)).GetAwaiter().GetResult();
+                isActiveCompanyContext: true));
 
             if (AppServices.HandleAuthorizationFailure(empRes, owner) || empRes.Data is null)
             {
@@ -64,7 +66,8 @@ public static class CompanyScopeLoader
         }
     }
 
-    public static IReadOnlyList<AttendanceRecord> LoadActiveCompanyAttendanceSync(Form? owner = null)
+    /// <summary>Call from the UI thread; the database work runs in the background.</summary>
+    public static async Task<IReadOnlyList<AttendanceRecord>> LoadActiveCompanyAttendanceAsync(Form? owner = null)
     {
         if (!AppSession.IsSupervisor || !AppSession.ActiveCompanyId.HasValue)
         {
@@ -73,10 +76,10 @@ public static class CompanyScopeLoader
 
         try
         {
-            var attRes = Task.Run(() => AppServices.Attendance.ListByCompanyAsync(
+            var attRes = await Task.Run(() => AppServices.Attendance.ListByCompanyAsync(
                 AppSession.SessionToken,
                 AppSession.ActiveCompanyId.Value,
-                isActiveCompanyContext: true)).GetAwaiter().GetResult();
+                isActiveCompanyContext: true));
 
             if (AppServices.HandleAuthorizationFailure(attRes, owner) || attRes.Data is null)
             {

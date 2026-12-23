@@ -21,6 +21,7 @@ public sealed class ThirteenthMonthModal : BaseModalForm
     private readonly AntdUI.Table _table;
     private readonly Label _note;
     private ThirteenthMonthReport? _report;
+    private int _request;
 
     public ThirteenthMonthModal()
     {
@@ -29,8 +30,7 @@ public sealed class ThirteenthMonthModal : BaseModalForm
         FilterDropdown year = UiKit.Dropdown(Enumerable.Range(0, 3).Select(i => (thisYear - i).ToString(CultureInfo.InvariantCulture)));
         year.Dock = DockStyle.Left;
         year.Width = 120;
-        year.SelectedItemChanged += async (_, value) => Show(await AppServices.ForActiveCompanyAsync((token, company) =>
-            AppServices.PayrollRuns.GetThirteenthMonthAsync(token, company, int.Parse(value, CultureInfo.InvariantCulture))));
+        year.SelectedItemChanged += (_, value) => LoadYear(int.Parse(value, CultureInfo.InvariantCulture));
 
         _note = UiKit.Text(string.Empty, AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular), AppTheme.Colors.TextSecondary);
         _note.Padding = new Padding(12, 0, 0, 0);
@@ -39,7 +39,7 @@ public sealed class ThirteenthMonthModal : BaseModalForm
         top.Controls.Add(year);
 
         _table = MctTableHelper.CreateTable(rowHeight: 38, headerHeight: 36);
-        _table.EmptyText = "No approved payrolls in this year";
+        _table.EmptyText = ScreenLoader.LoadingText;
         _table.Columns =
         [
             new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
@@ -57,16 +57,29 @@ public sealed class ThirteenthMonthModal : BaseModalForm
             UiKit.Button("Export CSV", AppButtonVariant.PrimaryStandard, Export, 42)));
         Controls.Add(BuildUnifiedHeader("13th Month Pay"));
 
-        Show(AppServices.LoadForActiveCompany((token, company) => AppServices.PayrollRuns.GetThirteenthMonthAsync(token, company, thisYear)));
+        LoadYear(thisYear);
+    }
+
+    private void LoadYear(int year)
+    {
+        int request = ++_request;
+        ScreenLoader.Run(
+            this,
+            () => AppServices.LoadForActiveCompanyAsync((token, company) => AppServices.PayrollRuns.GetThirteenthMonthAsync(token, company, year)),
+            result =>
+            {
+                // Ignore an answer for a year the user has already left.
+                if (request == _request)
+                {
+                    Show(result);
+                }
+            });
     }
 
     private void Show(ServiceResult<ThirteenthMonthReport> result)
     {
-        if (IsDisposed)
-        {
-            return;
-        }
         _report = result.Data;
+        _table.EmptyText = "No approved payrolls in this year";
         _note.Text = _report is null
             ? result.Message
             : $"Basic pay earned ÷ 12, from {_report.CutoffsCovered} of 24 approved cutoffs"

@@ -109,6 +109,7 @@ public class PayrollProcessingControl : UserControl
 
         PageLayout.Fill(this, actionBar, [_cardGross, _cardDeductions, _cardNet, _cardStatus], _searchInput, _pagination, _grid, _emptyState);
         ShowSheet();
+        _payroll.Start();
     }
 
     private void ShowSheet()
@@ -137,6 +138,7 @@ public class PayrollProcessingControl : UserControl
         };
         _btnApprove.Visible = sheet?.State == PayrollState.Open;
         _btnReopen.Visible = sheet?.State == PayrollState.Approved;
+        _payroll.MarkLoading(_cardGross, _cardDeductions, _cardNet, _cardStatus);
         BindRows();
     }
 
@@ -177,6 +179,10 @@ public class PayrollProcessingControl : UserControl
         _emptyState.Title = _payroll.Error is null ? "No employees to pay" : "Payroll is not available";
         _emptyState.Description = _payroll.Error
             ?? (_searchInput.Text.Length > 0 ? "No employee matches your search." : "Add active employees to this company first.");
+        if (_payroll.IsLoading)
+        {
+            (_emptyState.Title, _emptyState.Description) = (ScreenLoader.LoadingText, string.Empty);
+        }
         _pagination.SetPageInfo(pageRows.Count, filtered.Count, _currentPage, totalPages, "employees");
     }
 

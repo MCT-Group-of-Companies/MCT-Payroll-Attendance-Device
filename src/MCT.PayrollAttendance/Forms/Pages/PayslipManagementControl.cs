@@ -123,6 +123,7 @@ public class PayslipManagementControl : UserControl
 
         PageLayout.Fill(this, actionBar, [_cardTotal, _cardNet, _cardStatus, _cardPayday], _searchInput, _pagination, split);
         ShowSheet();
+        _payroll.Start();
     }
 
     private void ShowSheet()
@@ -148,6 +149,7 @@ public class PayslipManagementControl : UserControl
         _cardPayday.Value = sheet?.Period.PayDate.ToString("MMM d") ?? "-";
         _cardPayday.Subtext = sheet?.Period.PayDate.Year.ToString() ?? string.Empty;
         _btnRelease.Visible = sheet?.State == PayrollState.Approved;
+        _payroll.MarkLoading(_cardTotal, _cardNet, _cardStatus, _cardPayday);
         BindRows();
     }
 
@@ -182,7 +184,9 @@ public class PayslipManagementControl : UserControl
 
         _grid.Visible = pageRows.Count > 0;
         _emptyState.Visible = pageRows.Count == 0;
-        (_emptyState.Title, _emptyState.Description) = _payroll.Error is { } error
+        (_emptyState.Title, _emptyState.Description) = _payroll.IsLoading
+            ? (ScreenLoader.LoadingText, string.Empty)
+            : _payroll.Error is { } error
             ? ("Payslips are not available", error)
             : _items.Count == 0
                 ? ("No payslips yet", "Approve this cutoff in Payroll Processing to create its payslips.")

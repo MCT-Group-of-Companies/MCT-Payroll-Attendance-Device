@@ -71,9 +71,9 @@ public static class AppServices
         }
     }
 
-    /// <summary>Same, but waits for the result. For pages that load while they are being built.</summary>
-    public static ServiceResult<T> LoadForActiveCompany<T>(Func<string?, long, Task<ServiceResult<T>>> call) =>
-        Task.Run(() => ForActiveCompanyAsync(call)).GetAwaiter().GetResult();
+    /// <summary>Same, but does all the work away from the UI thread. For loading a screen's data.</summary>
+    public static Task<ServiceResult<T>> LoadForActiveCompanyAsync<T>(Func<string?, long, Task<ServiceResult<T>>> call) =>
+        Task.Run(() => ForActiveCompanyAsync(call));
 
     public static bool HandleAuthorizationFailure<T>(ServiceResult<T> result, Form? owner = null)
     {

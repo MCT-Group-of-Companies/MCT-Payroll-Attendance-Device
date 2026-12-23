@@ -22,7 +22,6 @@ public class EmployeeManagementControl : UserControl
         public required EmployeeDto SourceDto { get; init; }
         public required EmployeeRecord SourceRecord { get; init; }
         public required string Employee { get; init; }
-        public required string Department { get; init; }
         public required string Company { get; init; }
         public required string BasicSalary { get; init; }
         public required AntdUI.CellTag Status { get; init; }
@@ -187,8 +186,7 @@ public class EmployeeManagementControl : UserControl
         _grid.Columns =
         [
             new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
-            new AntdUI.Column("Department", "DEPARTMENT", AntdUI.ColumnAlign.Left) { Width = "15%", Ellipsis = true },
-            new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "15%", Ellipsis = true },
+            new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "20%", Ellipsis = true },
             new AntdUI.Column("BasicSalary", "BASIC SALARY", AntdUI.ColumnAlign.Right) { Width = "15%" },
             new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "12%" },
             new AntdUI.Column("Action", "ACTION", AntdUI.ColumnAlign.Center) { Width = "10%" }
@@ -355,7 +353,6 @@ public class EmployeeManagementControl : UserControl
             SourceDto = emp,
             SourceRecord = CompanyScopeLoader.ToEmployeeRecord(emp),
             Employee = $"{emp.EmployeeName} ({emp.EmployeeCode})",
-            Department = emp.Department ?? "General",
             Company = emp.CompanyName,
             BasicSalary = $"₱{emp.BasicSalary:N2}",
             Status = MctTableHelper.CreateStatusTag(FormatStatusLabel(emp.Status)),
@@ -411,7 +408,6 @@ public class EmployeeManagementControl : UserControl
                 created.EmployeeId,
                 created.FullName,
                 created.Email,
-                created.Department,
                 created.SalaryType,
                 created.BasicSalary,
                 created.Status.ToUpperInvariant(),
@@ -448,7 +444,6 @@ public class EmployeeManagementControl : UserControl
                 updated.EmployeeId,
                 updated.FullName,
                 updated.Email,
-                updated.Department,
                 updated.SalaryType,
                 updated.BasicSalary,
                 updated.Status.ToUpperInvariant(),
@@ -550,10 +545,10 @@ public class EmployeeManagementControl : UserControl
         if (sfd.ShowDialog(FindForm()) != DialogResult.OK) return;
 
         var sb = new StringBuilder();
-        sb.AppendLine("Employee Code,Full Name,Company,Department,Status,Salary Type,Basic Salary");
+        sb.AppendLine("Employee Code,Full Name,Company,Status,Salary Type,Basic Salary");
         foreach (var e in _lastFiltered)
         {
-            sb.AppendLine($"\"{e.EmployeeCode}\",\"{e.EmployeeName}\",\"{e.CompanyName}\",\"{e.Department ?? "General"}\",\"{e.Status}\",\"{e.SalaryType}\",{e.BasicSalary:F2}");
+            sb.AppendLine($"\"{e.EmployeeCode}\",\"{e.EmployeeName}\",\"{e.CompanyName}\",\"{e.Status}\",\"{e.SalaryType}\",{e.BasicSalary:F2}");
         }
         File.WriteAllText(sfd.FileName, sb.ToString(), Encoding.UTF8);
         MessageBox.Show(FindForm(), $"Exported {_lastFiltered.Count} employee record(s) to CSV.", "Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);

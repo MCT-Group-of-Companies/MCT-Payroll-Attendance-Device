@@ -14,7 +14,6 @@ public sealed record EmployeeDto(
     string EmployeeCode,
     string EmployeeName,
     string? Email,
-    string? Department,
     string Status,
     string SalaryType,
     decimal BasicSalary,
@@ -27,7 +26,6 @@ public sealed record CreateEmployeeRequest(
     string EmployeeCode,
     string EmployeeName,
     string? Email,
-    string? Department,
     string SalaryType,
     decimal BasicSalary,
     string Status = "ACTIVE",
@@ -40,7 +38,6 @@ public sealed record UpdateEmployeeRequest(
     string EmployeeCode,
     string EmployeeName,
     string? Email,
-    string? Department,
     string SalaryType,
     decimal BasicSalary,
     string Status,
@@ -154,7 +151,6 @@ public sealed class EmployeeService : IEmployeeService
                 e.EmployeeCode,
                 e.EmployeeName,
                 e.EmployeeEmail,
-                e.Department,
                 e.Status,
                 e.Salary != null ? e.Salary.SalaryType : "MONTHLY",
                 e.Salary != null ? e.Salary.BasicSalary : 0m,
@@ -265,7 +261,6 @@ public sealed class EmployeeService : IEmployeeService
             EmployeeCode = code,
             EmployeeName = name,
             EmployeeEmail = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim(),
-            Department = string.IsNullOrWhiteSpace(request.Department) ? null : request.Department.Trim(),
             Status = status,
             RestDays = request.RestDays,
             Role = AuthRepository.RoleEmployee,
@@ -301,7 +296,6 @@ public sealed class EmployeeService : IEmployeeService
                 company_id = employee.CompanyId,
                 employee_code = employee.EmployeeCode,
                 employee_name = employee.EmployeeName,
-                department = employee.Department,
                 status = employee.Status,
                 rest_days = employee.RestDays,
                 salary_type = salaryType,
@@ -434,7 +428,6 @@ public sealed class EmployeeService : IEmployeeService
             company_id = employee.CompanyId,
             employee_code = employee.EmployeeCode,
             employee_name = employee.EmployeeName,
-            department = employee.Department,
             status = employee.Status,
             rest_days = employee.RestDays,
             salary_type = employee.Salary?.SalaryType,
@@ -447,7 +440,6 @@ public sealed class EmployeeService : IEmployeeService
         employee.EmployeeCode = code;
         employee.EmployeeName = name;
         employee.EmployeeEmail = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim();
-        employee.Department = string.IsNullOrWhiteSpace(request.Department) ? null : request.Department.Trim();
         employee.Status = status;
         employee.RestDays = request.RestDays ?? employee.RestDays;
         employee.UpdatedAt = now;
@@ -484,7 +476,6 @@ public sealed class EmployeeService : IEmployeeService
                 company_id = employee.CompanyId,
                 employee_code = employee.EmployeeCode,
                 employee_name = employee.EmployeeName,
-                department = employee.Department,
                 status = employee.Status,
                 rest_days = employee.RestDays,
                 salary_type = salaryType,
@@ -777,7 +768,6 @@ public sealed class EmployeeService : IEmployeeService
                 e.EmployeeCode,
                 e.EmployeeName,
                 e.EmployeeEmail,
-                e.Department,
                 e.Status,
                 e.Salary != null ? e.Salary.SalaryType : "MONTHLY",
                 e.Salary != null ? e.Salary.BasicSalary : 0m,

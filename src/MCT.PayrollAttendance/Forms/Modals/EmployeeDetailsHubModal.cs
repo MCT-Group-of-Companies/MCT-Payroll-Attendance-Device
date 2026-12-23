@@ -149,17 +149,16 @@ public class EmployeeDetailsHubModal : BaseModalForm
             RowCount = 2,
             BackColor = Color.Transparent
         };
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 3; i++)
         {
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
         }
         grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 22f));
         grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         AddField(grid, 0, "Company", emp.Company);
-        AddField(grid, 1, "Department", emp.Department);
-        AddField(grid, 2, "Employment Type", emp.EmploymentType);
-        AddField(grid, 3, "Date Hired", emp.DateHired.ToString("MMM dd, yyyy"));
+        AddField(grid, 1, "Employment Type", emp.EmploymentType);
+        AddField(grid, 2, "Date Hired", emp.DateHired.ToString("MMM dd, yyyy"));
 
         section.BodyHost.Controls.Add(grid);
         return section;

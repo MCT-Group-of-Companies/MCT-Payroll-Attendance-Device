@@ -9,7 +9,7 @@ public class PayslipServiceTests
     private static Payslip Sample(PayrollState state)
     {
         var employee = new EmployeeRecord(
-            "EMP-2026-001", "BB", "Bianca <Bautista>", "MCT Hotel", "Operations", "Staff", "Regular", "Active",
+            "EMP-2026-001", "BB", "Bianca <Bautista>", "MCT Hotel", "Staff", "Regular", "Active",
             new DateTime(2024, 1, 15), "bianca@mct.com", "", 30000m, 0m, [false, true, true, true, true, true, false]);
         var period = new PayrollPeriod(new(2026, 12, 16), new(2026, 12, 31), new(2026, 12, 31), 2);
         var pay = new PayrollResult(period, 0m, 15000m,

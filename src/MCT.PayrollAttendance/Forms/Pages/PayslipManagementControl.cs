@@ -247,7 +247,7 @@ public class PayslipManagementControl : UserControl
         {
             Dock = DockStyle.Top,
             Height = 18,
-            Text = $"{item.Slip.Employee.Company} · {item.Slip.Employee.Department}",
+            Text = $"{item.Slip.Employee.Company} · {item.Slip.Employee.Position}",
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
@@ -381,12 +381,12 @@ public class PayslipManagementControl : UserControl
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine("PayslipID,EmployeeID,EmployeeName,Company,Department,Period,PayDate,BasicPay,GrossPay,Deductions,NetPay,Status");
+        sb.AppendLine("PayslipID,EmployeeID,EmployeeName,Company,Period,PayDate,BasicPay,GrossPay,Deductions,NetPay,Status");
         foreach (Payslip s in targets.Select(t => t.Slip))
         {
             sb.AppendLine(string.Join(",",
                 UiKit.Csv(s.Id), UiKit.Csv(s.Employee.EmployeeId), UiKit.Csv(s.Employee.FullName), UiKit.Csv(s.Employee.Company),
-                UiKit.Csv(s.Employee.Department), UiKit.Csv(s.Period.Label), UiKit.Csv(s.Period.PayDateLabel), UiKit.Csv(s.Pay.BasicPay),
+                UiKit.Csv(s.Period.Label), UiKit.Csv(s.Period.PayDateLabel), UiKit.Csv(s.Pay.BasicPay),
                 UiKit.Csv(s.Pay.GrossPay), UiKit.Csv(s.Pay.TotalDeductions), UiKit.Csv(s.Pay.NetPay), UiKit.Csv(s.Status)));
         }
         UiKit.SaveText(this, $"MCT_Payslips_{targets[0].Slip.Period.Code}.csv", sb.ToString());

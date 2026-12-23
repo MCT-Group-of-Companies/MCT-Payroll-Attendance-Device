@@ -675,7 +675,6 @@ public sealed class PayrollRunService(
             e.EmployeeCode,
             e.EmployeeName,
             e.EmployeeEmail,
-            e.Department,
             e.Status,
             e.Salary?.SalaryType ?? "MONTHLY",
             e.Salary?.BasicSalary ?? 0m,

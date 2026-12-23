@@ -25,26 +25,12 @@ public static class PayrollModules
     public static readonly string[] AllKeys = All.Select(m => m.Key).ToArray();
 }
 
-public sealed record DepartmentRecord(
-    string DepartmentId,
-    string Name,
-    string Description,
-    DateTime CreatedAt,
-    bool IsActive = true);
-
 public sealed record UserAccountRecord(
     string AccountId,
     string FullName,
     string Email,
     string PasswordHash,
     UserRole Role,
-    IReadOnlyList<string> Departments,
     IReadOnlyList<string> AllowedModules,
     bool IsActive,
-    DateTime CreatedAt)
-{
-    [JsonIgnore]
-    public string DepartmentDisplay => Role == UserRole.Admin
-        ? "All Departments"
-        : (Departments.Count == 0 ? "-" : string.Join(", ", Departments));
-}
+    DateTime CreatedAt);

@@ -110,8 +110,8 @@ public abstract class PayrollTestBase : IDisposable
         long b = (await _companies.CreateAsync(admin, "Company B")).Data!.CompanyId;
         await _users.CreateAsync(admin, new CreateUserRequest(null, "Sup A", "a@mct.local", "SUPERVISOR", "Password123!", [a]));
         await _users.CreateAsync(admin, new CreateUserRequest(null, "Sup B", "b@mct.local", "SUPERVISOR", "Password123!", [b]));
-        long empA = (await _employees.CreateAsync(admin, new CreateEmployeeRequest(a, "EMP-A", "Ana", null, "Ops", "MONTHLY", 22000m))).Data!.EmployeeId;
-        long empB = (await _employees.CreateAsync(admin, new CreateEmployeeRequest(b, "EMP-B", "Ben", null, "Ops", "MONTHLY", 22000m))).Data!.EmployeeId;
+        long empA = (await _employees.CreateAsync(admin, new CreateEmployeeRequest(a, "EMP-A", "Ana", null, "MONTHLY", 22000m))).Data!.EmployeeId;
+        long empB = (await _employees.CreateAsync(admin, new CreateEmployeeRequest(b, "EMP-B", "Ben", null, "MONTHLY", 22000m))).Data!.EmployeeId;
         return new World(admin, await LoginAsync("a@mct.local"), await LoginAsync("b@mct.local"), a, b, empA, empB);
     }
 
@@ -134,7 +134,7 @@ public abstract class PayrollTestBase : IDisposable
         items);
 
     protected static EmployeeRecord Employee(string salaryType, decimal salary) => new(
-        "EMP-1", "E", "Employee", "Company", "Ops", "Staff", "Regular", "Active", DateTime.MinValue, "", "",
+        "EMP-1", "E", "Employee", "Company", "Staff", "Regular", "Active", DateTime.MinValue, "", "",
         salary, 0m, [], SalaryType: salaryType, DatabaseId: 1);
 
     protected static AttendanceRecord Day(int day, decimal worked = 1m, int late = 0, int overtime = 0, int undertime = 0) => new(

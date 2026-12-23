@@ -102,7 +102,6 @@ public static class CompanyScopeLoader
             Initials: EmployeeDirectoryService.ComputeInitials(dto.EmployeeName),
             FullName: dto.EmployeeName,
             Company: dto.CompanyName,
-            Department: dto.Department ?? "General",
             Position: dto.SalaryType == "DAILY" ? "Daily Staff" : "Staff",
             EmploymentType: "Regular",
             Status: status,

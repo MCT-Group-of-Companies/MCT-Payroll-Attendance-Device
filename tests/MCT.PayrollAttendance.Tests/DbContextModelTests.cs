@@ -49,6 +49,7 @@ public class DbContextModelTests
         var employeeColumns = employeesEntity.GetProperties().Select(p => p.GetColumnName()).ToHashSet(StringComparer.Ordinal);
         Assert.DoesNotContain("username", employeeColumns);
         Assert.DoesNotContain("password_hash", employeeColumns);
+        Assert.DoesNotContain("department", employeeColumns);
         Assert.Contains("employee_email", employeeColumns);
         Assert.Contains("role", employeeColumns);
         Assert.Contains("auth_user_id", employeeColumns);

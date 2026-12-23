@@ -38,8 +38,9 @@ public static class AppServices
     public static void InitializeDefaults(Func<PayrollDbContext>? contextFactory = null, TimeProvider? timeProvider = null)
     {
         var auditRepo = new AuditLogRepository(contextFactory);
+        var companyRepo = new CompanyRepository(contextFactory);
         Authorization = new AuthorizationService(contextFactory, auditRepo, timeProvider);
-        Companies = new CompanyService(Authorization, contextFactory, timeProvider);
+        Companies = new CompanyService(Authorization, contextFactory, timeProvider, companyRepo);
         Users = new UserAccountService(Authorization, contextFactory, timeProvider);
         Employees = new EmployeeService(Authorization, contextFactory, auditRepo, timeProvider);
         AuditLogs = new AuditLogQueryService(Authorization, contextFactory);

@@ -21,7 +21,6 @@ public class AddEmployeeModal : BaseModalForm
     private readonly AppTextBox _txtPhone;
     private readonly AppTextBox _txtSalary;
     private readonly FilterDropdown _cmbCompany;
-    private readonly FilterDropdown _cmbDepartment;
     private readonly FilterDropdown _cmbEmploymentType;
     private readonly FilterDropdown _cmbStatus;
     private readonly DateTimePicker _dtpDateHired;
@@ -100,7 +99,6 @@ public class AddEmployeeModal : BaseModalForm
             ? availableCompanies.ToArray()
             : ["MCT Hotel", "MCT Corp", "MCT Tech", "MCT Logistics"];
         _cmbCompany = CreateDropdown(companies);
-        _cmbDepartment = CreateDropdown(["Operations", "Finance", "Human Resources", "Engineering", "Administration", "General"]);
         _cmbEmploymentType = CreateDropdown(["Regular", "Probationary", "Contractual"]);
         _cmbStatus = CreateDropdown(["Active", "Inactive"]);
         _cmbSalaryType = CreateDropdown([MonthlySalary, DailyRate]);
@@ -139,8 +137,9 @@ public class AddEmployeeModal : BaseModalForm
         grid.Controls.Add(_txtPosition, 1, 0);
         grid.Controls.Add(_txtEmail, 0, 1);
         grid.Controls.Add(_txtPhone, 1, 1);
-        grid.Controls.Add(WrapLabeled("Company", _cmbCompany), 0, 2);
-        grid.Controls.Add(WrapLabeled("Department", _cmbDepartment), 1, 2);
+        var companyWrap = WrapLabeled("Company", _cmbCompany);
+        grid.Controls.Add(companyWrap, 0, 2);
+        grid.SetColumnSpan(companyWrap, 2);
         grid.Controls.Add(WrapLabeled("Employment Type", _cmbEmploymentType), 0, 3);
         grid.Controls.Add(WrapLabeled("Status", _cmbStatus), 1, 3);
         grid.Controls.Add(WrapLabeled("Salary Type", _cmbSalaryType), 0, 4);
@@ -165,7 +164,6 @@ public class AddEmployeeModal : BaseModalForm
             _txtPhone.Text = existingEmployee.Phone;
             _txtSalary.Text = existingEmployee.BasicSalary.ToString("0.##");
             _cmbCompany.SelectedItem = existingEmployee.Company;
-            _cmbDepartment.SelectedItem = existingEmployee.Department;
             _cmbEmploymentType.SelectedItem = existingEmployee.EmploymentType;
             _cmbStatus.SelectedItem = existingEmployee.Status;
             _dtpDateHired.Value = existingEmployee.DateHired;
@@ -292,7 +290,6 @@ public class AddEmployeeModal : BaseModalForm
             Initials: EmployeeDirectoryService.ComputeInitials(name),
             FullName: name,
             Company: _cmbCompany.SelectedItem,
-            Department: _cmbDepartment.SelectedItem,
             Position: _txtPosition.Text.Trim(),
             EmploymentType: _cmbEmploymentType.SelectedItem,
             Status: _cmbStatus.SelectedItem,

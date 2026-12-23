@@ -212,7 +212,7 @@ public class ViewDetailsModal : BaseModalForm
         };
         lnkSeeAll.LinkClicked += (_, _) =>
         {
-            using var attModal = new EmployeeAttendanceModal(initials, name, company, employee.Department, employee.EmployeeId);
+            using var attModal = new EmployeeAttendanceModal(initials, name, company, employee.Position, employee.EmployeeId);
             attModal.ShowDialog(this);
         };
         attendanceCard.Controls.Add(attLeft);
@@ -247,7 +247,7 @@ public class ViewDetailsModal : BaseModalForm
         };
         btnAttendance.Click += (_, _) =>
         {
-            using var attModal = new EmployeeAttendanceModal(initials, name, company, employee.Department, employee.EmployeeId);
+            using var attModal = new EmployeeAttendanceModal(initials, name, company, employee.Position, employee.EmployeeId);
             attModal.ShowDialog(this);
         };
 

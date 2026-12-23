@@ -34,7 +34,11 @@ public class AddEmployeeModal : BaseModalForm
 
     public EmployeeRecord? CreatedEmployee { get; private set; }
 
-    public AddEmployeeModal(string nextEmployeeId, EmployeeRecord? existingEmployee = null)
+    public AddEmployeeModal(
+        string nextEmployeeId,
+        EmployeeRecord? existingEmployee = null,
+        IReadOnlyList<string>? availableCompanies = null,
+        bool lockCompany = false)
     {
         _nextEmployeeId = existingEmployee?.EmployeeId ?? nextEmployeeId;
         _existingEmployee = existingEmployee;
@@ -96,8 +100,11 @@ public class AddEmployeeModal : BaseModalForm
         _txtPhone = CreateField("Contact Number", "209 555-0188");
         _txtSalary = CreateField("Basic Salary (PHP)", "25000");
 
-        _cmbCompany = CreateDropdown(["MCT Hotel", "MCT Corp", "MCT Tech", "MCT Logistics"]);
-        _cmbDepartment = CreateDropdown(AdminStore.Shared.GetDepartmentNames());
+        string[] companies = availableCompanies is { Count: > 0 }
+            ? availableCompanies.ToArray()
+            : ["MCT Hotel", "MCT Corp", "MCT Tech", "MCT Logistics"];
+        _cmbCompany = CreateDropdown(companies);
+        _cmbDepartment = CreateDropdown(["Operations", "Finance", "Human Resources", "Engineering", "Administration", "General"]);
         _cmbEmploymentType = CreateDropdown(["Regular", "Probationary", "Contractual"]);
         _cmbStatus = CreateDropdown(["Active", "Inactive"]);
 
@@ -194,11 +201,14 @@ public class AddEmployeeModal : BaseModalForm
             _txtPagIbigAmount.Text = "200";
         }
 
-        if (SessionContext.IsSupervisor && SessionContext.AssignedDepartments.Count > 0)
+        if (lockCompany)
         {
-            var assigned = SessionContext.AssignedDepartments.ToArray();
-            _cmbDepartment.SetItems(assigned, existingEmployee?.Department ?? assigned[0]);
-            _cmbDepartment.Enabled = assigned.Length > 1;
+            _cmbCompany.Enabled = false;
+        }
+        else if (AppSession.IsSupervisor && !string.IsNullOrWhiteSpace(AppSession.ActiveCompanyName))
+        {
+            _cmbCompany.SetItems([AppSession.ActiveCompanyName], AppSession.ActiveCompanyName);
+            _cmbCompany.Enabled = false;
         }
     }
 

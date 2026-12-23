@@ -5,6 +5,8 @@ using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Auth;
+using MCT.PayrollAttendance.Services.Operations;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -134,7 +136,7 @@ public class PayrollProcessingControl : UserControl
             Size = new Size(164, 36),
             Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold)
         };
-        btnApprove.Click += (_, _) =>
+        btnApprove.Click += async (_, _) =>
         {
             int pendingCount = _items.Count(i => i.Status == "Calculated");
             if (pendingCount == 0)
@@ -147,6 +149,21 @@ public class PayrollProcessingControl : UserControl
                 "Approve & Process Payroll",
                 $"Approve payroll for {pendingCount} employee(s) and queue the batch for payslip generation?",
                 confirmText: "Approve & Process"))
+            {
+                return;
+            }
+            if (!AppSession.ActiveCompanyId.HasValue)
+            {
+                MessageBox.Show(FindForm(), "No active company selected.", "Access Denied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            var auditRes = await AppServices.Operations.RecordPayrollGeneratedAsync(
+                AppSession.SessionToken,
+                AppSession.ActiveCompanyId.Value,
+                DateTime.Today.ToString("MMMM yyyy"),
+                _items.Count,
+                _items.Sum(i => i.NetPay));
+            if (AppServices.HandleAuthorizationFailure(auditRes, FindForm()))
             {
                 return;
             }
@@ -206,7 +223,8 @@ public class PayrollProcessingControl : UserControl
         _searchInput.SearchTextChanged += (_, _) => { _currentPage = 1; BindRows(); };
 
         _companyFilter = new FilterDropdown { Dock = DockStyle.Fill };
-        _companyFilter.SetItems(["All Companies", "MCT Hotel", "MCT Corp", "MCT Tech", "MCT Logistics"], "All Companies");
+        _companyFilter.SetItems([AppSession.ActiveCompanyName ?? "Active Company"], AppSession.ActiveCompanyName ?? "Active Company");
+        _companyFilter.Visible = false;
         _companyFilter.SelectedItemChanged += (_, val) => { _selectedCompany = val; _currentPage = 1; BindRows(); };
 
         toolbar.Controls.Add(_searchInput, 0, 0);
@@ -504,11 +522,17 @@ public class PayrollProcessingControl : UserControl
 
     private static List<PayrollItem> BuildPayrollItems()
     {
-        return SessionContext.FilterEmployeesForCurrentUser(EmployeeDirectoryService.SharedEmployees)
-            .Where(e => e.Status == "Active")
+        var scopedEmployees = CompanyScopeLoader.LoadActiveCompanyEmployeesSync(Permission.ManagePayroll);
+        var scopedAttendance = CompanyScopeLoader.LoadActiveCompanyAttendanceSync();
+
+        return scopedEmployees
+            .Where(e => e.Status.Equals("Active", StringComparison.OrdinalIgnoreCase))
             .Select(e =>
             {
-                var attendance = AttendanceStore.Shared.ComputeEmployeeSummary(e.EmployeeId, e.FullName);
+                var empAtt = scopedAttendance.Where(a =>
+                    a.EmployeeId.Equals(e.EmployeeId, StringComparison.OrdinalIgnoreCase)
+                    || a.EmployeeName.Equals(e.FullName, StringComparison.OrdinalIgnoreCase));
+                var attendance = CompanyScopeLoader.ComputeAttendanceSummary(empAtt);
                 var (overtimePay, attendanceDeduction) = ComputeAttendancePayAdjustments(e.BasicSalary, attendance);
 
                 decimal gross = e.BasicSalary + e.Allowances + overtimePay;

@@ -1,9 +1,10 @@
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
-using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Data.Repositories;
-using MCT.PayrollAttendance.Forms.Modals;
+using MCT.PayrollAttendance.Forms.Validation;
+using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Auth;
 
 namespace MCT.PayrollAttendance.Forms;
 
@@ -12,11 +13,24 @@ namespace MCT.PayrollAttendance.Forms;
 /// </summary>
 public class LoginForm : Form
 {
+    private readonly IAuthenticationService _authService;
     private readonly AppTextBox _txtEmail;
     private readonly AppTextBox _txtPassword;
+    private readonly RoundedPanel _errorBanner;
+    private readonly Label _lblBannerMessage;
+    private readonly AppButton _btnSignIn;
 
-    public LoginForm()
+    private bool _hasAttemptedSubmit;
+    private bool _isAuthenticating;
+
+    public LoginForm() : this(Program.CreateAuthenticationService())
     {
+    }
+
+    public LoginForm(IAuthenticationService authService)
+    {
+        _authService = authService ?? throw new ArgumentNullException(nameof(authService));
+
         Text = "MCT Payroll Attendance — Sign In";
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -136,7 +150,7 @@ public class LoginForm : Form
         rightHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 580f));
         rightHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
         rightHost.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
-        rightHost.RowStyles.Add(new RowStyle(SizeType.Absolute, 640f));
+        rightHost.RowStyles.Add(new RowStyle(SizeType.Absolute, 680f));
         rightHost.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
 
         var shadowHost = new Panel
@@ -176,7 +190,7 @@ public class LoginForm : Form
             CornerRadius = AppTheme.Radii.Modal,
             BorderColor = AppTheme.Colors.BorderDefault,
             BorderThickness = 1f,
-            Padding = new Padding(64, 48, 64, 48),
+            Padding = new Padding(64, 44, 64, 44),
             Margin = new Padding(0)
         };
 
@@ -200,7 +214,7 @@ public class LoginForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 1,
-            RowCount = 6,
+            RowCount = 7,
             BackColor = AppTheme.Colors.SurfaceWhite,
             Margin = new Padding(0),
             Padding = new Padding(0)
@@ -208,6 +222,7 @@ public class LoginForm : Form
         cardLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         cardLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Welcome Back
         cardLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Subtitle
+        cardLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Inline error banner
         cardLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Email
         cardLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Password
         cardLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Forgot link
@@ -234,8 +249,34 @@ public class LoginForm : Form
             TextAlign = ContentAlignment.MiddleCenter,
             AutoSize = true,
             Dock = DockStyle.Top,
-            Margin = new Padding(0, 14, 0, 0)
+            Margin = new Padding(0, 12, 0, 0)
         };
+
+        _errorBanner = new RoundedPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.FromArgb(254, 242, 242),
+            CornerRadius = 10,
+            BorderColor = AppTheme.Colors.ErrorText,
+            BorderThickness = 1f,
+            Padding = new Padding(14, 10, 14, 10),
+            Margin = new Padding(0, 20, 0, 0),
+            Visible = false
+        };
+
+        _lblBannerMessage = new Label
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            MaximumSize = new Size(410, 0),
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
+            ForeColor = AppTheme.Colors.ErrorText,
+            BackColor = Color.Transparent,
+            UseCompatibleTextRendering = true
+        };
+        _errorBanner.Controls.Add(_lblBannerMessage);
 
         _txtEmail = new AppTextBox
         {
@@ -249,8 +290,9 @@ public class LoginForm : Form
             CornerRadius = AppTheme.Radii.InputLarge,
             InputFont = AppTheme.Typography.CreateFont(12.5f, FontStyle.Regular),
             Dock = DockStyle.Top,
-            Margin = new Padding(0, 48, 0, 0)
+            Margin = new Padding(0, 32, 0, 0)
         };
+        _txtEmail.TextChanged += (_, _) => OnEmailChanged();
 
         _txtPassword = new AppTextBox
         {
@@ -266,15 +308,16 @@ public class LoginForm : Form
             CornerRadius = AppTheme.Radii.InputLarge,
             InputFont = AppTheme.Typography.CreateFont(12.5f, FontStyle.Regular),
             Dock = DockStyle.Top,
-            Margin = new Padding(0, 28, 0, 0)
+            Margin = new Padding(0, 22, 0, 0)
         };
+        _txtPassword.TextChanged += (_, _) => OnPasswordChanged();
 
         var forgotPanel = new Panel
         {
             Dock = DockStyle.Top,
             Height = 26,
             BackColor = Color.Transparent,
-            Margin = new Padding(0, 14, 0, 0),
+            Margin = new Padding(0, 12, 0, 0),
             Padding = new Padding(0)
         };
         var lnkForgot = new LinkLabel
@@ -291,42 +334,27 @@ public class LoginForm : Form
             Margin = new Padding(0),
             Padding = new Padding(0)
         };
-        lnkForgot.LinkClicked += (_, _) => RunForgotPasswordFlow();
+        lnkForgot.LinkClicked += (_, _) => ShowForgotPasswordNotice();
         forgotPanel.Controls.Add(lnkForgot);
 
-        var btnSignIn = new AppButton
+        _btnSignIn = new AppButton
         {
             Variant = AppButtonVariant.LoginPrimary,
             Text = "Sign In",
             Font = AppTheme.Typography.CreateFont(13f, FontStyle.Bold),
             Dock = DockStyle.Top,
             Height = 49,
-            Margin = new Padding(0, 28, 0, 0)
+            Margin = new Padding(0, 24, 0, 0)
         };
-        btnSignIn.Click += (_, _) => HandleSignIn();
+        _btnSignIn.Click += async (_, _) => await HandleSignInAsync();
 
         cardLayout.Controls.Add(lblWelcome, 0, 0);
         cardLayout.Controls.Add(lblSub, 0, 1);
-        cardLayout.Controls.Add(_txtEmail, 0, 2);
-        cardLayout.Controls.Add(_txtPassword, 0, 3);
-        cardLayout.Controls.Add(forgotPanel, 0, 4);
-        cardLayout.Controls.Add(btnSignIn, 0, 5);
-
-        var lblDefaultHint = new Label
-        {
-            Text = "Default Admin: admin@mct.com  /  admin123",
-            Font = AppTheme.Typography.CreateFont(9f, FontStyle.Regular),
-            ForeColor = AppTheme.Colors.TextMuted,
-            UseCompatibleTextRendering = true,
-            TextAlign = ContentAlignment.MiddleCenter,
-            AutoSize = false,
-            Height = 22,
-            Dock = DockStyle.Top,
-            Margin = new Padding(0, 14, 0, 0)
-        };
-        cardLayout.RowCount = 7;
-        cardLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        cardLayout.Controls.Add(lblDefaultHint, 0, 6);
+        cardLayout.Controls.Add(_errorBanner, 0, 2);
+        cardLayout.Controls.Add(_txtEmail, 0, 3);
+        cardLayout.Controls.Add(_txtPassword, 0, 4);
+        cardLayout.Controls.Add(forgotPanel, 0, 5);
+        cardLayout.Controls.Add(_btnSignIn, 0, 6);
 
         cardCenterHost.Controls.Add(cardLayout, 0, 1);
         card.Controls.Add(cardCenterHost);
@@ -337,106 +365,145 @@ public class LoginForm : Form
         layout.Controls.Add(rightHost, 1, 0);
         Controls.Add(layout);
 
-        AcceptButton = btnSignIn;
+        AcceptButton = _btnSignIn;
     }
 
-    private async void HandleSignIn()
+    private void OnEmailChanged()
     {
-        bool valid = true;
-        if (string.IsNullOrWhiteSpace(_txtEmail.Text))
-        {
-            _txtEmail.ErrorMessage = "Email Address is required.";
-            _txtEmail.Height = 76;
-            valid = false;
-        }
-        else
-        {
-            _txtEmail.ErrorMessage = string.Empty;
-            _txtEmail.Height = 56;
-        }
-
-        if (string.IsNullOrWhiteSpace(_txtPassword.Text))
-        {
-            _txtPassword.ErrorMessage = "Password is required.";
-            _txtPassword.Height = 76;
-            valid = false;
-        }
-        else
-        {
-            _txtPassword.ErrorMessage = string.Empty;
-            _txtPassword.Height = 56;
-        }
-
-        if (!valid)
+        if (!_hasAttemptedSubmit && string.IsNullOrEmpty(_txtEmail.ErrorMessage))
         {
             return;
         }
 
-        bool authenticatedViaDb = false;
+        ApplyFieldError(_txtEmail, LoginFormValidator.ValidateEmail(_txtEmail.Text));
+        if (_errorBanner.Visible)
+        {
+            ClearBannerError();
+        }
+    }
+
+    private void OnPasswordChanged()
+    {
+        if (!_hasAttemptedSubmit && string.IsNullOrEmpty(_txtPassword.ErrorMessage))
+        {
+            return;
+        }
+
+        ApplyFieldError(_txtPassword, LoginFormValidator.ValidatePassword(_txtPassword.Text));
+        if (_errorBanner.Visible)
+        {
+            ClearBannerError();
+        }
+    }
+
+    private async Task HandleSignInAsync()
+    {
+        if (_isAuthenticating)
+        {
+            return;
+        }
+
+        _hasAttemptedSubmit = true;
+        ClearBannerError();
+
+        FormValidationResult validation = LoginFormValidator.Validate(_txtEmail.Text, _txtPassword.Text);
+        ApplyFieldError(_txtEmail, validation.EmailError);
+        ApplyFieldError(_txtPassword, validation.PasswordError);
+
+        if (!validation.IsValid)
+        {
+            return;
+        }
+
+        SetAuthenticatingState(true);
         try
         {
-            if (await DbContextFactory.CanConnectAsync())
+            AuthResult result = await _authService.LoginAsync(
+                new LoginRequest(_txtEmail.Text, _txtPassword.Text),
+                Environment.MachineName);
+
+            if (!result.Succeeded || result.User is null || string.IsNullOrWhiteSpace(result.SessionToken))
             {
-                var authRepo = new AuthRepository();
-                var user = await authRepo.AuthenticateAsync(_txtEmail.Text, _txtPassword.Text);
-                if (user is null)
+                if (result.FailureReason == AuthFailureReason.ValidationFailed)
                 {
-                    _txtPassword.ErrorMessage = "Invalid email/username or password.";
-                    _txtPassword.Height = 76;
-                    return;
+                    result.FieldErrors.TryGetValue(AuthInputValidator.EmailField, out string? emailErr);
+                    result.FieldErrors.TryGetValue(AuthInputValidator.PasswordField, out string? passErr);
+                    ApplyFieldError(_txtEmail, emailErr);
+                    ApplyFieldError(_txtPassword, passErr);
+                    if (emailErr is null && passErr is null)
+                    {
+                        ShowBannerError(result.Message);
+                    }
+                }
+                else
+                {
+                    ShowBannerError(string.IsNullOrWhiteSpace(result.Message)
+                        ? AuthenticationService.InvalidCredentialsMessage
+                        : result.Message);
                 }
 
-                AppSession.SetUser(user);
-                authenticatedViaDb = true;
+                return;
             }
+
+            AppSession.SetSession(result.User, result.SessionToken);
+            DialogResult = DialogResult.OK;
+            Close();
         }
         catch
         {
-            // Database not configured yet; fall back to local AdminStore authentication.
+            // Fail closed on any unexpected failure: never set DialogResult.OK.
+            ShowBannerError(AuthenticationService.DatabaseUnavailableMessage);
         }
-
-        if (!authenticatedViaDb)
+        finally
         {
-            var account = AdminStore.Shared.Authenticate(_txtEmail.Text, _txtPassword.Text);
-            if (account is null)
+            if (!IsDisposed)
             {
-                _txtPassword.ErrorMessage = "Invalid email or password, or account is inactive.";
-                _txtPassword.Height = 76;
-                return;
+                SetAuthenticatingState(false);
             }
-
-            SessionContext.SetCurrentUser(account);
         }
-
-        DialogResult = DialogResult.OK;
-        Close();
     }
 
-    private void RunForgotPasswordFlow()
+    private void SetAuthenticatingState(bool isAuthenticating)
     {
-        while (true)
+        _isAuthenticating = isAuthenticating;
+        _btnSignIn.Enabled = !isAuthenticating;
+        _btnSignIn.Text = isAuthenticating ? "Signing In..." : "Sign In";
+        UseWaitCursor = isAuthenticating;
+    }
+
+    private static void ApplyFieldError(AppTextBox field, string? error)
+    {
+        if (string.IsNullOrWhiteSpace(error))
         {
-            using var resetModal = new ResetPasswordModal();
-            if (resetModal.ShowDialog(this) != DialogResult.OK)
-            {
-                return;
-            }
-
-            using var verifyModal = new VerifyEmailModal(resetModal.EmailAddress);
-            var verifyResult = verifyModal.ShowDialog(this);
-            if (verifyResult == DialogResult.Retry)
-            {
-                continue;
-            }
-
-            if (verifyResult != DialogResult.OK)
-            {
-                return;
-            }
-
-            using var updatedModal = new PasswordUpdatedModal();
-            updatedModal.ShowDialog(this);
-            return;
+            field.ErrorMessage = string.Empty;
+            field.Height = 56;
         }
+        else
+        {
+            field.ErrorMessage = error;
+            field.Height = 76;
+        }
+    }
+
+    private void ShowBannerError(string message)
+    {
+        _lblBannerMessage.Text = message;
+        _errorBanner.Visible = true;
+    }
+
+    private void ClearBannerError()
+    {
+        _lblBannerMessage.Text = string.Empty;
+        _errorBanner.Visible = false;
+    }
+
+    private void ShowForgotPasswordNotice()
+    {
+        MessageBox.Show(
+            this,
+            "Password reset is managed by your System Administrator.\nPlease contact your IT or Payroll System Administrator for assistance.",
+            "Forgot Password",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
     }
 }

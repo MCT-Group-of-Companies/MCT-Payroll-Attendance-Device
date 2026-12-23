@@ -4,6 +4,8 @@ using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Auth;
+using MCT.PayrollAttendance.Services.Operations;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -51,8 +53,8 @@ public class DeductionsControl : UserControl
         Dock = DockStyle.Fill;
         Padding = new Padding(0, 8, 0, 12);
 
-        _rows = SessionContext.FilterEmployeesForCurrentUser(EmployeeDirectoryService.SharedEmployees)
-            .Where(e => e.Status == "Active")
+        _rows = CompanyScopeLoader.LoadActiveCompanyEmployeesSync(Permission.ManageDeductions)
+            .Where(e => e.Status.Equals("Active", StringComparison.OrdinalIgnoreCase))
             .Select(e =>
             {
                 decimal sss = EmployeeDirectoryService.GetSssContribution(e);
@@ -125,7 +127,8 @@ public class DeductionsControl : UserControl
         _searchInput.SearchTextChanged += (_, _) => { _currentPage = 1; BindRows(); };
 
         _companyFilter = new FilterDropdown { Dock = DockStyle.Fill };
-        _companyFilter.SetItems(["All Companies", "MCT Hotel", "MCT Corp", "MCT Tech", "MCT Logistics"], "All Companies");
+        _companyFilter.SetItems([AppSession.ActiveCompanyName ?? "Active Company"], AppSession.ActiveCompanyName ?? "Active Company");
+        _companyFilter.Visible = false;
         _companyFilter.SelectedItemChanged += (_, val) => { _selectedCompany = val; _currentPage = 1; BindRows(); };
 
         toolbar.Controls.Add(_searchInput, 0, 0);

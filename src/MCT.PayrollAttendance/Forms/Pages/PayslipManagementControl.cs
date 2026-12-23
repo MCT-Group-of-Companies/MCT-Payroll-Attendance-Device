@@ -5,6 +5,8 @@ using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Auth;
+using MCT.PayrollAttendance.Services.Operations;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -198,7 +200,8 @@ public class PayslipManagementControl : UserControl
         _searchInput.SearchTextChanged += (_, _) => { _currentPage = 1; BindRows(); };
 
         _companyFilter = new FilterDropdown { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 10, 0) };
-        _companyFilter.SetItems(["All Companies", "MCT Hotel", "MCT Corp", "MCT Tech", "MCT Logistics"], "All Companies");
+        _companyFilter.SetItems([AppSession.ActiveCompanyName ?? "Active Company"], AppSession.ActiveCompanyName ?? "Active Company");
+        _companyFilter.Visible = false;
         _companyFilter.SelectedItemChanged += (_, val) => { _selectedCompany = val; _currentPage = 1; BindRows(); };
 
         _statusFilter = new FilterDropdown { Dock = DockStyle.Fill };
@@ -310,8 +313,8 @@ public class PayslipManagementControl : UserControl
 
     private void InitializePayslipData()
     {
-        var activeEmployees = SessionContext.FilterEmployeesForCurrentUser(EmployeeDirectoryService.SharedEmployees)
-            .Where(e => e.Status == "Active")
+        var activeEmployees = CompanyScopeLoader.LoadActiveCompanyEmployeesSync(Permission.ManagePayslips)
+            .Where(e => e.Status.Equals("Active", StringComparison.OrdinalIgnoreCase))
             .ToList();
 
         foreach (var period in Periods)
@@ -660,8 +663,14 @@ public class PayslipManagementControl : UserControl
         PayslipDocumentService.ShowPrintPreview(FindForm(), _focusedItem.Employee, _focusedItem.PayslipId, _focusedItem.Period, _focusedItem.PayDate, _focusedItem.Status);
     }
 
-    private void DownloadPayslip(PayslipItem item)
+    private async void DownloadPayslip(PayslipItem item)
     {
+        if (!AppSession.ActiveCompanyId.HasValue)
+        {
+            MessageBox.Show(FindForm(), "No active company selected.", "Access Denied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
         using var sfd = new SaveFileDialog
         {
             Filter = "PDF Document (*.pdf)|*.pdf|Word Document (*.doc)|*.doc|CSV Spreadsheet (*.csv)|*.csv|Printable HTML (*.html)|*.html",
@@ -673,6 +682,18 @@ public class PayslipManagementControl : UserControl
         }
 
         string ext = Path.GetExtension(sfd.FileName).ToLowerInvariant();
+        var auditRes = await AppServices.Operations.RecordPayslipDownloadedAsync(
+            AppSession.SessionToken,
+            AppSession.ActiveCompanyId.Value,
+            item.Employee.EmployeeId,
+            item.PayslipId,
+            ext.TrimStart('.').ToUpperInvariant());
+
+        if (AppServices.HandleAuthorizationFailure(auditRes, FindForm()))
+        {
+            return;
+        }
+
         switch (ext)
         {
             case ".pdf":

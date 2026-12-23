@@ -1,83 +1,101 @@
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Modals;
-using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Admin;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
 /// <summary>
-/// System Admin page: Admin-only management of company departments, multi-department supervisor assignments,
-/// and per-supervisor module access configuration.
+/// System Admin control (ADMIN only): manages PostgreSQL Companies, Admin/Supervisor User Accounts,
+/// and read-only paginated Audit Logs.
 /// </summary>
 public class SystemAdminControl : UserControl
 {
-    private const int PageSize = 5;
+    private const int AuditPageSize = 20;
 
-    private sealed class AccountTableRow
+    private sealed class CompanyRow
     {
-        public required UserAccountRecord Source { get; init; }
-        public required string AccountId { get; init; }
-        public required string Account { get; init; }
-        public required AntdUI.CellTag Role { get; init; }
-        public required string Departments { get; init; }
-        public required string ModuleAccess { get; init; }
+        public required CompanyDto Source { get; init; }
+        public required string CompanyName { get; init; }
+        public required string Employees { get; init; }
+        public required string Supervisors { get; init; }
         public required AntdUI.CellTag Status { get; init; }
-        public required AntdUI.CellLink Configure { get; init; }
         public required AntdUI.CellLink Action { get; init; }
     }
 
-    private sealed class DepartmentTableRow
+    private sealed class UserRow
     {
-        public required DepartmentRecord Source { get; init; }
-        public required string DepartmentId { get; init; }
-        public required string Name { get; init; }
-        public required string Description { get; init; }
-        public required string Supervisors { get; init; }
-        public required string Employees { get; init; }
+        public required UserAccountDto Source { get; init; }
+        public required string Code { get; init; }
+        public required string Account { get; init; }
+        public required AntdUI.CellTag Role { get; init; }
+        public required string Companies { get; init; }
         public required AntdUI.CellTag Status { get; init; }
+        public required AntdUI.CellLink Action { get; init; }
     }
 
-    private readonly StatCard _cardDepartments;
+    private sealed class AuditRow
+    {
+        public required string Timestamp { get; init; }
+        public required string Actor { get; init; }
+        public required string Company { get; init; }
+        public required string Module { get; init; }
+        public required string Action { get; init; }
+        public required string Target { get; init; }
+        public required string Details { get; init; }
+    }
+
+    private readonly StatCard _cardCompanies;
+    private readonly StatCard _cardUsers;
     private readonly StatCard _cardSupervisors;
-    private readonly StatCard _cardActiveAccounts;
-    private readonly StatCard _cardCoverage;
+    private readonly StatCard _cardAuditEvents;
 
-    private readonly SearchInput _searchInput;
-    private readonly FilterDropdown _departmentFilter;
-    private readonly AntdUI.Table _accountsGrid;
-    private readonly EmptyState _accountsEmpty;
-    private readonly PaginationBar _accountsPagination;
-    private readonly AntdUI.Table _departmentsGrid;
+    private readonly TabControl _tabs;
+    private readonly AntdUI.Table _companiesGrid;
+    private readonly AntdUI.Table _usersGrid;
+    private readonly AntdUI.Table _auditGrid;
+    private readonly PaginationBar _auditPagination;
 
-    private string _selectedDepartment = "All Departments";
-    private int _currentPage = 1;
+    private readonly ComboBox _cboAuditModule;
+    private readonly ComboBox _cboAuditAction;
+    private readonly ComboBox _cboAuditCompany;
+    private readonly DateTimePicker _dtAuditFrom;
+    private readonly DateTimePicker _dtAuditTo;
+
+    private IReadOnlyList<CompanyDto> _companies = [];
+    private IReadOnlyList<UserAccountDto> _users = [];
+    private int _auditPage = 1;
 
     public SystemAdminControl()
     {
         DoubleBuffered = true;
         BackColor = AppTheme.Colors.SurfaceWhite;
         Dock = DockStyle.Fill;
-        Padding = new Padding(0, 8, 0, 12);
+        Padding = new Padding(AppTheme.Spacing.PagePadding, 6, AppTheme.Spacing.PagePadding, 12);
 
-        if (!SessionContext.IsAdmin)
+        if (!AppSession.IsAdmin)
         {
             Controls.Add(new EmptyState
             {
                 Dock = DockStyle.Fill,
                 Title = "Administrator Access Required",
-                Description = "Only the System Administrator can manage departments and supervisor accounts."
+                Description = "Only a System Administrator can manage companies, user accounts, and audit logs."
             });
-            _cardDepartments = new StatCard();
+            _cardCompanies = new StatCard();
+            _cardUsers = new StatCard();
             _cardSupervisors = new StatCard();
-            _cardActiveAccounts = new StatCard();
-            _cardCoverage = new StatCard();
-            _searchInput = new SearchInput();
-            _departmentFilter = new FilterDropdown();
-            _accountsGrid = MctTableHelper.CreateTable();
-            _accountsEmpty = new EmptyState();
-            _accountsPagination = new PaginationBar();
-            _departmentsGrid = MctTableHelper.CreateTable();
+            _cardAuditEvents = new StatCard();
+            _tabs = new TabControl();
+            _companiesGrid = MctTableHelper.CreateTable();
+            _usersGrid = MctTableHelper.CreateTable();
+            _auditGrid = MctTableHelper.CreateTable();
+            _auditPagination = new PaginationBar();
+            _cboAuditModule = new ComboBox();
+            _cboAuditAction = new ComboBox();
+            _cboAuditCompany = new ComboBox();
+            _dtAuditFrom = new DateTimePicker();
+            _dtAuditTo = new DateTimePicker();
             return;
         }
 
@@ -86,8 +104,7 @@ public class SystemAdminControl : UserControl
         {
             Dock = DockStyle.Top,
             Height = 46,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            Padding = new Padding(AppTheme.Spacing.PagePadding, 0, AppTheme.Spacing.PagePadding, 8)
+            BackColor = AppTheme.Colors.SurfaceWhite
         };
 
         var actionFlow = new FlowLayoutPanel
@@ -99,382 +116,450 @@ public class SystemAdminControl : UserControl
             BackColor = Color.Transparent
         };
 
-        var btnCreateDept = new AppButton
+        var btnCreateCompany = new AppButton
         {
             Variant = AppButtonVariant.SecondaryOutline,
-            Text = "+ Create Department",
-            Size = new Size(176, 36),
+            Text = "+ Create Company",
+            Size = new Size(164, 36),
             Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold),
             Margin = new Padding(0, 0, 10, 0)
         };
-        btnCreateDept.Click += (_, _) => OpenCreateDepartmentModal();
+        btnCreateCompany.Click += async (_, _) => await CreateCompanyAsync();
 
-        var btnCreateSupervisor = new AppButton
+        var btnCreateUser = new AppButton
         {
             Variant = AppButtonVariant.CompactAction,
             CornerRadius = AppTheme.Radii.Button,
-            Text = "+ Create Supervisor Account",
-            Size = new Size(220, 36),
+            Text = "+ Create User Account",
+            Size = new Size(192, 36),
             Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold)
         };
-        btnCreateSupervisor.Click += (_, _) => OpenCreateSupervisorModal();
+        btnCreateUser.Click += async (_, _) => await CreateUserAsync();
 
-        actionFlow.Controls.Add(btnCreateDept);
-        actionFlow.Controls.Add(btnCreateSupervisor);
+        actionFlow.Controls.Add(btnCreateCompany);
+        actionFlow.Controls.Add(btnCreateUser);
         actionBar.Controls.Add(actionFlow);
 
-        // 2. KPI Summary Row
-        var kpiRow = new TableLayoutPanel
+        // 2. KPI Summary Cards
+        var summaryRow = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 136,
+            Height = 144,
             ColumnCount = 4,
             RowCount = 1,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            Padding = new Padding(AppTheme.Spacing.PagePadding, 0, AppTheme.Spacing.PagePadding, 10)
+            Padding = new Padding(0, 4, 0, 10),
+            BackColor = AppTheme.Colors.SurfaceWhite
         };
+        summaryRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         for (int i = 0; i < 4; i++)
         {
-            kpiRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+            summaryRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
         }
-        kpiRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        _cardDepartments = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 10, 0), Title = "Total Departments", Subtext = "Active company units", Icon = StatCardIcon.Employees, AccentColor = AppTheme.Colors.PrimarySolid };
-        _cardSupervisors = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 10, 0), Title = "Supervisor Accounts", Subtext = "Department-scoped access", Icon = StatCardIcon.Present, AccentColor = AppTheme.Colors.StatusActiveFg };
-        _cardActiveAccounts = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 10, 0), Title = "Active Accounts", Subtext = "Enabled system logins", Icon = StatCardIcon.Payroll, AccentColor = AppTheme.Colors.PrimaryDeep };
-        _cardCoverage = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(0), Title = "Dept Coverage", Subtext = "With assigned supervisor", Icon = StatCardIcon.Alert, AccentColor = AppTheme.Colors.Primary };
+        _cardCompanies = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 9, 0), Title = "Companies", Subtext = "Active organizations", Icon = StatCardIcon.Payroll, AccentColor = AppTheme.Colors.PrimarySolid };
+        _cardUsers = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(3, 0, 6, 0), Title = "Login Accounts", Subtext = "Admins & Supervisors", Icon = StatCardIcon.Employees, AccentColor = AppTheme.Colors.PrimaryDeep };
+        _cardSupervisors = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(6, 0, 3, 0), Title = "Active Supervisors", Subtext = "Operational operators", Icon = StatCardIcon.Present, AccentColor = AppTheme.Colors.StatusActiveFg };
+        _cardAuditEvents = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(9, 0, 0, 0), Title = "Audit Trail", Subtext = "Recorded system events", Icon = StatCardIcon.Alert, AccentColor = AppTheme.Colors.Primary };
 
-        kpiRow.Controls.Add(_cardDepartments, 0, 0);
-        kpiRow.Controls.Add(_cardSupervisors, 1, 0);
-        kpiRow.Controls.Add(_cardActiveAccounts, 2, 0);
-        kpiRow.Controls.Add(_cardCoverage, 3, 0);
+        summaryRow.Controls.Add(_cardCompanies, 0, 0);
+        summaryRow.Controls.Add(_cardUsers, 1, 0);
+        summaryRow.Controls.Add(_cardSupervisors, 2, 0);
+        summaryRow.Controls.Add(_cardAuditEvents, 3, 0);
 
-        // 3. Main Split: Accounts (top) + Departments (bottom)
-        var mainSplit = new TableLayoutPanel
+        // 3. Tabs: Companies, Users, Audit Logs
+        _tabs = new TabControl
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 2,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            Padding = new Padding(AppTheme.Spacing.PagePadding, 0, AppTheme.Spacing.PagePadding, 0)
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold)
         };
-        mainSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        mainSplit.RowStyles.Add(new RowStyle(SizeType.Percent, 58f));
-        mainSplit.RowStyles.Add(new RowStyle(SizeType.Percent, 42f));
 
-        // 3a. Supervisor & Admin Accounts Section
-        var accountsCard = new SectionCard
+        var tabCompanies = new TabPage("Companies") { BackColor = AppTheme.Colors.SurfaceWhite, Padding = new Padding(0, 8, 0, 0) };
+        var tabUsers = new TabPage("Users & Assignments") { BackColor = AppTheme.Colors.SurfaceWhite, Padding = new Padding(0, 8, 0, 0) };
+        var tabAudit = new TabPage("Audit Logs (Read Only)") { BackColor = AppTheme.Colors.SurfaceWhite, Padding = new Padding(0, 8, 0, 0) };
+
+        // Companies grid
+        _companiesGrid = MctTableHelper.CreateTable(rowHeight: 42, headerHeight: 38);
+        _companiesGrid.Columns =
+        [
+            new AntdUI.Column("CompanyName", "COMPANY NAME", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Employees", "ACTIVE EMPLOYEES", AntdUI.ColumnAlign.Center) { Width = "18%" },
+            new AntdUI.Column("Supervisors", "ACTIVE SUPERVISORS", AntdUI.ColumnAlign.Center) { Width = "18%" },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "14%" },
+            new AntdUI.Column("Action", "ACTION", AntdUI.ColumnAlign.Center) { Width = "14%" }
+        ];
+        _companiesGrid.CellButtonClick += (_, e) =>
         {
-            Dock = DockStyle.Fill,
-            Title = "Supervisor & Admin Accounts",
-            Subtitle = "Assign one or more departments and configure which payroll modules each supervisor can access.",
-            Margin = new Padding(0, 0, 0, 12)
+            if (e.Record is CompanyRow row)
+            {
+                PopupMenuHelper.Show(
+                    _companiesGrid,
+                    new Point(e.Rect.Left, e.Rect.Bottom),
+                    ("Rename Company", () => _ = EditCompanyAsync(row.Source)),
+                    (row.Source.IsActive ? "Deactivate Company" : "Reactivate Company", () => _ = ToggleCompanyActiveAsync(row.Source)),
+                    ("Delete Company Permanently", () => _ = DeleteCompanyAsync(row.Source)));
+            }
         };
+        tabCompanies.Controls.Add(_companiesGrid);
 
-        var accountsBody = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };
+        // Users grid
+        _usersGrid = MctTableHelper.CreateTable(rowHeight: 44, headerHeight: 38);
+        _usersGrid.Columns =
+        [
+            new AntdUI.Column("Code", "CODE", AntdUI.ColumnAlign.Left) { Width = "12%" },
+            new AntdUI.Column("Account", "ACCOUNT", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Role", "ROLE", AntdUI.ColumnAlign.Center) { Width = "13%" },
+            new AntdUI.Column("Companies", "ASSIGNED COMPANIES", AntdUI.ColumnAlign.Left) { Width = "25%", Ellipsis = true },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "12%" },
+            new AntdUI.Column("Action", "ACTION", AntdUI.ColumnAlign.Center) { Width = "12%" }
+        ];
+        _usersGrid.CellButtonClick += (_, e) =>
+        {
+            if (e.Record is UserRow row)
+            {
+                bool isActive = string.Equals(row.Source.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase);
+                PopupMenuHelper.Show(
+                    _usersGrid,
+                    new Point(e.Rect.Left, e.Rect.Bottom),
+                    ("Edit / Assign Companies", () => _ = EditUserAsync(row.Source)),
+                    (isActive ? "Deactivate Account" : "Reactivate Account", () => _ = ToggleUserActiveAsync(row.Source)),
+                    ("Delete Account Permanently", () => _ = DeleteUserAsync(row.Source)));
+            }
+        };
+        tabUsers.Controls.Add(_usersGrid);
 
-        var toolbar = new TableLayoutPanel
+        // Audit logs filter bar + grid + pagination
+        var auditFilterPanel = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 42,
-            ColumnCount = 2,
-            RowCount = 1,
+            Height = 44,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
             BackColor = AppTheme.Colors.SurfaceWhite,
-            Margin = new Padding(0, 0, 0, 8)
+            Padding = new Padding(0, 4, 0, 4)
         };
-        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210f));
-        toolbar.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        _searchInput = new SearchInput
+        _cboAuditModule = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 135, Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular) };
+        _cboAuditModule.Items.AddRange(["All Modules", "AUTH", "AUTHZ", "COMPANY", "USER", "EMPLOYEE", "ATTENDANCE", "PAYROLL", "PAYSLIP"]);
+        _cboAuditModule.SelectedIndex = 0;
+
+        _cboAuditAction = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 155, Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular) };
+        _cboAuditAction.Items.AddRange(["All Actions", "CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "REASSIGN", "DELETE", "IMPORT", "GENERATE_PAYROLL", "DOWNLOAD_PAYSLIP", "ACCESS_DENIED", "LOGIN_SUCCESS", "LOGIN_FAILED"]);
+        _cboAuditAction.SelectedIndex = 0;
+
+        _cboAuditCompany = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160, Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular) };
+        _cboAuditCompany.Items.Add("All Companies");
+        _cboAuditCompany.SelectedIndex = 0;
+
+        _dtAuditFrom = new DateTimePicker { Format = DateTimePickerFormat.Short, Width = 112, ShowCheckBox = true, Checked = false };
+        _dtAuditTo = new DateTimePicker { Format = DateTimePickerFormat.Short, Width = 112, ShowCheckBox = true, Checked = false };
+
+        var btnFilterAudit = new AppButton
         {
-            Dock = DockStyle.Fill,
-            PlaceholderText = "Search by name, email, or department...",
-            Margin = new Padding(0, 0, 10, 0)
+            Variant = AppButtonVariant.CompactAction,
+            Text = "Filter",
+            Size = new Size(88, 30),
+            CornerRadius = 6,
+            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold)
         };
-        _searchInput.SearchTextChanged += (_, _) => { _currentPage = 1; BindAccounts(); };
-
-        _departmentFilter = new FilterDropdown { Dock = DockStyle.Fill };
-        _departmentFilter.SelectedItemChanged += (_, dept) =>
+        btnFilterAudit.Click += async (_, _) =>
         {
-            _selectedDepartment = dept;
-            _currentPage = 1;
-            BindAccounts();
+            _auditPage = 1;
+            await LoadAuditLogsAsync();
         };
 
-        toolbar.Controls.Add(_searchInput, 0, 0);
-        toolbar.Controls.Add(_departmentFilter, 1, 0);
+        auditFilterPanel.Controls.Add(_cboAuditModule);
+        auditFilterPanel.Controls.Add(_cboAuditAction);
+        auditFilterPanel.Controls.Add(_cboAuditCompany);
+        auditFilterPanel.Controls.Add(_dtAuditFrom);
+        auditFilterPanel.Controls.Add(_dtAuditTo);
+        auditFilterPanel.Controls.Add(btnFilterAudit);
 
-        _accountsGrid = MctTableHelper.CreateTable(rowHeight: 40, headerHeight: 34);
-        _accountsGrid.Columns =
+        _auditGrid = MctTableHelper.CreateTable(rowHeight: 38, headerHeight: 36);
+        _auditGrid.Columns =
         [
-            new AntdUI.Column("AccountId", "ID", AntdUI.ColumnAlign.Left) { Width = "85" },
-            new AntdUI.Column("Account", "NAME & EMAIL", AntdUI.ColumnAlign.Left) { Width = "220" },
-            new AntdUI.Column("Role", "ROLE", AntdUI.ColumnAlign.Center) { Width = "95" },
-            new AntdUI.Column("Departments", "ASSIGNED DEPTS", AntdUI.ColumnAlign.Left) { Width = "165" },
-            new AntdUI.Column("ModuleAccess", "MODULE ACCESS", AntdUI.ColumnAlign.Left) { Width = "140" },
-            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "90" },
-            new AntdUI.Column("Configure", "ACCESS", AntdUI.ColumnAlign.Center) { Width = "95" },
-            new AntdUI.Column("Action", "ACCOUNT", AntdUI.ColumnAlign.Center) { Width = "95" }
+            new AntdUI.Column("Timestamp", "TIMESTAMP (UTC)", AntdUI.ColumnAlign.Left) { Width = "16%" },
+            new AntdUI.Column("Actor", "ACTOR", AntdUI.ColumnAlign.Left) { Width = "14%", Ellipsis = true },
+            new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "13%", Ellipsis = true },
+            new AntdUI.Column("Module", "MODULE", AntdUI.ColumnAlign.Center) { Width = "10%" },
+            new AntdUI.Column("Action", "ACTION", AntdUI.ColumnAlign.Center) { Width = "13%" },
+            new AntdUI.Column("Target", "TARGET", AntdUI.ColumnAlign.Left) { Width = "14%", Ellipsis = true },
+            new AntdUI.Column("Details", "DETAILS", AntdUI.ColumnAlign.Left) { Ellipsis = true }
         ];
-        _accountsGrid.CellClick += OnAccountsGridCellClick;
 
-        _accountsEmpty = new EmptyState
+        _auditPagination = new PaginationBar { Dock = DockStyle.Bottom, CurrentPage = 1, TotalPages = 1 };
+        _auditPagination.PageChanged += async (_, p) =>
         {
-            Dock = DockStyle.Fill,
-            Visible = false,
-            Title = "No accounts match your filter",
-            Description = "Try clearing your search query or switching the department filter.",
-            ActionText = "Reset Filters"
-        };
-        _accountsEmpty.ActionClicked += (_, _) =>
-        {
-            _searchInput.Clear();
-            _selectedDepartment = "All Departments";
-            _departmentFilter.SelectedItem = "All Departments";
-            _currentPage = 1;
-            BindAccounts();
+            _auditPage = p;
+            await LoadAuditLogsAsync();
         };
 
-        var accountsTableHost = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };
-        accountsTableHost.Controls.Add(_accountsGrid);
-        accountsTableHost.Controls.Add(_accountsEmpty);
+        tabAudit.Controls.Add(_auditGrid);
+        tabAudit.Controls.Add(auditFilterPanel);
+        tabAudit.Controls.Add(_auditPagination);
 
-        _accountsPagination = new PaginationBar { Dock = DockStyle.Bottom, Height = 38 };
-        _accountsPagination.PageChanged += (_, page) => { _currentPage = page; BindAccounts(); };
+        _tabs.TabPages.Add(tabCompanies);
+        _tabs.TabPages.Add(tabUsers);
+        _tabs.TabPages.Add(tabAudit);
 
-        accountsBody.Controls.Add(accountsTableHost);
-        accountsBody.Controls.Add(_accountsPagination);
-        accountsBody.Controls.Add(toolbar);
-        accountsCard.BodyHost.Controls.Add(accountsBody);
-
-        // 3b. Departments Section
-        var departmentsCard = new SectionCard
-        {
-            Dock = DockStyle.Fill,
-            Title = "Company Departments",
-            Subtitle = "Departments available for employee assignment and supervisor scoping."
-        };
-
-        _departmentsGrid = MctTableHelper.CreateTable(rowHeight: 38, headerHeight: 34);
-        _departmentsGrid.Columns =
-        [
-            new AntdUI.Column("DepartmentId", "DEPT ID", AntdUI.ColumnAlign.Left) { Width = "95" },
-            new AntdUI.Column("Name", "DEPARTMENT", AntdUI.ColumnAlign.Left) { Width = "150" },
-            new AntdUI.Column("Description", "DESCRIPTION", AntdUI.ColumnAlign.Left) { Width = "300" },
-            new AntdUI.Column("Supervisors", "SUPERVISORS", AntdUI.ColumnAlign.Center) { Width = "110" },
-            new AntdUI.Column("Employees", "STAFF", AntdUI.ColumnAlign.Center) { Width = "90" },
-            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "100" }
-        ];
-        departmentsCard.BodyHost.Controls.Add(_departmentsGrid);
-
-        mainSplit.Controls.Add(accountsCard, 0, 0);
-        mainSplit.Controls.Add(departmentsCard, 0, 1);
-
-        Controls.Add(mainSplit);
-        Controls.Add(kpiRow);
+        Controls.Add(_tabs);
+        Controls.Add(summaryRow);
         Controls.Add(actionBar);
 
-        AdminStore.Shared.DataChanged += OnAdminDataChanged;
-        Disposed += (_, _) => AdminStore.Shared.DataChanged -= OnAdminDataChanged;
-
-        RefreshAll();
+        Load += async (_, _) => await RefreshAllAsync();
     }
 
-    private void OnAdminDataChanged(object? sender, EventArgs e)
+    private async Task RefreshAllAsync()
     {
-        if (InvokeRequired)
+        await LoadCompaniesAsync();
+        await LoadUsersAsync();
+        await LoadAuditLogsAsync();
+    }
+
+    private async Task LoadCompaniesAsync()
+    {
+        var result = await AppServices.Companies.ListAsync(AppSession.SessionToken, includeInactive: true);
+        if (AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
-            BeginInvoke(RefreshAll);
-            return;
-        }
-        RefreshAll();
-    }
-
-    private void RefreshAll()
-    {
-        RefreshDepartmentFilter();
-        RefreshSummaryCards();
-        BindAccounts();
-        BindDepartments();
-    }
-
-    private void RefreshDepartmentFilter()
-    {
-        var items = new List<string> { "All Departments" };
-        items.AddRange(AdminStore.Shared.GetDepartmentNames());
-        if (!items.Contains(_selectedDepartment, StringComparer.OrdinalIgnoreCase))
-        {
-            _selectedDepartment = "All Departments";
-        }
-        _departmentFilter.SetItems(items.ToArray(), _selectedDepartment);
-    }
-
-    private void RefreshSummaryCards()
-    {
-        var depts = AdminStore.Shared.GetDepartments();
-        var accounts = AdminStore.Shared.GetAccounts();
-        var supervisors = accounts.Where(a => a.Role == UserRole.Supervisor).ToList();
-        int activeAccounts = accounts.Count(a => a.IsActive);
-        int coveredDepts = depts.Count(d => supervisors.Any(s =>
-            s.IsActive &&
-            s.Departments.Any(assigned => string.Equals(assigned, d.Name, StringComparison.OrdinalIgnoreCase))));
-
-        _cardDepartments.Value = depts.Count.ToString();
-        _cardSupervisors.Value = supervisors.Count.ToString();
-        _cardActiveAccounts.Value = activeAccounts.ToString();
-        _cardCoverage.Value = $"{coveredDepts} / {depts.Count}";
-    }
-
-    private void BindAccounts()
-    {
-        string q = _searchInput.Text.Trim();
-        var all = AdminStore.Shared.GetAccounts();
-
-        var filtered = all.Where(a =>
-            (string.IsNullOrEmpty(q) ||
-             a.FullName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-             a.Email.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-             a.DepartmentDisplay.Contains(q, StringComparison.OrdinalIgnoreCase)) &&
-            (_selectedDepartment == "All Departments" ||
-             (a.Role == UserRole.Supervisor &&
-              a.Departments.Any(d => string.Equals(d, _selectedDepartment, StringComparison.OrdinalIgnoreCase)))))
-            .ToList();
-
-        int total = filtered.Count;
-        int totalPages = Math.Max(1, (int)Math.Ceiling(total / (double)PageSize));
-        _currentPage = Math.Clamp(_currentPage, 1, totalPages);
-
-        if (total == 0)
-        {
-            _accountsGrid.Visible = false;
-            _accountsEmpty.Visible = true;
-            _accountsPagination.SetPageInfo(0, 0, 1, 1, "accounts");
             return;
         }
 
-        _accountsEmpty.Visible = false;
-        _accountsGrid.Visible = true;
+        _companies = result.Data ?? [];
+        _cardCompanies.Value = $"{_companies.Count(c => c.IsActive)} / {_companies.Count}";
 
-        var pageRows = filtered.Skip((_currentPage - 1) * PageSize).Take(PageSize).Select(a =>
+        _companiesGrid.DataSource = _companies.Select(c => new CompanyRow
         {
-            string moduleSummary = a.Role == UserRole.Admin
-                ? "Full System"
-                : (a.AllowedModules.Count == PayrollModules.AllKeys.Length
-                    ? $"All ({a.AllowedModules.Count})"
-                    : $"{a.AllowedModules.Count} of {PayrollModules.AllKeys.Length}");
-
-            return new AccountTableRow
-            {
-                Source = a,
-                AccountId = a.AccountId,
-                Account = $"{a.FullName}\n{a.Email}",
-                Role = a.Role == UserRole.Admin
-                    ? new AntdUI.CellTag("Admin", AntdUI.TTypeMini.Primary)
-                    : new AntdUI.CellTag("Supervisor", AntdUI.TTypeMini.Info),
-                Departments = a.DepartmentDisplay,
-                ModuleAccess = moduleSummary,
-                Status = MctTableHelper.CreateStatusTag(a.IsActive ? "Active" : "Inactive"),
-                Configure = new AntdUI.CellLink(
-                    "configure",
-                    a.Role == UserRole.Admin ? "-" : "Configure")
-                {
-                    Enabled = a.Role != UserRole.Admin
-                },
-                Action = new AntdUI.CellLink(
-                    "toggle",
-                    a.Role == UserRole.Admin ? "Protected" : (a.IsActive ? "Deactivate" : "Activate"))
-                {
-                    Enabled = a.Role != UserRole.Admin
-                }
-            };
+            Source = c,
+            CompanyName = c.CompanyName,
+            Employees = c.ActiveEmployeeCount.ToString(),
+            Supervisors = c.AssignedSupervisorCount.ToString(),
+            Status = MctTableHelper.CreateStatusTag(c.IsActive ? "Active" : "Inactive"),
+            Action = new AntdUI.CellLink("manage", "Manage")
         }).ToList();
 
-        _accountsGrid.DataSource = pageRows;
-        _accountsPagination.SetPageInfo(pageRows.Count, total, _currentPage, totalPages, "accounts");
+        // Refresh audit company filter dropdown
+        object? previousSelection = _cboAuditCompany.SelectedItem;
+        _cboAuditCompany.Items.Clear();
+        _cboAuditCompany.Items.Add("All Companies");
+        foreach (var c in _companies)
+        {
+            _cboAuditCompany.Items.Add(c.CompanyName);
+        }
+        _cboAuditCompany.SelectedItem = previousSelection is not null && _cboAuditCompany.Items.Contains(previousSelection)
+            ? previousSelection
+            : "All Companies";
     }
 
-    private void BindDepartments()
+    private async Task LoadUsersAsync()
     {
-        var depts = AdminStore.Shared.GetDepartments();
-        var accounts = AdminStore.Shared.GetAccounts();
-        var employees = EmployeeDirectoryService.SharedEmployees;
-
-        var rows = depts.Select(d =>
+        var result = await AppServices.Users.ListAsync(AppSession.SessionToken);
+        if (AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
-            int supervisorCount = accounts.Count(a =>
-                a.Role == UserRole.Supervisor &&
-                a.IsActive &&
-                a.Departments.Any(assigned => string.Equals(assigned, d.Name, StringComparison.OrdinalIgnoreCase)));
-            int staffCount = employees.Count(e =>
-                string.Equals(e.Department, d.Name, StringComparison.OrdinalIgnoreCase));
+            return;
+        }
 
-            return new DepartmentTableRow
-            {
-                Source = d,
-                DepartmentId = d.DepartmentId,
-                Name = d.Name,
-                Description = string.IsNullOrWhiteSpace(d.Description) ? "-" : d.Description,
-                Supervisors = supervisorCount.ToString(),
-                Employees = staffCount.ToString(),
-                Status = MctTableHelper.CreateStatusTag(d.IsActive ? "Active" : "Inactive")
-            };
+        _users = result.Data ?? [];
+        _cardUsers.Value = _users.Count.ToString();
+        _cardSupervisors.Value = _users.Count(u => u.Role == "SUPERVISOR" && u.Status == "ACTIVE").ToString();
+
+        _usersGrid.DataSource = _users.Select(u => new UserRow
+        {
+            Source = u,
+            Code = u.EmployeeCode,
+            Account = $"{u.FullName} ({u.Email})",
+            Role = MctTableHelper.CreateStatusTag(u.Role == "ADMIN" ? "Admin" : "Supervisor"),
+            Companies = u.Role == "ADMIN"
+                ? "All Companies (Global)"
+                : (u.AssignedCompanies.Count == 0
+                    ? "None assigned"
+                    : string.Join(", ", u.AssignedCompanies.Select(c => c.CompanyName))),
+            Status = MctTableHelper.CreateStatusTag(u.Status == "ACTIVE" ? "Active" : "Inactive"),
+            Action = new AntdUI.CellLink("manage", "Manage")
+        }).ToList();
+    }
+
+    private async Task LoadAuditLogsAsync()
+    {
+        string? mod = _cboAuditModule.SelectedIndex > 0 ? _cboAuditModule.SelectedItem?.ToString() : null;
+        string? act = _cboAuditAction.SelectedIndex > 0 ? _cboAuditAction.SelectedItem?.ToString() : null;
+        long? companyId = null;
+        if (_cboAuditCompany.SelectedIndex > 0)
+        {
+            string? selectedName = _cboAuditCompany.SelectedItem?.ToString();
+            companyId = _companies.FirstOrDefault(c => c.CompanyName == selectedName)?.CompanyId;
+        }
+
+        DateTimeOffset? fromUtc = _dtAuditFrom.Checked
+            ? new DateTimeOffset(_dtAuditFrom.Value.Date, TimeSpan.Zero)
+            : null;
+        DateTimeOffset? toUtc = _dtAuditTo.Checked
+            ? new DateTimeOffset(_dtAuditTo.Value.Date.AddDays(1).AddTicks(-1), TimeSpan.Zero)
+            : null;
+
+        var result = await AppServices.AuditLogs.QueryAsync(
+            AppSession.SessionToken,
+            new AuditLogQueryFilter(mod, act, companyId, fromUtc, toUtc, _auditPage, AuditPageSize));
+
+        if (AppServices.HandleAuthorizationFailure(result, FindForm()) || result.Data is null)
+        {
+            return;
+        }
+
+        _cardAuditEvents.Value = result.Data.TotalCount.ToString("N0");
+
+        _auditGrid.DataSource = result.Data.Items.Select(a => new AuditRow
+        {
+            Timestamp = a.CreatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss"),
+            Actor = a.ActorName,
+            Company = a.CompanyName,
+            Module = a.Module,
+            Action = a.Action,
+            Target = a.RecordId.HasValue ? $"{a.TableName} #{a.RecordId}" : a.TableName,
+            Details = a.NewValues ?? a.OldValues ?? "-"
         }).ToList();
 
-        _departmentsGrid.DataSource = rows;
+        _auditPagination.SetPageInfo(result.Data.Items.Count, result.Data.TotalCount, result.Data.Page, result.Data.TotalPages);
     }
 
-    private void OnAccountsGridCellClick(object? sender, AntdUI.TableClickEventArgs e)
+    private async Task CreateCompanyAsync()
     {
-        if (e.RowIndex <= 0 || e.Record is not AccountTableRow row || row.Source.Role == UserRole.Admin)
+        using var modal = new CompanyEditorModal();
+        if (modal.ShowDialog(FindForm()) != DialogResult.OK) return;
+
+        var result = await AppServices.Companies.CreateAsync(AppSession.SessionToken, modal.CompanyNameValue, modal.IsActiveValue);
+        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        {
+            await RefreshAllAsync();
+        }
+    }
+
+    private async Task EditCompanyAsync(CompanyDto company)
+    {
+        using var modal = new CompanyEditorModal(company);
+        if (modal.ShowDialog(FindForm()) != DialogResult.OK) return;
+
+        var result = await AppServices.Companies.UpdateAsync(AppSession.SessionToken, company.CompanyId, modal.CompanyNameValue);
+        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        {
+            await RefreshAllAsync();
+        }
+    }
+
+    private async Task ToggleCompanyActiveAsync(CompanyDto company)
+    {
+        bool nextActive = !company.IsActive;
+        string prompt = nextActive
+            ? $"Reactivate {company.CompanyName}? Previously inactivated staff will remain INACTIVE until explicitly reactivated or reassigned."
+            : $"Deactivate {company.CompanyName}? Active employees in this company and supervisors left with zero active companies will be set to INACTIVE immediately.";
+
+        if (!ConfirmModal.Show(FindForm(), nextActive ? "Reactivate Company" : "Deactivate Company", prompt, isDestructive: !nextActive))
         {
             return;
         }
 
-        if (e.Column?.Key == "Configure")
+        var result = await AppServices.Companies.SetActiveAsync(AppSession.SessionToken, company.CompanyId, nextActive);
+        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
-            using var modal = new ConfigureSupervisorModal(row.Source);
-            modal.ShowDialog(FindForm());
-            return;
+            await RefreshAllAsync();
         }
+    }
 
-        if (e.Column?.Key != "Action")
-        {
-            return;
-        }
-
-        bool nextActive = !row.Source.IsActive;
-        string verb = nextActive ? "Activate" : "Deactivate";
+    private async Task DeleteCompanyAsync(CompanyDto company)
+    {
         if (!ConfirmModal.Show(
             FindForm(),
-            $"{verb} Supervisor Account",
-            $"{verb} {row.Source.FullName} ({row.Source.DepartmentDisplay})?",
-            confirmText: verb,
-            isDestructive: !nextActive))
+            "Permanently Delete Company",
+            $"Permanently delete '{company.CompanyName}'? All payroll and attendance records for this company will be permanently deleted, employees will be marked INACTIVE, and supervisors with no remaining active companies will be inactivated and logged out.",
+            confirmText: "Delete Permanently",
+            isDestructive: true))
         {
             return;
         }
 
-        try
+        var result = await AppServices.Companies.DeleteAsync(AppSession.SessionToken, company.CompanyId);
+        if (!AppServices.HandleAuthorizationFailure(result, FindForm()) && result.Data is not null)
         {
-            AdminStore.Shared.SetAccountActive(SessionContext.CurrentUser, row.Source.AccountId, nextActive);
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(FindForm(), ex.Message, "System Admin", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(
+                FindForm(),
+                $"Deleted '{result.Data.CompanyName}'. Inactivated {result.Data.InactivatedEmployeesCount} employee(s) and {result.Data.InactivatedSupervisorsCount} supervisor(s).",
+                "Company Deleted",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            await RefreshAllAsync();
         }
     }
 
-    private void OpenCreateDepartmentModal()
+    private async Task CreateUserAsync()
     {
-        using var modal = new CreateDepartmentModal();
-        modal.ShowDialog(FindForm());
+        var activeCompanies = _companies.Where(c => c.IsActive).ToList();
+        using var modal = new UserAccountEditorModal(activeCompanies);
+        if (modal.ShowDialog(FindForm()) != DialogResult.OK) return;
+
+        var result = await AppServices.Users.CreateAsync(
+            AppSession.SessionToken,
+            new CreateUserRequest(
+                modal.EmployeeCodeValue,
+                modal.FullNameValue,
+                modal.EmailValue,
+                modal.RoleValue,
+                modal.PasswordValue ?? string.Empty,
+                modal.SelectedCompanyIds,
+                modal.IsActiveValue));
+
+        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        {
+            await RefreshAllAsync();
+        }
     }
 
-    private void OpenCreateSupervisorModal()
+    private async Task EditUserAsync(UserAccountDto user)
     {
-        string? preselect = _selectedDepartment != "All Departments" ? _selectedDepartment : null;
-        using var modal = new CreateSupervisorModal(preselect);
-        modal.ShowDialog(FindForm());
+        var activeCompanies = _companies.Where(c => c.IsActive).ToList();
+        using var modal = new UserAccountEditorModal(activeCompanies, user);
+        if (modal.ShowDialog(FindForm()) != DialogResult.OK) return;
+
+        var result = await AppServices.Users.UpdateAsync(
+            AppSession.SessionToken,
+            user.EmployeeId,
+            new UpdateUserRequest(
+                modal.FullNameValue,
+                modal.EmailValue,
+                modal.RoleValue,
+                modal.PasswordValue,
+                modal.SelectedCompanyIds,
+                modal.IsActiveValue));
+
+        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        {
+            await RefreshAllAsync();
+        }
+    }
+
+    private async Task ToggleUserActiveAsync(UserAccountDto user)
+    {
+        bool nextActive = !string.Equals(user.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase);
+        var result = await AppServices.Users.SetActiveAsync(AppSession.SessionToken, user.EmployeeId, nextActive);
+        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        {
+            await RefreshAllAsync();
+        }
+    }
+
+    private async Task DeleteUserAsync(UserAccountDto user)
+    {
+        if (!ConfirmModal.Show(
+            FindForm(),
+            "Permanently Delete Account",
+            $"Permanently delete {user.FullName} ({user.Email})? This cannot be undone.",
+            confirmText: "Delete Permanently",
+            isDestructive: true))
+        {
+            return;
+        }
+
+        var result = await AppServices.Users.DeleteAsync(AppSession.SessionToken, user.EmployeeId);
+        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        {
+            await RefreshAllAsync();
+        }
     }
 }

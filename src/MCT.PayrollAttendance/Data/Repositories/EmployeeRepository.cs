@@ -16,14 +16,25 @@ public sealed class EmployeeRepository
         _contextFactory = contextFactory ?? DbContextFactory.Create;
     }
 
-    public async Task<IReadOnlyList<EmployeeRecord>> GetAllAsync(CancellationToken ct = default)
+    public Task<IReadOnlyList<EmployeeRecord>> GetAllAsync(CancellationToken ct = default) =>
+        GetAllAsync(null, ct);
+
+    public async Task<IReadOnlyList<EmployeeRecord>> GetAllAsync(long? companyId, CancellationToken ct = default)
     {
         await using var db = _contextFactory();
-        var entities = await db.Employees
+        var query = db.Employees
             .AsNoTracking()
             .Include(e => e.Company)
             .Include(e => e.Salary)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
+            .Where(e => e.Role == AuthRepository.RoleEmployee);
+
+        if (companyId.HasValue)
+        {
+            query = query.Where(e => e.CompanyId == companyId.Value);
+        }
+
+        var entities = await query
             .OrderBy(e => e.EmployeeCode)
             .ToListAsync(ct);
 
@@ -38,7 +49,7 @@ public sealed class EmployeeRepository
             .Include(e => e.Company)
             .Include(e => e.Salary)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
-            .FirstOrDefaultAsync(e => e.EmployeeCode == employeeCode, ct);
+            .FirstOrDefaultAsync(e => e.Role == AuthRepository.RoleEmployee && e.EmployeeCode == employeeCode, ct);
 
         return entity is null ? null : MapToRecord(entity);
     }
@@ -73,16 +84,24 @@ public sealed class EmployeeRepository
             _ => "ACTIVE"
         };
 
+        string? normalizedEmail = string.IsNullOrWhiteSpace(record.Email) ? null : record.Email.Trim();
+        string? normalizedDepartment = string.IsNullOrWhiteSpace(record.Department) ? null : record.Department.Trim();
+
         if (entity is null)
         {
             entity = new EmployeeEntity
             {
                 CompanyId = company.CompanyId,
-                EmployeeCode = record.EmployeeId,
-                EmployeeName = record.FullName,
-                EmployeeEmail = record.Email,
-                Department = record.Department,
+                EmployeeCode = record.EmployeeId.Trim(),
+                EmployeeName = record.FullName.Trim(),
+                EmployeeEmail = normalizedEmail,
+                Department = normalizedDepartment,
                 Status = normalizedStatus,
+                Role = AuthRepository.RoleEmployee,
+                PasswordHash = null,
+                FailedLoginAttempts = 0,
+                LockedUntil = null,
+                LastLoginAt = null,
                 Salary = new EmployeeSalaryEntity
                 {
                     SalaryType = "MONTHLY",
@@ -94,9 +113,9 @@ public sealed class EmployeeRepository
         else
         {
             entity.CompanyId = company.CompanyId;
-            entity.EmployeeName = record.FullName;
-            entity.EmployeeEmail = record.Email;
-            entity.Department = record.Department;
+            entity.EmployeeName = record.FullName.Trim();
+            entity.EmployeeEmail = normalizedEmail;
+            entity.Department = normalizedDepartment;
             entity.Status = normalizedStatus;
 
             if (entity.Salary is null)
@@ -128,7 +147,7 @@ public sealed class EmployeeRepository
             EmployeeId: e.EmployeeCode,
             Initials: initials,
             FullName: e.EmployeeName,
-            Company: e.Company.CompanyName,
+            Company: e.Company?.CompanyName ?? "Unassigned",
             Department: e.Department ?? "General",
             Position: e.Salary?.SalaryType == "DAILY" ? "Daily Staff" : "Staff",
             EmploymentType: "Regular",

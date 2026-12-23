@@ -83,7 +83,7 @@ public class EmployeeDeductionEntity
     public string? Remarks { get; set; }
 
     [Column("created_by")]
-    public long CreatedBy { get; set; }
+    public long? CreatedBy { get; set; }
 
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }
@@ -95,7 +95,7 @@ public class EmployeeDeductionEntity
     public PayrollItemTypeEntity ItemType { get; set; } = null!;
     public PayrollPeriodEntity ReferencePeriod { get; set; } = null!;
     public PayrollPeriodEntity FirstDeductionPeriod { get; set; } = null!;
-    public UserEntity CreatedByUser { get; set; } = null!;
+    public EmployeeEntity? CreatedByEmployee { get; set; }
     public ICollection<DeductionScheduleEntity> Schedules { get; set; } = new List<DeductionScheduleEntity>();
 }
 

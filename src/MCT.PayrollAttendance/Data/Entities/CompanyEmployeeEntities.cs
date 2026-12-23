@@ -23,15 +23,15 @@ public class CompanyEntity
     [Column("updated_at")]
     public DateTimeOffset UpdatedAt { get; set; }
 
-    public ICollection<UserCompanyEntity> UserCompanies { get; set; } = new List<UserCompanyEntity>();
+    public ICollection<EmployeeCompanyEntity> EmployeeCompanies { get; set; } = new List<EmployeeCompanyEntity>();
     public ICollection<EmployeeEntity> Employees { get; set; } = new List<EmployeeEntity>();
 }
 
-[Table("user_companies")]
-public class UserCompanyEntity
+[Table("employee_companies")]
+public class EmployeeCompanyEntity
 {
-    [Column("user_id")]
-    public long UserId { get; set; }
+    [Column("employee_id")]
+    public long EmployeeId { get; set; }
 
     [Column("company_id")]
     public long CompanyId { get; set; }
@@ -39,7 +39,7 @@ public class UserCompanyEntity
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }
 
-    public UserEntity User { get; set; } = null!;
+    public EmployeeEntity Employee { get; set; } = null!;
     public CompanyEntity Company { get; set; } = null!;
 }
 
@@ -51,7 +51,7 @@ public class EmployeeEntity
     public long EmployeeId { get; set; }
 
     [Column("company_id")]
-    public long CompanyId { get; set; }
+    public long? CompanyId { get; set; }
 
     [Required, MaxLength(50)]
     [Column("employee_code")]
@@ -73,14 +73,34 @@ public class EmployeeEntity
     [Column("status")]
     public string Status { get; set; } = "ACTIVE";
 
+    [Required, MaxLength(50)]
+    [Column("role")]
+    public string Role { get; set; } = "EMPLOYEE";
+
+    [MaxLength(255)]
+    [Column("password_hash")]
+    public string? PasswordHash { get; set; }
+
+    [Column("failed_login_attempts")]
+    public int FailedLoginAttempts { get; set; }
+
+    [Column("locked_until")]
+    public DateTimeOffset? LockedUntil { get; set; }
+
+    [Column("last_login_at")]
+    public DateTimeOffset? LastLoginAt { get; set; }
+
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }
 
     [Column("updated_at")]
     public DateTimeOffset UpdatedAt { get; set; }
 
-    public CompanyEntity Company { get; set; } = null!;
+    public CompanyEntity? Company { get; set; }
     public EmployeeSalaryEntity? Salary { get; set; }
+    public ICollection<EmployeeCompanyEntity> EmployeeCompanies { get; set; } = new List<EmployeeCompanyEntity>();
+    public ICollection<AuthSessionEntity> AuthSessions { get; set; } = new List<AuthSessionEntity>();
+    public ICollection<PasswordResetTokenEntity> PasswordResetTokens { get; set; } = new List<PasswordResetTokenEntity>();
     public ICollection<EmployeeAllowanceEntity> Allowances { get; set; } = new List<EmployeeAllowanceEntity>();
     public ICollection<EmployeeDeductionEntity> Deductions { get; set; } = new List<EmployeeDeductionEntity>();
     public ICollection<AttendanceEntity> AttendanceRecords { get; set; } = new List<AttendanceEntity>();

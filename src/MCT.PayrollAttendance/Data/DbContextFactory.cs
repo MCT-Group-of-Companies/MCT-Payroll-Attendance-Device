@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
@@ -46,10 +48,88 @@ public static class DbContextFactory
     {
         LoadDotEnvIfPresent();
 
-        string connectionString = ResolveConnectionString();
+        string connectionString = ResolveReachableHost(ResolveConnectionString());
         return new DbContextOptionsBuilder<PayrollDbContext>()
             .UseNpgsql(connectionString)
             .Options;
+    }
+
+    internal static string ResolveReachableHost(string connectionString)
+    {
+        var builder = new NpgsqlConnectionStringBuilder(connectionString);
+        string? host = builder.Host;
+
+        if (string.IsNullOrWhiteSpace(host)
+            || host.Contains(',')
+            || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || IPAddress.TryParse(host, out _)
+            || builder.SslMode == SslMode.VerifyFull)
+        {
+            return connectionString;
+        }
+
+        IPAddress[] addresses;
+        try
+        {
+            addresses = Dns.GetHostAddresses(host);
+        }
+        catch
+        {
+            return connectionString;
+        }
+
+        if (addresses.Length <= 1)
+        {
+            return connectionString;
+        }
+
+        int port = builder.Port > 0 ? builder.Port : 5432;
+        IPAddress? reachable = Task.Run(() => FindFirstReachableIpAsync(addresses, port, timeoutMs: 2500))
+            .GetAwaiter()
+            .GetResult();
+
+        if (reachable is null)
+        {
+            return connectionString;
+        }
+
+        builder.Host = reachable.ToString();
+        return builder.ConnectionString;
+    }
+
+    private static async Task<IPAddress?> FindFirstReachableIpAsync(IPAddress[] addresses, int port, int timeoutMs)
+    {
+        using var cts = new CancellationTokenSource(timeoutMs);
+        var tasks = addresses.Select(ip => ProbeIpAsync(ip, port, cts.Token)).ToList();
+
+        while (tasks.Count > 0)
+        {
+            Task<IPAddress?> completed = await Task.WhenAny(tasks);
+            tasks.Remove(completed);
+
+            IPAddress? result = await completed;
+            if (result is not null)
+            {
+                await cts.CancelAsync();
+                return result;
+            }
+        }
+
+        return null;
+    }
+
+    private static async Task<IPAddress?> ProbeIpAsync(IPAddress ip, int port, CancellationToken ct)
+    {
+        using var client = new TcpClient(ip.AddressFamily);
+        try
+        {
+            await client.ConnectAsync(ip, port, ct);
+            return client.Connected ? ip : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public static string ResolveConnectionString(string? baseConfigConnection = null)

@@ -225,6 +225,11 @@ public sealed class AuthenticationService : IAuthenticationService
         }
         catch (Exception ex) when (IsDatabaseOrConfigException(ex))
         {
+            if (ex is NpgsqlException or TimeoutException)
+            {
+                MCT.PayrollAttendance.Data.DbContextFactory.ResetCache();
+            }
+
             return AuthResult.DatabaseUnavailable(DatabaseUnavailableMessage);
         }
     }

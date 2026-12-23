@@ -79,7 +79,6 @@ public partial class MainForm : Form
 
         _header = new AppHeader();
         _header.SetSessionUser(AppSession.CurrentUser, AppSession.AssignedCompanies, AppSession.ActiveCompanyId);
-        _header.ActiveCompanySelected += (_, companyId) => HandleActiveCompanySelected(companyId);
 
         _contentHost = new Panel
         {
@@ -147,6 +146,8 @@ public partial class MainForm : Form
 
         NavigateTo(_currentPageKey);
     }
+
+    public void SelectActiveCompany(long companyId) => HandleActiveCompanySelected(companyId);
 
     private void HandleActiveCompanySelected(long companyId)
     {
@@ -326,6 +327,11 @@ public partial class MainForm : Form
             case "Payslips":
                 _header.SetHeader("Payslip Management", $"Generate, preview, release, and export employee payslips.{companySuffix}");
                 _contentHost.Controls.Add(new PayslipManagementControl());
+                break;
+
+            case "PayrollConfig":
+                _header.SetHeader("Payroll Configuration", "Configure salary rules, cutoff periods, OT/late/undertime rates, allowances, and tax.");
+                _contentHost.Controls.Add(new PayrollConfigControl());
                 break;
 
             case "Admin":

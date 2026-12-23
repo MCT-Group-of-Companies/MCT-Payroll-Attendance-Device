@@ -106,13 +106,13 @@ public static class EmployeeDirectoryService
     }
 
     public static decimal GetSssContribution(EmployeeRecord employee) =>
-        !employee.HasSss ? 0m : (employee.SssAmount ?? Math.Round(employee.BasicSalary * 0.045m, 2));
+        !employee.HasSss ? 0m : (employee.SssAmount ?? Math.Round(employee.BasicSalary * Services.PayrollConfigStore.Shared.Current.SssEmployeeRate, 2));
 
     public static decimal GetPhilHealthContribution(EmployeeRecord employee) =>
-        !employee.HasPhilHealth ? 0m : (employee.PhilHealthAmount ?? Math.Round(employee.BasicSalary * 0.025m, 2));
+        !employee.HasPhilHealth ? 0m : (employee.PhilHealthAmount ?? Math.Round(employee.BasicSalary * Services.PayrollConfigStore.Shared.Current.PhilHealthEmployeeRate, 2));
 
     public static decimal GetPagIbigContribution(EmployeeRecord employee) =>
-        !employee.HasPagIbig ? 0m : (employee.PagIbigAmount ?? 200m);
+        !employee.HasPagIbig ? 0m : (employee.PagIbigAmount ?? Services.PayrollConfigStore.Shared.Current.PagIbigMonthlyFixed);
 
     public static string ComputeInitials(string fullName)
     {

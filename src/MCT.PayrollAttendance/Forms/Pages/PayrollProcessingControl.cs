@@ -53,6 +53,7 @@ public class PayrollProcessingControl : UserControl
     }
 
     private List<PayrollItem> _items;
+    private readonly FilterDropdown _periodFilter;
     private readonly SearchInput _searchInput;
     private readonly FilterDropdown _companyFilter;
     private readonly AntdUI.Table _grid;
@@ -79,10 +80,25 @@ public class PayrollProcessingControl : UserControl
         var actionBar = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 46,
+            Height = 50,
             BackColor = AppTheme.Colors.SurfaceWhite,
             Padding = new Padding(AppTheme.Spacing.PagePadding, 0, AppTheme.Spacing.PagePadding, 8)
         };
+
+        var periods = PayrollConfigStore.Shared.GetPeriods();
+        _periodFilter = new FilterDropdown
+        {
+            Size = new Size(235, 38),
+            Location = new Point(AppTheme.Spacing.PagePadding, 0)
+        };
+        _periodFilter.SetItems(periods.Select(p => p.Label).ToArray(), periods.FirstOrDefault()?.Label);
+        _periodFilter.SelectedItemChanged += (_, _) =>
+        {
+            _items = BuildPayrollItems();
+            RefreshSummaryCards();
+            BindRows();
+        };
+        actionBar.Controls.Add(_periodFilter);
 
         var actionFlow = new FlowLayoutPanel
         {
@@ -173,6 +189,11 @@ public class PayrollProcessingControl : UserControl
             MessageBox.Show(FindForm(), "Payroll batch has been approved and queued for payslip generation.", "Payroll Approved", MessageBoxButtons.OK, MessageBoxIcon.Information);
         };
 
+        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36);
+        if (supCompanyFilter is not null)
+        {
+            actionFlow.Controls.Add(supCompanyFilter);
+        }
         actionFlow.Controls.Add(btnExport);
         actionFlow.Controls.Add(btnCalculate);
         actionFlow.Controls.Add(btnApprove);
@@ -212,7 +233,7 @@ public class PayrollProcessingControl : UserControl
             Padding = new Padding(AppTheme.Spacing.PagePadding, 4, AppTheme.Spacing.PagePadding, 10)
         };
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164f + AppTheme.Spacing.PagePadding));
+        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0f));
 
         _searchInput = new SearchInput
         {
@@ -237,13 +258,13 @@ public class PayrollProcessingControl : UserControl
         [
             new AntdUI.ColumnCheck("Select") { Width = "5%" },
             new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
-            new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "11%", Ellipsis = true },
             new AntdUI.Column("Basic", "BASIC", AntdUI.ColumnAlign.Left) { Width = "10%", Ellipsis = true },
-            new AntdUI.Column("Gross", "GROSS", AntdUI.ColumnAlign.Left) { Width = "11%", Ellipsis = true },
+            new AntdUI.Column("Gross", "GROSS", AntdUI.ColumnAlign.Left) { Width = "10%", Ellipsis = true },
             new AntdUI.Column("Deductions", "DEDUCT.", AntdUI.ColumnAlign.Left) { Width = "10%", Ellipsis = true },
             new AntdUI.Column("Net", "NET PAY", AntdUI.ColumnAlign.Left) { Width = "11%", Ellipsis = true },
-            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "11%" },
-            new AntdUI.Column("Action", "EDIT", AntdUI.ColumnAlign.Center) { Width = "7%" }
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "12%" },
+            new AntdUI.Column("Action", "EDIT", AntdUI.ColumnAlign.Center) { Width = "8%" }
         ];
 
         _grid.CheckedOverallChanged += (_, e) =>
@@ -522,6 +543,7 @@ public class PayrollProcessingControl : UserControl
 
     private static List<PayrollItem> BuildPayrollItems()
     {
+        var cfg = PayrollConfigStore.Shared.Current;
         var scopedEmployees = CompanyScopeLoader.LoadActiveCompanyEmployeesSync(Permission.ManagePayroll);
         var scopedAttendance = CompanyScopeLoader.LoadActiveCompanyAttendanceSync();
 
@@ -540,8 +562,11 @@ public class PayrollProcessingControl : UserControl
                 decimal ph = EmployeeDirectoryService.GetPhilHealthContribution(e);
                 decimal pi = EmployeeDirectoryService.GetPagIbigContribution(e);
                 decimal statutory = sss + ph + pi;
-                decimal tax = Math.Max(0m, Math.Round((gross - 20833m) * 0.15m, 2));
-                decimal ded = statutory + tax + attendanceDeduction;
+                decimal tax = cfg.EnableWithholdingTax
+                    ? Math.Max(0m, Math.Round((gross - cfg.TaxExemptMonthlyThreshold) * cfg.WithholdingTaxRate, 2))
+                    : 0m;
+                var (loans, advances, otherDed) = DeductionStore.Shared.GetTotalsForEmployee(e.EmployeeId);
+                decimal ded = statutory + tax + attendanceDeduction + loans + advances + otherDed;
                 return new PayrollItem
                 {
                     Employee = e,
@@ -549,7 +574,7 @@ public class PayrollProcessingControl : UserControl
                     Deductions = ded,
                     NetPay = Math.Max(0m, gross - ded),
                     OvertimePay = overtimePay,
-                    AttendanceDeduction = attendanceDeduction,
+                    AttendanceDeduction = attendanceDeduction + loans + advances + otherDed,
                     StatutoryDeductions = statutory,
                     Status = "Calculated"
                 };
@@ -565,13 +590,15 @@ public class PayrollProcessingControl : UserControl
             return (0m, 0m);
         }
 
-        decimal dailyRate = basicSalary / 22m;
-        decimal hourlyRate = dailyRate / 8m;
+        var cfg = PayrollConfigStore.Shared.Current;
+        decimal dailyRate = basicSalary / cfg.WorkingDaysPerMonth;
+        decimal hourlyRate = dailyRate / cfg.HoursPerDay;
 
-        decimal overtimePay = Math.Round((attendance.TotalOvertimeMinutes / 60m) * hourlyRate * 1.25m, 2);
-        decimal lateDeduction = (attendance.TotalLateMinutes / 60m) * hourlyRate;
+        decimal overtimePay = Math.Round((attendance.TotalOvertimeMinutes / 60m) * hourlyRate * cfg.OvertimeRateMultiplier, 2);
+        decimal lateDeduction = (attendance.TotalLateMinutes / 60m) * hourlyRate * cfg.LateDeductionMultiplier;
+        decimal undertimeDeduction = (attendance.TotalUndertimeMinutes / 60m) * hourlyRate * cfg.UndertimeDeductionMultiplier;
         decimal absentDeduction = attendance.AbsentDays * dailyRate;
-        decimal attendanceDeduction = Math.Round(lateDeduction + absentDeduction, 2);
+        decimal attendanceDeduction = Math.Round(lateDeduction + undertimeDeduction + absentDeduction, 2);
 
         return (overtimePay, attendanceDeduction);
     }

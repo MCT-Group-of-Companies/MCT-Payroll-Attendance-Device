@@ -86,6 +86,25 @@ public class DeductionsControl : UserControl, IRefreshablePage
             new AntdUI.Column("Other", "OTHER", AntdUI.ColumnAlign.Left) { Width = "9%", Ellipsis = true },
             new AntdUI.Column("Total", "TOTAL", AntdUI.ColumnAlign.Left) { Width = "11%", Ellipsis = true }
         ];
+        _grid.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is DeductionTableRow row)
+            {
+                RowSummaryModal.Show(
+                    FindForm(),
+                    "Deduction Summary",
+                    null,
+                    ("Employee", row.Employee),
+                    ("SSS", row.Sss),
+                    ("PhilHealth", row.PhilHealth),
+                    ("Pag-IBIG", row.PagIbig),
+                    ("Withholding Tax", row.Tax),
+                    ("Loans", row.Loans),
+                    ("Cash Advances", row.CashAdvances),
+                    ("Other Deductions", row.Other),
+                    ("Total Deductions", row.Total?.Text ?? "—"));
+            }
+        };
         _emptyState = new EmptyState { ActionText = string.Empty, Visible = false };
         _pagination = new PaginationBar
         {

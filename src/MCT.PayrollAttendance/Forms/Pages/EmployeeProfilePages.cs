@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Operations;
@@ -415,6 +416,22 @@ public class EmployeeProfileHostControl : UserControl
             new AntdUI.Column("Overtime", "OVERTIME", AntdUI.ColumnAlign.Left) { Width = "16%", Ellipsis = true },
             new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "16%" }
         ];
+        grid.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is not null)
+            {
+                var t = e.Record.GetType();
+                RowSummaryModal.Show(
+                    FindForm(),
+                    "Attendance Record Summary",
+                    _employee.FullName,
+                    ("Date", t.GetProperty("Date")?.GetValue(e.Record)?.ToString() ?? "—"),
+                    ("Clock In", t.GetProperty("ClockIn")?.GetValue(e.Record)?.ToString() ?? "—"),
+                    ("Clock Out", t.GetProperty("ClockOut")?.GetValue(e.Record)?.ToString() ?? "—"),
+                    ("Hours", t.GetProperty("Hours")?.GetValue(e.Record)?.ToString() ?? "—"),
+                    ("Overtime", t.GetProperty("Overtime")?.GetValue(e.Record)?.ToString() ?? "—"));
+            }
+        };
 
         container.Controls.Add(Paged(grid, 8, "records", records.Select(r => (object)new
         {
@@ -498,6 +515,21 @@ public class EmployeeProfileHostControl : UserControl
             Net = UiKit.Peso(p.Rows[0].Pay.NetPay),
             Status = MctTableHelper.CreateStatusTag(p.State.ToString())
         }).ToList()));
+        grid.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is not null)
+            {
+                var t = e.Record.GetType();
+                RowSummaryModal.Show(
+                    FindForm(),
+                    "Payroll History Summary",
+                    _employee.FullName,
+                    ("Pay Period", t.GetProperty("Period")?.GetValue(e.Record)?.ToString() ?? "—"),
+                    ("Gross Pay", t.GetProperty("Gross")?.GetValue(e.Record)?.ToString() ?? "—"),
+                    ("Deductions", t.GetProperty("Deductions")?.GetValue(e.Record)?.ToString() ?? "—"),
+                    ("Net Pay", t.GetProperty("Net")?.GetValue(e.Record)?.ToString() ?? "—"));
+            }
+        };
 
         layout.Controls.Add(topCards, 0, 0);
         layout.Controls.Add(historyCard, 0, 1);
@@ -577,6 +609,21 @@ public class EmployeeProfileHostControl : UserControl
             new AntdUI.Column("NetPay", "NET PAY", AntdUI.ColumnAlign.Left) { Width = "22%", Ellipsis = true },
             new AntdUI.Column("PayDate", "PAYDAY", AntdUI.ColumnAlign.Left) { Width = "20%", Ellipsis = true }
         ];
+        grid.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is not null)
+            {
+                var t = e.Record.GetType();
+                RowSummaryModal.Show(
+                    FindForm(),
+                    "Payslip Summary",
+                    _employee.FullName,
+                    ("Payslip ID", t.GetProperty("Ref")?.GetValue(e.Record)?.ToString() ?? "—"),
+                    ("Pay Period", t.GetProperty("Period")?.GetValue(e.Record)?.ToString() ?? "—"),
+                    ("Net Pay", t.GetProperty("NetPay")?.GetValue(e.Record)?.ToString() ?? "—"),
+                    ("Release Date", t.GetProperty("Released")?.GetValue(e.Record)?.ToString() ?? "—"));
+            }
+        };
 
         var previewCard = new SectionCard { Dock = DockStyle.Fill, Margin = new Padding(12, 0, 0, 0), Title = "Payslip Preview" };
         var tableHost = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };

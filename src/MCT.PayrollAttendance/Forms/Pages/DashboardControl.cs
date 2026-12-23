@@ -1,6 +1,7 @@
 using System.Drawing.Drawing2D;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Auth;
@@ -380,6 +381,21 @@ public class DashboardControl : UserControl
         };
 
         BindScans();
+
+        table.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is ScanTableRow row)
+            {
+                RowSummaryModal.Show(
+                    FindForm(),
+                    "Attendance Scan Summary",
+                    null,
+                    ("Employee", row.Employee),
+                    ("Company", row.Company),
+                    ("Clock In", row.Time),
+                    ("Status", row.Status?.Text ?? "—"));
+            }
+        };
 
         card.BodyHost.Controls.Add(table);
         card.BodyHost.Controls.Add(pagination);

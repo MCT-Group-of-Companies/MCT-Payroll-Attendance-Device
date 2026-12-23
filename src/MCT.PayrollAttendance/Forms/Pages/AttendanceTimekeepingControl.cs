@@ -191,6 +191,13 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
 
             OpenAttendanceDetails(row.Source);
         };
+        _grid.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is AttendanceTableRow row && e.Column?.Key != "Action")
+            {
+                OpenAttendanceDetails(row.Source);
+            }
+        };
 
         _emptyState = new EmptyState
         {

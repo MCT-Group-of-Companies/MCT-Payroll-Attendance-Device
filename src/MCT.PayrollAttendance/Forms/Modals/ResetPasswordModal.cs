@@ -1,5 +1,6 @@
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Services.Validation;
 
 namespace MCT.PayrollAttendance.Forms.Modals;
 
@@ -101,6 +102,9 @@ public class ResetPasswordModal : BaseModalForm
         {
             ShowLabel = false,
             PlaceholderText = "Johndoe@sbsi.com",
+            InputMode = AppInputMode.Email,
+            IsRequired = true,
+            MaxLength = 100,
             LeadingIcon = InputLeadingIcon.None,
             BoxFillColor = AppTheme.Colors.SurfaceModal,
             DefaultBorderColor = AppTheme.Colors.BorderModal,
@@ -111,6 +115,8 @@ public class ResetPasswordModal : BaseModalForm
             Dock = DockStyle.Top,
             Margin = new Padding(0)
         };
+        _txtEmail.TextChanged += (_, _) => _txtEmail.Height = _txtEmail.HasError ? 70 : 50;
+        _txtEmail.Leave += (_, _) => _txtEmail.Height = _txtEmail.HasError ? 70 : 50;
 
         var lblGuidance = new Label
         {
@@ -156,14 +162,12 @@ public class ResetPasswordModal : BaseModalForm
         };
         btnSend.Click += (_, _) =>
         {
-            if (string.IsNullOrWhiteSpace(_txtEmail.Text) || !_txtEmail.Text.Contains('@'))
+            if (!_txtEmail.Validate())
             {
-                _txtEmail.ErrorMessage = "Please enter a valid email address.";
                 _txtEmail.Height = 70;
                 return;
             }
 
-            _txtEmail.ErrorMessage = string.Empty;
             _txtEmail.Height = 50;
             DialogResult = DialogResult.OK;
             Close();

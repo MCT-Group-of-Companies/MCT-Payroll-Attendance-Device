@@ -201,6 +201,22 @@ public class SystemAdminControl : UserControl, IRefreshablePage
                     ("Delete Company Permanently", () => _ = DeleteCompanyAsync(row.Source)));
             }
         };
+        _companiesGrid.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is CompanyRow row && e.Column?.Key != "Action")
+            {
+                var c = row.Source;
+                RowSummaryModal.Show(
+                    FindForm(),
+                    "Company Summary",
+                    null,
+                    ("Company Name", c.CompanyName),
+                    ("Active Employees", row.Employees),
+                    ("Active Supervisors", row.Supervisors),
+                    ("Status", c.IsActive ? "ACTIVE" : "INACTIVE"),
+                    ("Created", c.CreatedAt.LocalDateTime.ToString("MMM d, yyyy HH:mm")));
+            }
+        };
         tabCompanies.Controls.Add(_companiesGrid);
 
         // Users grid
@@ -225,6 +241,14 @@ public class SystemAdminControl : UserControl, IRefreshablePage
                     ("Edit / Assign Companies", () => _ = EditUserAsync(row.Source)),
                     (isActive ? "Deactivate Account" : "Reactivate Account", () => _ = ToggleUserActiveAsync(row.Source)),
                     ("Delete Account Permanently", () => _ = DeleteUserAsync(row.Source)));
+            }
+        };
+        _usersGrid.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is UserRow row && e.Column?.Key != "Action")
+            {
+                using var summaryModal = new UserAccountCreatedModal(row.Source);
+                summaryModal.ShowDialog(FindForm());
             }
         };
         tabUsers.Controls.Add(_usersGrid);
@@ -287,6 +311,23 @@ public class SystemAdminControl : UserControl, IRefreshablePage
             new AntdUI.Column("Target", "TARGET", AntdUI.ColumnAlign.Left) { Width = "14%", Ellipsis = true },
             new AntdUI.Column("Details", "DETAILS", AntdUI.ColumnAlign.Left) { Ellipsis = true }
         ];
+        _auditGrid.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is AuditRow row)
+            {
+                RowSummaryModal.Show(
+                    FindForm(),
+                    "Audit Log Entry",
+                    $"{row.Module} · {row.Action}",
+                    ("Timestamp (UTC)", row.Timestamp),
+                    ("Actor", row.Actor),
+                    ("Company", row.Company),
+                    ("Module", row.Module),
+                    ("Action", row.Action),
+                    ("Target", row.Target),
+                    ("Details", row.Details));
+            }
+        };
 
         _auditPagination = new PaginationBar { Dock = DockStyle.Bottom, CurrentPage = 1, TotalPages = 1 };
         _auditPagination.PageChanged += async (_, p) =>
@@ -567,6 +608,11 @@ public class SystemAdminControl : UserControl, IRefreshablePage
 
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
+            if (result.Data is { } created)
+            {
+                using var summaryModal = new UserAccountCreatedModal(created);
+                summaryModal.ShowDialog(FindForm());
+            }
             await RefreshAllAsync();
         }
     }

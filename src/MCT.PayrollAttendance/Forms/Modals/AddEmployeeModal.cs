@@ -5,6 +5,7 @@ using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Attendance;
+using MCT.PayrollAttendance.Services.Validation;
 
 namespace MCT.PayrollAttendance.Forms.Modals;
 
@@ -23,6 +24,7 @@ public class AddEmployeeModal : BaseModalForm
     private readonly FilterDropdown _cmbStatus;
     private readonly DateTimePicker _dtpDateHired;
     private readonly FilterDropdown _cmbShift;
+    private readonly Label _lblDateError;
     private readonly IReadOnlyList<(long CompanyId, string Name)> _companies;
     private readonly string? _currentCompany;
     private readonly long? _currentShiftId;
@@ -99,10 +101,28 @@ public class AddEmployeeModal : BaseModalForm
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
 
         _txtFullName = CreateField("Full Name", "e.g. Juan Dela Cruz");
+        _txtFullName.IsRequired = true;
+        _txtFullName.MaxLength = 100;
+
         _txtPosition = CreateField("Position", "e.g. Operations Supervisor");
+        _txtPosition.IsRequired = true;
+        _txtPosition.MaxLength = 80;
+
         _txtEmail = CreateField("Email Address", "juan.delacruz@mct.com");
+        _txtEmail.InputMode = AppInputMode.Email;
+        _txtEmail.IsRequired = true;
+        _txtEmail.MaxLength = 100;
+
         _txtPhone = CreateField("Contact Number", "209 555-0188");
+        _txtPhone.InputMode = AppInputMode.Phone;
+        _txtPhone.IsRequired = false;
+        _txtPhone.MaxLength = 25;
+
         _txtSalary = CreateField("Daily rate (PHP)", "e.g. 650");
+        _txtSalary.InputMode = AppInputMode.Money;
+        _txtSalary.IsRequired = true;
+        _txtSalary.MinValue = 0.01m;
+        _txtSalary.MaxValue = PayrollConfigValidator.MaxMoneyValue;
 
         _cmbCompany = CreateDropdown(companies.Select(c => c.Name).ToArray());
         _cmbEmploymentType = CreateDropdown(["Regular", "Probationary", "Contractual"]);
@@ -113,8 +133,20 @@ public class AddEmployeeModal : BaseModalForm
         {
             Format = DateTimePickerFormat.Short,
             Font = AppTheme.Typography.Body(),
-            Value = DateTime.Today
+            Value = DateTime.Today,
+            MaxDate = DateTime.Today,
+            MinDate = new DateTime(1950, 1, 1)
         };
+        _lblDateError = new Label
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            Font = AppTheme.Typography.Validation(),
+            ForeColor = AppTheme.Colors.ErrorText,
+            UseCompatibleTextRendering = true,
+            Visible = false
+        };
+        _dtpDateHired.ValueChanged += (_, _) => _lblDateError.Visible = false;
         var dateClipHost = new Panel
         {
             Dock = DockStyle.Fill,
@@ -150,7 +182,10 @@ public class AddEmployeeModal : BaseModalForm
         grid.Controls.Add(WrapLabeled("Status", _cmbStatus), 1, 3);
         grid.Controls.Add(WrapLabeled("Shift", _cmbShift), 0, 4);
         grid.Controls.Add(_txtSalary, 1, 4);
-        grid.Controls.Add(WrapLabeled("Date Hired", dateWrap), 0, 5);
+        var dateField = WrapLabeled("Date Hired", dateWrap);
+        dateField.Controls.Add(_lblDateError);
+        dateField.Controls.SetChildIndex(_lblDateError, 0);
+        grid.Controls.Add(dateField, 0, 5);
 
         var workingDaysSection = BuildWorkingDaysSection();
         grid.Controls.Add(workingDaysSection, 0, 6);
@@ -280,46 +315,24 @@ public class AddEmployeeModal : BaseModalForm
 
     private void HandleSave()
     {
-        bool valid = true;
-        if (string.IsNullOrWhiteSpace(_txtFullName.Text))
+        bool valid = _txtFullName.Validate();
+        valid &= _txtPosition.Validate();
+        valid &= _txtEmail.Validate();
+        valid &= _txtPhone.Validate();
+        valid &= _txtSalary.Validate();
+
+        if (_dtpDateHired.Value.Date > DateTime.Today)
         {
-            _txtFullName.ErrorMessage = "Full Name is required.";
+            _lblDateError.Text = "Date Hired cannot be in the future.";
+            _lblDateError.Visible = true;
             valid = false;
         }
         else
         {
-            _txtFullName.ErrorMessage = string.Empty;
+            _lblDateError.Visible = false;
         }
 
-        if (string.IsNullOrWhiteSpace(_txtPosition.Text))
-        {
-            _txtPosition.ErrorMessage = "Position is required.";
-            valid = false;
-        }
-        else
-        {
-            _txtPosition.ErrorMessage = string.Empty;
-        }
-
-        if (string.IsNullOrWhiteSpace(_txtEmail.Text) || !_txtEmail.Text.Contains('@'))
-        {
-            _txtEmail.ErrorMessage = "Valid email is required.";
-            valid = false;
-        }
-        else
-        {
-            _txtEmail.ErrorMessage = string.Empty;
-        }
-
-        if (!decimal.TryParse(_txtSalary.Text.Trim(), out decimal salary) || salary <= 0)
-        {
-            _txtSalary.ErrorMessage = "Enter a valid daily rate.";
-            valid = false;
-        }
-        else
-        {
-            _txtSalary.ErrorMessage = string.Empty;
-        }
+        decimal.TryParse(_txtSalary.Text.Trim(), System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out decimal salary);
 
         if (!_workingDays.Contains(true))
         {

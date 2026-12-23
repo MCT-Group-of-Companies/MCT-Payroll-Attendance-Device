@@ -7,6 +7,7 @@ using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Attendance;
 using MCT.PayrollAttendance.Services.Employees;
 using MCT.PayrollAttendance.Services.Payroll;
+using MCT.PayrollAttendance.Services.Validation;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -492,14 +493,24 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
         }
         else
         {
-            input = box = new AppTextBox
+            var numBox = new AppTextBox
             {
                 LabelText = def.Label,
-                Text = Format(def, setting.Value),
+                InputMode = def.Kind == SettingKind.TimeOfDay
+                    ? AppInputMode.Time24h
+                    : (def.WholeNumber ? AppInputMode.Integer : AppInputMode.Decimal),
+                DecimalPlaces = def.WholeNumber ? 0 : 2,
+                MinValue = def.Kind == SettingKind.TimeOfDay ? null : def.Min,
+                MaxValue = def.Kind == SettingKind.TimeOfDay ? null : def.Max,
+                IsRequired = true,
+                RestoreDefaultOnBlur = true,
+                SelectAllOnFocus = true,
                 Dock = DockStyle.Top,
-                Height = 62,
+                Height = 76,
                 BoxHeight = 38
             };
+            numBox.SetTextAndDefault(Format(def, setting.Value));
+            input = box = numBox;
         }
         inputs[def.Key] = input;
         cell.Controls.Add(note);

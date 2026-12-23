@@ -100,6 +100,24 @@ public class PayslipManagementControl : UserControl, IRefreshablePage
                 SetFocusedItem(row.Source);
             }
         };
+        _grid.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is PayslipTableRow row)
+            {
+                SetFocusedItem(row.Source);
+                var s = row.Source.Slip;
+                RowSummaryModal.Show(
+                    FindForm(),
+                    "Payslip Summary",
+                    s.Period.Label,
+                    ("Payslip ID", row.PayslipId),
+                    ("Employee", row.Employee),
+                    ("Gross Pay", $"₱{s.Pay.GrossPay:N2}"),
+                    ("Total Deductions", $"₱{s.Pay.TotalDeductions:N2}"),
+                    ("Net Pay", row.NetPay?.Text ?? "—"),
+                    ("Status", row.Status?.Text ?? "—"));
+            }
+        };
 
         _emptyState = new EmptyState { ActionText = string.Empty, Visible = false };
         _pagination = new PaginationBar

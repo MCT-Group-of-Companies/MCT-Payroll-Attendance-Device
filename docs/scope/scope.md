@@ -8,6 +8,7 @@
 |---|---|---|
 | Role based authorization and multi company access control | in-progress | [0003](../specs/0003-role-based-authorization/index.md) |
 | Company management | in-progress | [0004](../specs/0004-company-management/index.md) |
+| Create user account | in-progress | [0005](../specs/0005-create-user-account/index.md) |
 
 ---
 
@@ -46,6 +47,25 @@
   - [x] Upgraded `CompanyEditorModal`, `DeleteCompanyConfirmModal`, `SystemAdminControl` error handling/refresh, and SQLite unit tests (AC-7, AC-8)
 - [ ] Verify it: /check verify company-management
 - [ ] Test it: /test company-management
+
+---
+
+## Create user account (in-progress)
+
+**Spec:** [0005](../specs/0005-create-user-account/index.md) · code in `src/MCT.PayrollAttendance/Services/Admin/UserAccountService.cs`, `src/MCT.PayrollAttendance/Services/Auth/`, `src/MCT.PayrollAttendance/Services/Email/`, `src/MCT.PayrollAttendance/Forms/Modals/AdminModals.cs`, `src/MCT.PayrollAttendance/Forms/Modals/UserCreatedSuccessModal.cs`, `src/MCT.PayrollAttendance/Forms/Pages/SystemAdminControl.cs`
+
+**Intent:** Generate strong 12 character temporary passwords emailed via the Supabase Edge Function Brevo relay with 72 hour expiration and first login rotation, while giving Admins clear inline error feedback, a design token success modal, and reliable database persistence with clean failure recovery.
+
+**Done when:** Admins create and edit accounts inside an async modal with busy and inline error states, successful creation persists cleanly to PostgreSQL and displays `UserCreatedSuccessModal` using `AppTheme` tokens without exposing plaintext passwords, database and Supabase Auth errors surface diagnostic messages with compensating cleanup, and unit tests cover all acceptance criteria.
+
+- [x] Design it (spec)
+- [x] Build it: /develop create-user-account
+  - [x] Temporary password lifecycle migration (`AddEmployeeTempPasswordLifecycle`), secure password generator, Brevo HTML email builder, and compensating delete rollback in `UserAccountService` (AC-1, AC-2, AC-3, AC-4, AC-5)
+  - [x] First login forced password rotation (`FirstLoginPasswordModal`, `UpdateOwnPasswordAsync`), Forgot Password wiring, and Admin `Resend Credentials` flow (AC-6, AC-7, AC-8)
+  - [x] Structured PostgreSQL exception handling with Auth cleanup in `UserAccountService.CreateAsync` and nested `detail` error parsing in `SupabaseAuthClient` (AC-11, AC-12)
+  - [x] Async `UserAccountEditorModal` with busy state and inline error banner, design token `UserCreatedSuccessModal`, `SystemAdminControl` refresh guards, migration check, and unit tests (AC-9, AC-10, AC-11, AC-12)
+- [ ] Verify it: /check verify create-user-account
+- [ ] Test it: /test create-user-account
 
 ## Deferred
 

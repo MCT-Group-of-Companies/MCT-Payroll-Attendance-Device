@@ -89,4 +89,32 @@ public static partial class AuthInputValidator
 
         return null;
     }
+
+    /// <summary>
+    /// Validates a user-chosen password for first-login rotation or password setup.
+    /// </summary>
+    public static string? ValidateNewPassword(string? password, string? currentTempPassword = null)
+    {
+        string? baseError = ValidatePassword(password);
+        if (baseError is not null)
+        {
+            return baseError;
+        }
+
+        bool hasLetter = password!.Any(char.IsLetter);
+        bool hasDigit = password!.Any(char.IsDigit);
+        bool hasSpecial = password!.Any(ch => !char.IsLetterOrDigit(ch));
+
+        if (!hasLetter || !hasDigit || !hasSpecial)
+        {
+            return "Password must include at least one letter, one digit, and one special character.";
+        }
+
+        if (currentTempPassword is not null && string.Equals(password, currentTempPassword, StringComparison.Ordinal))
+        {
+            return "New password must be different from your temporary password.";
+        }
+
+        return null;
+    }
 }

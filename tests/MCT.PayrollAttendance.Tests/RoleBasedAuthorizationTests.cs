@@ -23,6 +23,8 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
     private readonly SessionRepository _sessionRepo;
     private readonly AuditLogRepository _auditRepo;
     private readonly FakeSupabaseAuthClient _supabaseAuth;
+    private readonly FakeEmailService _emailService;
+    private readonly FixedPasswordGenerator _passwordGenerator;
     private readonly AuthenticationService _authService;
     private readonly AuthorizationService _authzService;
     private readonly CompanyService _companyService;
@@ -52,10 +54,19 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
         _sessionRepo = new SessionRepository(CreateContext);
         _auditRepo = new AuditLogRepository(CreateContext);
         _supabaseAuth = new FakeSupabaseAuthClient();
+        _emailService = new FakeEmailService();
+        _passwordGenerator = new FixedPasswordGenerator("SupPass123!");
         _authService = new AuthenticationService(_authRepo, _sessionRepo, _auditRepo, _clock, new AuthSecurityOptions(), _supabaseAuth);
         _authzService = new AuthorizationService(CreateContext, _auditRepo, _clock);
         _companyService = new CompanyService(_authzService, CreateContext, _clock);
-        _userService = new UserAccountService(_authzService, CreateContext, _clock, _supabaseAuth, () => "fake-admin-jwt");
+        _userService = new UserAccountService(
+            _authzService,
+            CreateContext,
+            _clock,
+            _supabaseAuth,
+            () => "fake-admin-jwt",
+            _emailService,
+            _passwordGenerator);
         _employeeService = new EmployeeService(_authzService, CreateContext, _auditRepo, _clock);
         _auditQueryService = new AuditLogQueryService(_authzService, CreateContext);
         _attendanceService = new AttendanceImportService(_authzService, CreateContext, _clock);
@@ -103,9 +114,15 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
         var compA = await _companyService.CreateAsync(adminToken, "Alpha Corp");
         Assert.True(compA.IsSuccess);
 
-        // Create Supervisor with NO assigned companies -> created INACTIVE, cannot log in
+        // Create active Supervisor with NO assigned companies -> ValidationError
+        var supActiveNoComp = await _userService.CreateAsync(adminToken, new CreateUserRequest(
+            null, "No Company Sup", "nocomp@mct.local", "SUPERVISOR", [], IsActive: true));
+        Assert.False(supActiveNoComp.IsSuccess);
+        Assert.Equal(ServiceErrorCode.ValidationError, supActiveNoComp.ErrorCode);
+
+        // Create inactive Supervisor with NO assigned companies -> created INACTIVE, cannot log in
         var supNoComp = await _userService.CreateAsync(adminToken, new CreateUserRequest(
-            null, "No Company Sup", "nocomp@mct.local", "SUPERVISOR", "SupPass123!", [], IsActive: true));
+            null, "No Company Sup", "nocomp@mct.local", "SUPERVISOR", [], IsActive: false));
         Assert.True(supNoComp.IsSuccess);
         Assert.Equal("INACTIVE", supNoComp.Data!.Status);
         Assert.StartsWith("SUP-", supNoComp.Data.EmployeeCode);
@@ -114,13 +131,13 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
         Assert.False(failedSupLogin.Succeeded);
         Assert.Equal(AuthenticationService.InvalidCredentialsMessage, failedSupLogin.Message);
 
-        // Create Supervisor with Company A -> ACTIVE, can log in and gets AssignedCompanies
+        // Create Supervisor with Company A -> ACTIVE, completes first-login password setup, then gets AssignedCompanies
         var supWithComp = await _userService.CreateAsync(adminToken, new CreateUserRequest(
-            null, "Alpha Sup", "alpha@mct.local", "SUPERVISOR", "SupPass123!", [compA.Data!.CompanyId], IsActive: true));
+            null, "Alpha Sup", "alpha@mct.local", "SUPERVISOR", [compA.Data!.CompanyId], IsActive: true));
         Assert.True(supWithComp.IsSuccess);
         Assert.Equal("ACTIVE", supWithComp.Data!.Status);
 
-        var okSupLogin = await _authService.LoginAsync(new LoginRequest("alpha@mct.local", "SupPass123!"));
+        var okSupLogin = await LoginSupervisorAsync("alpha@mct.local");
         Assert.True(okSupLogin.Succeeded);
         Assert.Single(okSupLogin.User!.AssignedCompanies!);
         Assert.Equal("Alpha Corp", okSupLogin.User.AssignedCompanies![0].CompanyName);
@@ -142,8 +159,8 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
         var compB = (await _companyService.CreateAsync(adminToken, "Company B")).Data!;
 
         await _userService.CreateAsync(adminToken, new CreateUserRequest(
-            "SUP-001", "Sup A", "supa@mct.local", "SUPERVISOR", "SupPass123!", [compA.CompanyId]));
-        var supToken = (await _authService.LoginAsync(new LoginRequest("supa@mct.local", "SupPass123!"))).SessionToken!;
+            "SUP-001", "Sup A", "supa@mct.local", "SUPERVISOR", [compA.CompanyId]));
+        var supToken = (await LoginSupervisorAsync("supa@mct.local")).SessionToken!;
 
         // UI module visibility matrix
         Assert.True(_authzService.CanAccessModule("ADMIN", "Admin"));
@@ -186,12 +203,12 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
 
         // Supervisor 1 has only Company A; Supervisor 2 has both Company A and Company B
         var sup1 = (await _userService.CreateAsync(adminToken, new CreateUserRequest(
-            "SUP-001", "Sup One", "sup1@mct.local", "SUPERVISOR", "SupPass123!", [compA.CompanyId]))).Data!;
+            "SUP-001", "Sup One", "sup1@mct.local", "SUPERVISOR", [compA.CompanyId]))).Data!;
         var sup2 = (await _userService.CreateAsync(adminToken, new CreateUserRequest(
-            "SUP-002", "Sup Two", "sup2@mct.local", "SUPERVISOR", "SupPass123!", [compA.CompanyId, compB.CompanyId]))).Data!;
+            "SUP-002", "Sup Two", "sup2@mct.local", "SUPERVISOR", [compA.CompanyId, compB.CompanyId]))).Data!;
 
-        var sup1Token = (await _authService.LoginAsync(new LoginRequest("sup1@mct.local", "SupPass123!"))).SessionToken!;
-        var sup2Token = (await _authService.LoginAsync(new LoginRequest("sup2@mct.local", "SupPass123!"))).SessionToken!;
+        var sup1Token = (await LoginSupervisorAsync("sup1@mct.local")).SessionToken!;
+        var sup2Token = (await LoginSupervisorAsync("sup2@mct.local")).SessionToken!;
 
         // Employees in Company A: one ACTIVE, one RESIGNED, one TERMINATED
         var activeEmp = (await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest(
@@ -263,14 +280,14 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
         Assert.Equal(ServiceErrorCode.ValidationError, selfDelete.ErrorCode);
 
         var selfDemote = await _userService.UpdateAsync(adminToken, admin.EmployeeId, new UpdateUserRequest(
-            "System Admin", "admin@mct.local", "SUPERVISOR", null, [compA.CompanyId], true));
+            "System Admin", "admin@mct.local", "SUPERVISOR", [compA.CompanyId], true));
         Assert.False(selfDemote.IsSuccess);
         Assert.Equal(ServiceErrorCode.ValidationError, selfDemote.ErrorCode);
 
         // Supervisor cannot promote an employee, set a password, transfer company, or delete a Supervisor
         var sup = (await _userService.CreateAsync(adminToken, new CreateUserRequest(
-            "SUP-001", "Sup A", "supa@mct.local", "SUPERVISOR", "SupPass123!", [compA.CompanyId]))).Data!;
-        var supToken = (await _authService.LoginAsync(new LoginRequest("supa@mct.local", "SupPass123!"))).SessionToken!;
+            "SUP-001", "Sup A", "supa@mct.local", "SUPERVISOR", [compA.CompanyId]))).Data!;
+        var supToken = (await LoginSupervisorAsync("supa@mct.local")).SessionToken!;
 
         var emp = (await _employeeService.CreateAsync(supToken, new CreateEmployeeRequest(
             compA.CompanyId, "EMP-100", "Worker One", null, "MONTHLY", 18000m))).Data!;
@@ -298,8 +315,8 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
         var compB = (await _companyService.CreateAsync(adminToken, "Company B")).Data!;
 
         await _userService.CreateAsync(adminToken, new CreateUserRequest(
-            "SUP-001", "Sup A", "supa@mct.local", "SUPERVISOR", "SupPass123!", [compA.CompanyId]));
-        var supToken = (await _authService.LoginAsync(new LoginRequest("supa@mct.local", "SupPass123!"))).SessionToken!;
+            "SUP-001", "Sup A", "supa@mct.local", "SUPERVISOR", [compA.CompanyId]));
+        var supToken = (await LoginSupervisorAsync("supa@mct.local")).SessionToken!;
 
         await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest(compA.CompanyId, "EMP-A1", "Alice A", null, "MONTHLY", 20000m, "ACTIVE"));
         await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest(compA.CompanyId, "EMP-A2", "Bob A", null, "MONTHLY", 20000m, "ACTIVE"));
@@ -355,6 +372,32 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
 
         var slipAudit = await _opsService.RecordPayslipDownloadedAsync(supToken, compA.CompanyId, "EMP-A1", "PS-001", "PDF");
         Assert.True(slipAudit.IsSuccess);
+    }
+
+    private async Task<AuthResult> LoginSupervisorAsync(string email, string tempPassword = "SupPass123!")
+    {
+        var initial = await _authService.LoginAsync(new LoginRequest(email, tempPassword));
+        if (initial.FailureReason == AuthFailureReason.MustChangePassword)
+        {
+            return await _authService.CompleteFirstLoginPasswordChangeAsync(
+                email,
+                initial.SupabaseAccessToken!,
+                tempPassword,
+                "SupChosen123!");
+        }
+        return initial;
+    }
+
+    private sealed class FakeEmailService : MCT.PayrollAttendance.Services.Email.IEmailService
+    {
+        public bool IsConfigured => true;
+        public Task<ServiceResult<bool>> SendAsync(MCT.PayrollAttendance.Services.Email.EmailMessage message, CancellationToken ct = default)
+            => Task.FromResult(ServiceResult<bool>.Ok(true));
+    }
+
+    private sealed class FixedPasswordGenerator(string password) : ISecurePasswordGenerator
+    {
+        public string Generate() => password;
     }
 
     private sealed class TestClock : TimeProvider

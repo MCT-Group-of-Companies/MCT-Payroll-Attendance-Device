@@ -391,6 +391,10 @@ public sealed class AuthenticationServiceTests : IDisposable
         public Task<bool> RecordSuccessfulLoginAsync(
             long employeeId, DateTimeOffset now, Guid? authUserId = null, CancellationToken ct = default) =>
             Task.FromException<bool>(_ex);
+
+        public Task<bool> CompleteFirstLoginPasswordChangeAsync(
+            long employeeId, DateTimeOffset now, Guid? authUserId = null, CancellationToken ct = default) =>
+            Task.FromException<bool>(_ex);
     }
 
     private sealed class ThrowingAuditLogRepository : IAuditLogRepository

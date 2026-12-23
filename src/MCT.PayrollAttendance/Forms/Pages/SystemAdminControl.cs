@@ -219,12 +219,21 @@ public class SystemAdminControl : UserControl
             if (e.Record is UserRow row)
             {
                 bool isActive = string.Equals(row.Source.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase);
+                var items = new List<(string Text, Action Callback)>
+                {
+                    ("Edit / Assign Companies", () => _ = EditUserAsync(row.Source))
+                };
+                if (isActive && row.Source.MustChangePassword)
+                {
+                    items.Add(("Resend Credentials", () => _ = ResendUserCredentialsAsync(row.Source)));
+                }
+                items.Add((isActive ? "Deactivate Account" : "Reactivate Account", () => _ = ToggleUserActiveAsync(row.Source)));
+                items.Add(("Delete Account Permanently", () => _ = DeleteUserAsync(row.Source)));
+
                 PopupMenuHelper.Show(
                     _usersGrid,
                     new Point(e.Rect.Left, e.Rect.Bottom),
-                    ("Edit / Assign Companies", () => _ = EditUserAsync(row.Source)),
-                    (isActive ? "Deactivate Account" : "Reactivate Account", () => _ = ToggleUserActiveAsync(row.Source)),
-                    ("Delete Account Permanently", () => _ = DeleteUserAsync(row.Source)));
+                    items.ToArray());
             }
         };
         tabUsers.Controls.Add(_usersGrid);
@@ -385,7 +394,10 @@ public class SystemAdminControl : UserControl
                 : (u.AssignedCompanies.Count == 0
                     ? "None assigned"
                     : string.Join(", ", u.AssignedCompanies.Select(c => c.CompanyName))),
-            Status = MctTableHelper.CreateStatusTag(u.Status == "ACTIVE" ? "Active" : "Inactive"),
+            Status = MctTableHelper.CreateStatusTag(
+                u.Status == "ACTIVE"
+                    ? (u.MustChangePassword ? "Pending Setup" : "Active")
+                    : "Inactive"),
             Action = new AntdUI.CellLink("manage", "Manage")
         }).ToList();
     }
@@ -549,46 +561,73 @@ public class SystemAdminControl : UserControl
     private async Task CreateUserAsync()
     {
         var activeCompanies = _companies.Where(c => c.IsActive).ToList();
-        using var modal = new UserAccountEditorModal(activeCompanies);
-        if (modal.ShowDialog(FindForm()) != DialogResult.OK) return;
+        using var modal = new UserAccountEditorModal(
+            activeCompanies,
+            onCreateAsync: request => AppServices.Users.CreateAsync(AppSession.SessionToken, request));
 
-        var result = await AppServices.Users.CreateAsync(
-            AppSession.SessionToken,
-            new CreateUserRequest(
-                modal.EmployeeCodeValue,
-                modal.FullNameValue,
-                modal.EmailValue,
-                modal.RoleValue,
-                modal.PasswordValue ?? string.Empty,
-                modal.SelectedCompanyIds,
-                modal.IsActiveValue));
+        DialogResult dialogResult = modal.ShowDialog(FindForm());
+        if (dialogResult == DialogResult.Abort && modal.LastResult is not null)
+        {
+            AppServices.HandleAuthorizationFailure(modal.LastResult, FindForm());
+            return;
+        }
 
-        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        if (dialogResult != DialogResult.OK)
+        {
+            return;
+        }
+
+        if (modal.SavedUser is { } createdUser)
+        {
+            using var successModal = new UserCreatedSuccessModal(createdUser);
+            successModal.ShowDialog(FindForm());
+        }
+
+        try
         {
             await RefreshAllAsync();
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or DbUpdateException)
+        {
+            ShowFriendlyError("The user account was created, but refreshing the list encountered a temporary database issue.");
+        }
+        catch (Exception)
+        {
+            ShowFriendlyError("The user account was created, but the list could not be refreshed right now.");
         }
     }
 
     private async Task EditUserAsync(UserAccountDto user)
     {
         var activeCompanies = _companies.Where(c => c.IsActive).ToList();
-        using var modal = new UserAccountEditorModal(activeCompanies, user);
-        if (modal.ShowDialog(FindForm()) != DialogResult.OK) return;
+        using var modal = new UserAccountEditorModal(
+            activeCompanies,
+            user,
+            onUpdateAsync: request => AppServices.Users.UpdateAsync(AppSession.SessionToken, user.EmployeeId, request));
 
-        var result = await AppServices.Users.UpdateAsync(
-            AppSession.SessionToken,
-            user.EmployeeId,
-            new UpdateUserRequest(
-                modal.FullNameValue,
-                modal.EmailValue,
-                modal.RoleValue,
-                modal.PasswordValue,
-                modal.SelectedCompanyIds,
-                modal.IsActiveValue));
+        DialogResult dialogResult = modal.ShowDialog(FindForm());
+        if (dialogResult == DialogResult.Abort && modal.LastResult is not null)
+        {
+            AppServices.HandleAuthorizationFailure(modal.LastResult, FindForm());
+            return;
+        }
 
-        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        if (dialogResult != DialogResult.OK)
+        {
+            return;
+        }
+
+        try
         {
             await RefreshAllAsync();
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or DbUpdateException)
+        {
+            ShowTransientDatabaseError("refresh the user list");
+        }
+        catch (Exception)
+        {
+            ShowFriendlyError("Changes were saved, but the list could not be refreshed right now.");
         }
     }
 
@@ -598,6 +637,31 @@ public class SystemAdminControl : UserControl
         var result = await AppServices.Users.SetActiveAsync(AppSession.SessionToken, user.EmployeeId, nextActive);
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
+            await RefreshAllAsync();
+        }
+    }
+
+    private async Task ResendUserCredentialsAsync(UserAccountDto user)
+    {
+        if (!ConfirmModal.Show(
+            FindForm(),
+            "Resend Temporary Credentials",
+            $"Generate a new 72-hour temporary password and email it to {user.FullName} ({user.Email})?",
+            confirmText: "Resend Credentials",
+            isDestructive: false))
+        {
+            return;
+        }
+
+        var result = await AppServices.Users.ResendTemporaryCredentialsAsync(AppSession.SessionToken, user.EmployeeId);
+        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        {
+            MessageBox.Show(
+                FindForm(),
+                $"Fresh 72-hour temporary credentials were sent to {user.Email}.",
+                "Credentials Sent",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
             await RefreshAllAsync();
         }
     }

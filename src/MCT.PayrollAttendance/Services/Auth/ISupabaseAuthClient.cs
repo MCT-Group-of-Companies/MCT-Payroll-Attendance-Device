@@ -28,6 +28,11 @@ public interface ISupabaseAuthClient
         string email,
         CancellationToken ct = default);
 
+    Task<ServiceResult<bool>> UpdateOwnPasswordAsync(
+        string userAccessToken,
+        string newPassword,
+        CancellationToken ct = default);
+
     Task<ServiceResult<Guid>> CreateUserAsync(
         string adminAccessToken,
         string email,

@@ -77,6 +77,9 @@ public sealed class PayrollDbContext : DbContext
             entity.HasOne(e => e.Salary)
                 .WithOne(s => s.Employee)
                 .HasForeignKey<EmployeeSalaryEntity>(s => s.EmployeeId);
+
+            entity.Property(e => e.MustChangePassword)
+                .HasDefaultValue(false);
         });
 
         modelBuilder.Entity<AuthSessionEntity>(entity =>

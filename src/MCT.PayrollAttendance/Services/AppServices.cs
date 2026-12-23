@@ -14,13 +14,13 @@ namespace MCT.PayrollAttendance.Services;
 public static class AppServices
 {
     public static IAuthorizationService Authorization { get; private set; } = new AuthorizationService();
+    public static IEmailService Email { get; private set; } = new SupabaseEmailService();
     public static ICompanyService Companies { get; private set; } = new CompanyService(Authorization);
-    public static IUserAccountService Users { get; private set; } = new UserAccountService(Authorization);
+    public static IUserAccountService Users { get; private set; } = new UserAccountService(Authorization, emailService: Email);
     public static IEmployeeService Employees { get; private set; } = new EmployeeService(Authorization);
     public static IAuditLogQueryService AuditLogs { get; private set; } = new AuditLogQueryService(Authorization);
     public static IAttendanceImportService Attendance { get; private set; } = new AttendanceImportService(Authorization);
     public static IOperationalAuditService Operations { get; private set; } = new OperationalAuditService(Authorization);
-    public static IEmailService Email { get; private set; } = new SupabaseEmailService();
 
     public static event Action<string>? SessionInvalidated;
     public static event Action<ActorContext, string>? CompanyRevoked;
@@ -30,13 +30,13 @@ public static class AppServices
         var auditRepo = new AuditLogRepository();
         var companyRepo = new CompanyRepository();
         Authorization = new AuthorizationService(auditLogRepository: auditRepo);
+        Email = new SupabaseEmailService();
         Companies = new CompanyService(Authorization, companyRepository: companyRepo);
-        Users = new UserAccountService(Authorization);
+        Users = new UserAccountService(Authorization, emailService: Email);
         Employees = new EmployeeService(Authorization, auditLogRepository: auditRepo);
         AuditLogs = new AuditLogQueryService(Authorization);
         Attendance = new AttendanceImportService(Authorization);
         Operations = new OperationalAuditService(Authorization, auditRepo);
-        Email = new SupabaseEmailService();
     }
 
     public static bool HandleAuthorizationFailure<T>(ServiceResult<T> result, Form? owner = null)

@@ -85,6 +85,12 @@ public class EmployeeEntity
     [Column("last_login_at")]
     public DateTimeOffset? LastLoginAt { get; set; }
 
+    [Column("must_change_password")]
+    public bool MustChangePassword { get; set; }
+
+    [Column("temp_password_expires_at")]
+    public DateTimeOffset? TempPasswordExpiresAt { get; set; }
+
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }
 

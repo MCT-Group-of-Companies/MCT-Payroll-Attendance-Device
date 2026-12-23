@@ -1,10 +1,13 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Services.Auth;
+using MCT.PayrollAttendance.Services.Email;
 using MCT.PayrollAttendance.Utils;
 
 namespace MCT.PayrollAttendance.Services.Admin;
@@ -20,14 +23,15 @@ public sealed record UserAccountDto(
     IReadOnlyList<AssignedCompanyInfo> AssignedCompanies,
     DateTimeOffset? LastLoginAt,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    bool MustChangePassword = false,
+    DateTimeOffset? TempPasswordExpiresAt = null);
 
 public sealed record CreateUserRequest(
     string? EmployeeCode,
     string FullName,
     string Email,
     string Role,
-    string Password,
     IReadOnlyList<long> AssignedCompanyIds,
     bool IsActive = true);
 
@@ -35,7 +39,6 @@ public sealed record UpdateUserRequest(
     string FullName,
     string Email,
     string Role,
-    string? NewPassword,
     IReadOnlyList<long> AssignedCompanyIds,
     bool IsActive);
 
@@ -62,6 +65,11 @@ public interface IUserAccountService
         bool isActive,
         CancellationToken ct = default);
 
+    Task<ServiceResult<UserAccountDto>> ResendTemporaryCredentialsAsync(
+        string? sessionToken,
+        long employeeId,
+        CancellationToken ct = default);
+
     Task<ServiceResult<bool>> DeleteAsync(
         string? sessionToken,
         long employeeId,
@@ -79,19 +87,25 @@ public sealed class UserAccountService : IUserAccountService
     private readonly TimeProvider _timeProvider;
     private readonly ISupabaseAuthClient _supabaseAuthClient;
     private readonly Func<string?> _accessTokenProvider;
+    private readonly IEmailService _emailService;
+    private readonly ISecurePasswordGenerator _passwordGenerator;
 
     public UserAccountService(
         IAuthorizationService authorizationService,
         Func<PayrollDbContext>? contextFactory = null,
         TimeProvider? timeProvider = null,
         ISupabaseAuthClient? supabaseAuthClient = null,
-        Func<string?>? accessTokenProvider = null)
+        Func<string?>? accessTokenProvider = null,
+        IEmailService? emailService = null,
+        ISecurePasswordGenerator? passwordGenerator = null)
     {
         _authorizationService = authorizationService ?? throw new ArgumentNullException(nameof(authorizationService));
         _contextFactory = contextFactory ?? DbContextFactory.Create;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _supabaseAuthClient = supabaseAuthClient ?? new SupabaseAuthClient();
         _accessTokenProvider = accessTokenProvider ?? (() => AppSession.SupabaseAccessToken);
+        _emailService = emailService ?? new SupabaseEmailService();
+        _passwordGenerator = passwordGenerator ?? new SecurePasswordGenerator();
     }
 
     public async Task<ServiceResult<IReadOnlyList<UserAccountDto>>> ListAsync(
@@ -157,11 +171,11 @@ public sealed class UserAccountService : IUserAccountService
             return ServiceResult<UserAccountDto>.Fail(ServiceErrorCode.ValidationError, "A valid email address is required.");
         }
 
-        if (string.IsNullOrWhiteSpace(request.Password) || request.Password.Length < 8)
+        if (request.IsActive && !_emailService.IsConfigured)
         {
             return ServiceResult<UserAccountDto>.Fail(
                 ServiceErrorCode.ValidationError,
-                "Password must be at least 8 characters long.");
+                "Email delivery is not configured. Configure SUPABASE_FUNCTION_URL and SUPABASE_PUBLISHABLE_KEY before creating active accounts.");
         }
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
@@ -205,6 +219,13 @@ public sealed class UserAccountService : IUserAccountService
                 .ToListAsync(ct);
         }
 
+        if (role == AuthRepository.RoleSupervisor && request.IsActive && assignedActiveCompanies.Count == 0)
+        {
+            return ServiceResult<UserAccountDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                "An active Supervisor account must be assigned to at least one active company.");
+        }
+
         long? homeCompanyId = role == AuthRepository.RoleSupervisor && assignedActiveCompanies.Count > 0
             ? assignedActiveCompanies[0].CompanyId
             : null;
@@ -213,14 +234,18 @@ public sealed class UserAccountService : IUserAccountService
             ? "INACTIVE"
             : (request.IsActive ? "ACTIVE" : "INACTIVE");
 
+        bool isActive = status == "ACTIVE";
+        DateTimeOffset? tempPasswordExpiresAt = isActive ? now.AddHours(72) : null;
+        string temporaryPassword = _passwordGenerator.Generate();
+
         string adminAccessToken = _accessTokenProvider() ?? string.Empty;
         ServiceResult<Guid> authCreate = await _supabaseAuthClient.CreateUserAsync(
             adminAccessToken,
             email,
-            request.Password,
+            temporaryPassword,
             role,
             fullName,
-            status == "ACTIVE",
+            isActive,
             ct);
 
         if (!authCreate.IsSuccess)
@@ -244,6 +269,8 @@ public sealed class UserAccountService : IUserAccountService
                 Role = role,
                 AuthUserId = authUserId,
                 FailedLoginAttempts = 0,
+                MustChangePassword = true,
+                TempPasswordExpiresAt = tempPasswordExpiresAt,
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -308,7 +335,78 @@ public sealed class UserAccountService : IUserAccountService
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
 
+            if (isActive && tempPasswordExpiresAt.HasValue)
+            {
+                EmailMessage welcomeEmail = WelcomeCredentialEmailBuilder.Build(
+                    email,
+                    fullName,
+                    role,
+                    temporaryPassword,
+                    tempPasswordExpiresAt.Value,
+                    isResend: false);
+
+                ServiceResult<bool> emailResult = await _emailService.SendAsync(welcomeEmail, ct);
+                if (!emailResult.IsSuccess)
+                {
+                    await RollbackCreatedUserAsync(
+                        entity.EmployeeId,
+                        authUserId,
+                        auth.Actor.EmployeeId,
+                        homeCompanyId,
+                        adminAccessToken,
+                        now);
+
+                    return ServiceResult<UserAccountDto>.Fail(
+                        ServiceErrorCode.Conflict,
+                        $"Account creation was rolled back because sending the welcome email failed: {emailResult.Message}");
+                }
+            }
+
             return ServiceResult<UserAccountDto>.Ok(await LoadDtoAsync(db, entity.EmployeeId, ct), auth);
+        }
+        catch (Exception ex) when (ex is DbUpdateException or NpgsqlException or TimeoutException)
+        {
+            Trace.TraceError(
+                $"UserAccountService.CreateAsync database write failed for role '{role}' and employee code '{employeeCode}': {ex}");
+
+            bool authCleanupFailed = false;
+            string? authCleanupError = null;
+            try
+            {
+                ServiceResult<bool> deleteAuthResult = await _supabaseAuthClient.DeleteUserAsync(
+                    adminAccessToken,
+                    authUserId,
+                    CancellationToken.None);
+
+                if (!deleteAuthResult.IsSuccess)
+                {
+                    authCleanupFailed = true;
+                    authCleanupError = deleteAuthResult.Message;
+                }
+            }
+            catch (Exception cleanupEx)
+            {
+                authCleanupFailed = true;
+                authCleanupError = cleanupEx.Message;
+            }
+
+            if (authCleanupFailed)
+            {
+                await TryLogAuthRollbackFailureAsync(
+                    auth.Actor.EmployeeId,
+                    homeCompanyId,
+                    employeeId: null,
+                    authUserId,
+                    dbCleanupFailed: false,
+                    dbError: null,
+                    authCleanupFailed: true,
+                    authError: authCleanupError,
+                    now);
+            }
+
+            return ServiceResult<UserAccountDto>.Fail(
+                ServiceErrorCode.Conflict,
+                MapCreateDatabaseErrorMessage(ex, email, employeeCode));
         }
         catch
         {
@@ -360,13 +458,6 @@ public sealed class UserAccountService : IUserAccountService
         if (string.IsNullOrWhiteSpace(email) || email.Length > 100 || !EmailRegex.IsMatch(email))
         {
             return ServiceResult<UserAccountDto>.Fail(ServiceErrorCode.ValidationError, "A valid email address is required.");
-        }
-
-        if (!string.IsNullOrEmpty(request.NewPassword) && request.NewPassword.Length < 8)
-        {
-            return ServiceResult<UserAccountDto>.Fail(
-                ServiceErrorCode.ValidationError,
-                "Password must be at least 8 characters long.");
         }
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
@@ -475,20 +566,19 @@ public sealed class UserAccountService : IUserAccountService
             }
         }
 
-        bool passwordChanged = !string.IsNullOrEmpty(request.NewPassword);
         bool identityOrStatusChanged =
             !string.Equals(entity.EmployeeEmail, email, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(entity.EmployeeName, fullName, StringComparison.Ordinal)
             || !string.Equals(entity.Role, targetRole, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(entity.Status, newStatus, StringComparison.OrdinalIgnoreCase);
 
-        if (entity.AuthUserId.HasValue && (passwordChanged || identityOrStatusChanged))
+        if (entity.AuthUserId.HasValue && identityOrStatusChanged)
         {
             ServiceResult<bool> authUpdate = await _supabaseAuthClient.UpdateUserAsync(
                 _accessTokenProvider() ?? string.Empty,
                 entity.AuthUserId.Value,
                 email,
-                passwordChanged ? request.NewPassword : null,
+                null,
                 targetRole,
                 fullName,
                 newStatus == "ACTIVE",
@@ -498,30 +588,6 @@ public sealed class UserAccountService : IUserAccountService
             {
                 return ServiceResult<UserAccountDto>.Fail(authUpdate.ErrorCode, authUpdate.Message);
             }
-        }
-        else if (!entity.AuthUserId.HasValue && passwordChanged)
-        {
-            ServiceResult<Guid> authCreate = await _supabaseAuthClient.CreateUserAsync(
-                _accessTokenProvider() ?? string.Empty,
-                email,
-                request.NewPassword!,
-                targetRole,
-                fullName,
-                newStatus == "ACTIVE",
-                ct);
-
-            if (!authCreate.IsSuccess)
-            {
-                return ServiceResult<UserAccountDto>.Fail(authCreate.ErrorCode, authCreate.Message);
-            }
-
-            entity.AuthUserId = authCreate.Data;
-        }
-
-        if (passwordChanged)
-        {
-            entity.FailedLoginAttempts = 0;
-            entity.LockedUntil = null;
         }
 
         entity.EmployeeName = fullName;
@@ -554,10 +620,9 @@ public sealed class UserAccountService : IUserAccountService
             }
         }
 
-        // Revoke active sessions on explicit deactivation, password reset, Admin -> Supervisor demotion, or 0 active companies.
+        // Revoke active sessions on explicit deactivation, Admin -> Supervisor demotion, or 0 active companies.
         bool shouldRevokeSessions =
             newStatus != "ACTIVE"
-            || passwordChanged
             || demotingAdmin
             || (targetRole == AuthRepository.RoleSupervisor && newActiveCompanies.Count == 0);
 
@@ -582,8 +647,7 @@ public sealed class UserAccountService : IUserAccountService
                 employee_email = entity.EmployeeEmail,
                 role = entity.Role,
                 status = entity.Status,
-                company_id = entity.CompanyId,
-                password_reset = passwordChanged
+                company_id = entity.CompanyId
             }),
             CreatedAt = now
         });
@@ -921,6 +985,323 @@ public sealed class UserAccountService : IUserAccountService
             assigned,
             entity.LastLoginAt,
             entity.CreatedAt,
-            entity.UpdatedAt);
+            entity.UpdatedAt,
+            entity.MustChangePassword,
+            entity.TempPasswordExpiresAt);
+    }
+
+    public async Task<ServiceResult<UserAccountDto>> ResendTemporaryCredentialsAsync(
+        string? sessionToken,
+        long employeeId,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageUsers,
+            targetRecordId: employeeId,
+            ct: ct);
+
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<UserAccountDto>.FromAuthorizationFailure(auth);
+        }
+
+        if (!_emailService.IsConfigured)
+        {
+            return ServiceResult<UserAccountDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Email delivery is not configured. Configure SUPABASE_FUNCTION_URL and SUPABASE_PUBLISHABLE_KEY before resending credentials.");
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        EmployeeEntity? entity;
+        if (db.Database.IsNpgsql())
+        {
+            entity = await db.Employees
+                .FromSqlRaw("SELECT * FROM employees WHERE employee_id = {0} FOR UPDATE", employeeId)
+                .FirstOrDefaultAsync(ct);
+        }
+        else
+        {
+            entity = await db.Employees
+                .FirstOrDefaultAsync(e => e.EmployeeId == employeeId, ct);
+        }
+
+        if (entity is null || (entity.Role != AuthRepository.RoleAdmin && entity.Role != AuthRepository.RoleSupervisor))
+        {
+            return ServiceResult<UserAccountDto>.Fail(ServiceErrorCode.NotFound, "User account was not found.");
+        }
+
+        if (!string.Equals(entity.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+        {
+            return ServiceResult<UserAccountDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Temporary credentials can only be resent to ACTIVE user accounts.");
+        }
+
+        if (!entity.MustChangePassword)
+        {
+            return ServiceResult<UserAccountDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                "This user has already completed first-login password setup. Use Forgot Password to reset.");
+        }
+
+        if (!entity.AuthUserId.HasValue)
+        {
+            return ServiceResult<UserAccountDto>.Fail(
+                ServiceErrorCode.Conflict,
+                "User account is not linked to a Supabase Auth identity.");
+        }
+
+        if (string.IsNullOrWhiteSpace(entity.EmployeeEmail))
+        {
+            return ServiceResult<UserAccountDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                "User account does not have an email address.");
+        }
+
+        string temporaryPassword = _passwordGenerator.Generate();
+        DateTimeOffset expiresAt = now.AddHours(72);
+
+        ServiceResult<bool> authUpdate = await _supabaseAuthClient.UpdateUserAsync(
+            _accessTokenProvider() ?? string.Empty,
+            entity.AuthUserId.Value,
+            entity.EmployeeEmail,
+            temporaryPassword,
+            entity.Role,
+            entity.EmployeeName,
+            true,
+            ct);
+
+        if (!authUpdate.IsSuccess)
+        {
+            return ServiceResult<UserAccountDto>.Fail(authUpdate.ErrorCode, authUpdate.Message);
+        }
+
+        entity.TempPasswordExpiresAt = expiresAt;
+        entity.FailedLoginAttempts = 0;
+        entity.LockedUntil = null;
+        entity.UpdatedAt = now;
+
+        await RevokeActiveSessionsAsync(db, entity.EmployeeId, now, ct);
+
+        EmailMessage emailMessage = WelcomeCredentialEmailBuilder.Build(
+            entity.EmployeeEmail,
+            entity.EmployeeName,
+            entity.Role,
+            temporaryPassword,
+            expiresAt,
+            isResend: true);
+
+        ServiceResult<bool> emailResult = await _emailService.SendAsync(emailMessage, ct);
+        if (!emailResult.IsSuccess)
+        {
+            await tx.RollbackAsync(ct);
+            return ServiceResult<UserAccountDto>.Fail(emailResult.ErrorCode, emailResult.Message);
+        }
+
+        db.AuditLogs.Add(new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = entity.CompanyId,
+            Module = AuditModuleUser,
+            Action = "USER_RESEND_CREDENTIALS",
+            TableName = "employees",
+            RecordId = entity.EmployeeId,
+            OldValues = null,
+            NewValues = JsonSerializer.Serialize(new
+            {
+                employee_id = entity.EmployeeId,
+                employee_email = entity.EmployeeEmail,
+                temp_password_expires_at = expiresAt
+            }),
+            CreatedAt = now
+        });
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        return ServiceResult<UserAccountDto>.Ok(await LoadDtoAsync(db, entity.EmployeeId, ct), auth);
+    }
+
+    private async Task RollbackCreatedUserAsync(
+        long employeeId,
+        Guid authUserId,
+        long actorEmployeeId,
+        long? companyId,
+        string adminAccessToken,
+        DateTimeOffset now)
+    {
+        bool dbCleanupFailed = false;
+        bool authCleanupFailed = false;
+        string? dbError = null;
+        string? authError = null;
+
+        try
+        {
+            await using var cleanupDb = _contextFactory();
+            await using var cleanupTx = await cleanupDb.Database.BeginTransactionAsync(CancellationToken.None);
+            if (cleanupDb.Database.IsNpgsql())
+            {
+                await cleanupDb.Database.ExecuteSqlRawAsync(
+                    "SET LOCAL app.allow_cascade_delete = 'on';",
+                    CancellationToken.None);
+            }
+
+            EmployeeEntity? createdRow = await cleanupDb.Employees
+                .Include(e => e.EmployeeCompanies)
+                .FirstOrDefaultAsync(e => e.EmployeeId == employeeId, CancellationToken.None);
+
+            if (createdRow is not null)
+            {
+                if (createdRow.EmployeeCompanies.Count > 0)
+                {
+                    cleanupDb.EmployeeCompanies.RemoveRange(createdRow.EmployeeCompanies);
+                }
+
+                cleanupDb.Employees.Remove(createdRow);
+                await cleanupDb.SaveChangesAsync(CancellationToken.None);
+            }
+
+            await cleanupTx.CommitAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            dbCleanupFailed = true;
+            dbError = ex.Message;
+        }
+
+        try
+        {
+            ServiceResult<bool> deleteAuthResult = await _supabaseAuthClient.DeleteUserAsync(
+                adminAccessToken,
+                authUserId,
+                CancellationToken.None);
+
+            if (!deleteAuthResult.IsSuccess)
+            {
+                authCleanupFailed = true;
+                authError = deleteAuthResult.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            authCleanupFailed = true;
+            authError = ex.Message;
+        }
+
+        if (dbCleanupFailed || authCleanupFailed)
+        {
+            await TryLogAuthRollbackFailureAsync(
+                actorEmployeeId,
+                companyId,
+                employeeId,
+                authUserId,
+                dbCleanupFailed,
+                dbError,
+                authCleanupFailed,
+                authError,
+                now);
+        }
+    }
+
+    private async Task TryLogAuthRollbackFailureAsync(
+        long actorEmployeeId,
+        long? companyId,
+        long? employeeId,
+        Guid authUserId,
+        bool dbCleanupFailed,
+        string? dbError,
+        bool authCleanupFailed,
+        string? authError,
+        DateTimeOffset now)
+    {
+        try
+        {
+            await using var auditDb = _contextFactory();
+            auditDb.AuditLogs.Add(new AuditLogEntity
+            {
+                EmployeeId = actorEmployeeId,
+                CompanyId = companyId,
+                Module = AuditModuleUser,
+                Action = "AUTH_ROLLBACK_FAILED",
+                TableName = "employees",
+                RecordId = employeeId,
+                OldValues = null,
+                NewValues = JsonSerializer.Serialize(new
+                {
+                    employee_id = employeeId,
+                    auth_user_id = authUserId,
+                    db_cleanup_failed = dbCleanupFailed,
+                    db_error = dbError,
+                    auth_cleanup_failed = authCleanupFailed,
+                    auth_error = authError
+                }),
+                CreatedAt = now
+            });
+
+            await auditDb.SaveChangesAsync(CancellationToken.None);
+        }
+        catch
+        {
+            // Best-effort audit logging when rollback fails.
+        }
+    }
+
+    private static string MapCreateDatabaseErrorMessage(Exception ex, string email, string employeeCode)
+    {
+        PostgresException? pgEx = FindInnerException<PostgresException>(ex);
+        if (pgEx is not null)
+        {
+            switch (pgEx.SqlState)
+            {
+                case PostgresErrorCodes.UniqueViolation:
+                {
+                    string hint = $"{pgEx.ConstraintName} {pgEx.ColumnName} {pgEx.Detail}".ToLowerInvariant();
+                    if (hint.Contains("email"))
+                    {
+                        return $"An account with email '{email}' already exists.";
+                    }
+
+                    if (hint.Contains("code"))
+                    {
+                        return $"Employee code '{employeeCode}' already exists.";
+                    }
+
+                    return "A user account with the same email or employee code already exists.";
+                }
+                case PostgresErrorCodes.UndefinedColumn:
+                case PostgresErrorCodes.UndefinedTable:
+                    return "The database schema is missing a required user account update. Apply the latest database migration and try again.";
+                case PostgresErrorCodes.ForeignKeyViolation:
+                    return "One or more selected companies are no longer available. Refresh the list and try again.";
+            }
+        }
+
+        if (ex is TimeoutException || FindInnerException<TimeoutException>(ex) is not null
+            || ex is NpgsqlException || FindInnerException<NpgsqlException>(ex) is not null)
+        {
+            return "Unable to save the user account due to a database connection or timeout issue. Please try again.";
+        }
+
+        return "Unable to save the user account to the database. Please try again.";
+    }
+
+    private static TException? FindInnerException<TException>(Exception? ex) where TException : Exception
+    {
+        while (ex is not null)
+        {
+            if (ex is TException match)
+            {
+                return match;
+            }
+
+            ex = ex.InnerException;
+        }
+
+        return null;
     }
 }

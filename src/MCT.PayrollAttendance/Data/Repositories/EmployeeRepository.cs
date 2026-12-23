@@ -85,7 +85,6 @@ public sealed class EmployeeRepository
         };
 
         string? normalizedEmail = string.IsNullOrWhiteSpace(record.Email) ? null : record.Email.Trim();
-        string? normalizedDepartment = string.IsNullOrWhiteSpace(record.Department) ? null : record.Department.Trim();
 
         if (entity is null)
         {
@@ -95,7 +94,6 @@ public sealed class EmployeeRepository
                 EmployeeCode = record.EmployeeId.Trim(),
                 EmployeeName = record.FullName.Trim(),
                 EmployeeEmail = normalizedEmail,
-                Department = normalizedDepartment,
                 Status = normalizedStatus,
                 Role = AuthRepository.RoleEmployee,
                 FailedLoginAttempts = 0,
@@ -114,7 +112,6 @@ public sealed class EmployeeRepository
             entity.CompanyId = company.CompanyId;
             entity.EmployeeName = record.FullName.Trim();
             entity.EmployeeEmail = normalizedEmail;
-            entity.Department = normalizedDepartment;
             entity.Status = normalizedStatus;
 
             if (entity.Salary is null)
@@ -147,7 +144,6 @@ public sealed class EmployeeRepository
             Initials: initials,
             FullName: e.EmployeeName,
             Company: e.Company?.CompanyName ?? "Unassigned",
-            Department: e.Department ?? "General",
             Position: e.Salary?.SalaryType == "DAILY" ? "Daily Staff" : "Staff",
             EmploymentType: "Regular",
             Status: status,

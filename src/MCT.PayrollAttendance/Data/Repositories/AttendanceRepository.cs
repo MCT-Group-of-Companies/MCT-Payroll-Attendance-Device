@@ -142,7 +142,7 @@ public sealed class AttendanceRepository
             EmployeeId: a.Employee.EmployeeCode,
             Initials: initials,
             EmployeeName: a.Employee.EmployeeName,
-            Role: a.Employee.Department ?? "Staff",
+            Role: "Staff",
             Company: a.Company.CompanyName,
             Date: a.AttendanceDate.ToDateTime(TimeOnly.MinValue),
             AmIn: null,

@@ -11,7 +11,6 @@ public class PayslipServiceTests
             "BB",
             "Bianca Bautista",
             "MCT Hotel",
-            "Operations",
             "Operations Lead",
             "Regular",
             "Active",

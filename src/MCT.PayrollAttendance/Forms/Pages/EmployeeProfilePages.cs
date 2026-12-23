@@ -101,7 +101,7 @@ public class EmployeeProfileHostControl : UserControl
         });
         infoFlow.Controls.Add(new Label
         {
-            Text = $"{_employee.EmployeeId}  ·  {_employee.Position}  ·  {_employee.Department} ({_employee.Company})",
+            Text = $"{_employee.EmployeeId}  ·  {_employee.Position} ({_employee.Company})",
             Font = AppTheme.Typography.Body(),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
@@ -218,7 +218,6 @@ public class EmployeeProfileHostControl : UserControl
         var infoGrid = CreateKeyValueGrid([
             ("Employee ID", _employee.EmployeeId),
             ("Company", _employee.Company),
-            ("Department", _employee.Department),
             ("Position", _employee.Position),
             ("Employment Type", _employee.EmploymentType),
             ("Date Hired", _employee.DateHired.ToString("MMMM d, yyyy")),
@@ -604,7 +603,7 @@ public class EmployeeProfileHostControl : UserControl
             previewCard.Subtitle = $"{activePsId} · {activePeriod}";
             lblPreview.Text =
                 $"Employee: {_employee.FullName} ({_employee.EmployeeId})\n" +
-                $"Company: {_employee.Company} — {_employee.Department}\n" +
+                $"Company: {_employee.Company}\n" +
                 $"Position: {_employee.Position}\n\n" +
                 $"Pay Period: {activePeriod}\n" +
                 $"Pay Date: {activePayDate}\n" +

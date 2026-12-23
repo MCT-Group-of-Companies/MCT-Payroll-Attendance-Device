@@ -24,8 +24,8 @@ Run the manual steps only after the v9 update is on the database you are using. 
 - [x] All tests in `tests/MCT.PayrollAttendance.Tests` (run in four groups, from a separate build folder because the app was open) -> 99 of 99 passed on 2026-12-23 -> AC-1 to AC-14
 - [x] `PayrollRunTests` and `PayrollConfigurationTests` on a temporary PostgreSQL 18 with schema v4 plus the v7, v8, and v9 scripts -> all passed but one. `DeletingCompany_RemovesItsConfigurationOnly` expects 6 built in item types, and the scripts add 20. The test number is wrong for that setup, not the app -> AC-1 to AC-5, AC-8 to AC-13
 - [x] `v8_to_v9_payroll_runs.sql` run twice on that temporary database -> no errors -> AC-8
-- [ ] Back up the live database, run `v8_to_v9_payroll_runs.sql` on it, then check that `holidays`, `employees.rest_days`, `attendance.night_minutes`, and `payroll_details.basic_earned` exist -> AC-6, AC-7, AC-8, AC-13
-- [ ] After merging `origin/dev`, build and run all tests again -> AC-1 to AC-14
+- [x] Back up the live database, run `v8_to_v9_payroll_runs.sql` on it, then check that `holidays`, `employees.rest_days`, `attendance.night_minutes`, and `payroll_details.basic_earned` exist -> AC-6, AC-7, AC-8, AC-13
+- [x] After merging `origin/dev`, build and run all tests again -> 116 of 116 passed on 2026-12-23 -> AC-1 to AC-14
 
 ## Acceptance criteria coverage
 | Criteria | Automated tests |

@@ -7,7 +7,7 @@
 
 Each company has its own payroll rules, and only its Supervisor can see or change them. Every rule has a start date, so a change never alters pay that was already approved. Pay is worked out in one place (`PayrollCalculator`), stays live while a cutoff (half month pay period) is open, and is saved and frozen when the Supervisor approves it. For building, this means rules, holidays, loans, attendance, and payrolls all live in PostgreSQL, scoped by company, with three database updates (v7, v8, v9).
 
-The code is built. The v9 database update has not been run on the live database yet, and the new app version must not be used until it has.
+The code is built, and the v9 database update was run on the live database on 2026-12-23.
 
 See [rationale.md](rationale.md) for context, options considered, and reasoning.
 
@@ -206,7 +206,7 @@ Loans move between `ACTIVE` and `SUSPENDED`, and end as `PAID` or `CANCELLED`.
 
 ## Build plan
 
-No build approach is recorded for this project, so this order follows end to end slices. Items 1 to 8 are built.
+No build approach is recorded for this project, so this order follows end to end slices. All items are done.
 
 1. [x] Company settings, categories, and dated rules, with `v6_to_v7_company_configuration.sql`, satisfies **AC-1**, **AC-2**, **AC-4**, **AC-14**
 2. [x] Government rates per company, with `v7_to_v8_company_rates.sql`, satisfies **AC-3**, **AC-5**
@@ -216,8 +216,8 @@ No build approach is recorded for this project, so this order follows end to end
 6. [x] Loans and 13th month, satisfies **AC-11**, **AC-13**, **AC-14**
 7. [x] Supervisor screens: configuration tabs, payroll, deductions, payslips, employee profiles; no leave screens, satisfies **AC-1**, **AC-6**, **AC-8**, **AC-12**, **AC-15**
 8. [x] Automated tests and a check of the scripts and triggers on a temporary PostgreSQL, satisfies **AC-1** to **AC-14**
-9. [ ] Back up the live database, then run `v8_to_v9_payroll_runs.sql` on it, satisfies **AC-6**, **AC-7**, **AC-8**, **AC-12**, **AC-13**
-10. [ ] Merge `origin/dev`, bring the EF Core migrations and model snapshot back in line, and run all tests again, satisfies **AC-1** to **AC-14**
+9. [x] Back up the live database, then run `v8_to_v9_payroll_runs.sql` on it, satisfies **AC-6**, **AC-7**, **AC-8**, **AC-12**, **AC-13**
+10. [x] Merge `origin/dev`, bring the EF Core migrations and model snapshot back in line, and run all tests again, satisfies **AC-1** to **AC-14**
 
 ## Consequences
 
@@ -239,7 +239,7 @@ No build approach is recorded for this project, so this order follows end to end
 ## Follow-up
 
 Before the first real payroll:
-- [ ] Run the v9 update on the live database after a backup.
+- [x] Run the v9 update on the live database after a backup (2026-12-23).
 - [ ] Have someone who knows payroll law confirm the starting SSS, PhilHealth, Pag-IBIG, and tax tables, and the 130%, 10%, and 130% premium rates.
 - [ ] Confirm holiday pay. The default is normal pay, as asked, but Philippine rules generally require more for holiday work.
 - [ ] Test the import with a real file from the fingerprint device.

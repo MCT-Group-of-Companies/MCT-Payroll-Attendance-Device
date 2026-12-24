@@ -1,0 +1,468 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using MCT.PayrollAttendance.Data;
+using MCT.PayrollAttendance.Data.Entities;
+using MCT.PayrollAttendance.Data.Repositories;
+using MCT.PayrollAttendance.Services.Auth;
+
+namespace MCT.PayrollAttendance.Services.Admin;
+
+public sealed record CompanyDto(
+    long CompanyId,
+    string CompanyName,
+    bool IsActive,
+    int ActiveEmployeeCount,
+    int AssignedSupervisorCount,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record DeleteCompanyResult(
+    long CompanyId,
+    string CompanyName,
+    int InactivatedEmployeesCount,
+    int InactivatedSupervisorsCount);
+
+public interface ICompanyService
+{
+    Task<ServiceResult<IReadOnlyList<CompanyDto>>> ListAsync(
+        string? sessionToken,
+        bool includeInactive = true,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<CompanyDto>> CreateAsync(
+        string? sessionToken,
+        string companyName,
+        bool isActive = true,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<CompanyDto>> UpdateAsync(
+        string? sessionToken,
+        long companyId,
+        string companyName,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<CompanyDto>> SetActiveAsync(
+        string? sessionToken,
+        long companyId,
+        bool isActive,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<DeleteCompanyResult>> DeleteAsync(
+        string? sessionToken,
+        long companyId,
+        CancellationToken ct = default);
+}
+
+public sealed class CompanyService : ICompanyService
+{
+    public const string AuditModuleCompany = "COMPANY";
+
+    private readonly IAuthorizationService _authorizationService;
+    private readonly Func<PayrollDbContext> _contextFactory;
+    private readonly TimeProvider _timeProvider;
+    private readonly ICompanyRepository _companyRepository;
+
+    public CompanyService(
+        IAuthorizationService authorizationService,
+        Func<PayrollDbContext>? contextFactory = null,
+        TimeProvider? timeProvider = null,
+        ICompanyRepository? companyRepository = null)
+    {
+        _authorizationService = authorizationService ?? throw new ArgumentNullException(nameof(authorizationService));
+        _contextFactory = contextFactory ?? DbContextFactory.Create;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _companyRepository = companyRepository ?? new CompanyRepository(_contextFactory);
+    }
+
+    public async Task<ServiceResult<IReadOnlyList<CompanyDto>>> ListAsync(
+        string? sessionToken,
+        bool includeInactive = true,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageCompanies,
+            ct: ct);
+
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<IReadOnlyList<CompanyDto>>.FromAuthorizationFailure(auth);
+        }
+
+        IReadOnlyList<CompanyDto> companies = await _companyRepository.ListAsync(includeInactive, ct);
+        return ServiceResult<IReadOnlyList<CompanyDto>>.Ok(companies, auth);
+    }
+
+    public async Task<ServiceResult<CompanyDto>> CreateAsync(
+        string? sessionToken,
+        string companyName,
+        bool isActive = true,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageCompanies,
+            ct: ct);
+
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<CompanyDto>.FromAuthorizationFailure(auth);
+        }
+
+        if (!CompanyValidator.TryValidateCompanyName(companyName, out string normalized, out string? nameError))
+        {
+            return ServiceResult<CompanyDto>.Fail(ServiceErrorCode.ValidationError, nameError!);
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        bool duplicate = await _companyRepository.ExistsByNameAsync(db, normalized, excludeCompanyId: null, ct);
+        if (duplicate)
+        {
+            return ServiceResult<CompanyDto>.Fail(
+                ServiceErrorCode.Conflict,
+                $"A company named '{normalized}' already exists.");
+        }
+
+        var entity = new CompanyEntity
+        {
+            CompanyName = normalized,
+            IsActive = isActive,
+            CreatedAt = now,
+            UpdatedAt = now,
+            Shifts = [ShiftEntity.First(now)]
+        };
+
+        try
+        {
+            _companyRepository.Add(db, entity);
+            await db.SaveChangesAsync(ct);
+
+            _companyRepository.AddAuditLog(db, new AuditLogEntity
+            {
+                EmployeeId = auth.Actor.EmployeeId,
+                CompanyId = entity.CompanyId,
+                Module = AuditModuleCompany,
+                Action = "CREATE",
+                TableName = "companies",
+                RecordId = entity.CompanyId,
+                OldValues = null,
+                NewValues = JsonSerializer.Serialize(new
+                {
+                    company_id = entity.CompanyId,
+                    company_name = entity.CompanyName,
+                    is_active = entity.IsActive
+                }),
+                CreatedAt = now
+            });
+
+            await db.SaveChangesAsync(ct);
+            CompanyDto dto = await _companyRepository.BuildDtoAsync(db, entity.CompanyId, ct);
+            await tx.CommitAsync(ct);
+
+            return ServiceResult<CompanyDto>.Ok(dto, auth);
+        }
+        catch (DbUpdateException ex) when (IsUniqueConstraintViolation(ex))
+        {
+            await tx.RollbackAsync(ct);
+            return ServiceResult<CompanyDto>.Fail(
+                ServiceErrorCode.Conflict,
+                $"A company named '{normalized}' already exists.");
+        }
+    }
+
+    public async Task<ServiceResult<CompanyDto>> UpdateAsync(
+        string? sessionToken,
+        long companyId,
+        string companyName,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageCompanies,
+            targetCompanyId: companyId,
+            targetRecordId: companyId,
+            ct: ct);
+
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<CompanyDto>.FromAuthorizationFailure(auth);
+        }
+
+        if (!CompanyValidator.TryValidateCompanyId(companyId, out string? idError))
+        {
+            return ServiceResult<CompanyDto>.Fail(ServiceErrorCode.ValidationError, idError!);
+        }
+
+        if (!CompanyValidator.TryValidateCompanyName(companyName, out string normalized, out string? nameError))
+        {
+            return ServiceResult<CompanyDto>.Fail(ServiceErrorCode.ValidationError, nameError!);
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        CompanyEntity? entity = await _companyRepository.GetByIdForUpdateAsync(db, companyId, ct);
+        if (entity is null)
+        {
+            return ServiceResult<CompanyDto>.Fail(ServiceErrorCode.NotFound, "Company was not found.");
+        }
+
+        if (string.Equals(entity.CompanyName, normalized, StringComparison.Ordinal))
+        {
+            CompanyDto unchangedDto = await _companyRepository.BuildDtoAsync(db, entity.CompanyId, ct);
+            await tx.CommitAsync(ct);
+            return ServiceResult<CompanyDto>.Ok(unchangedDto, auth);
+        }
+
+        bool duplicate = await _companyRepository.ExistsByNameAsync(db, normalized, excludeCompanyId: companyId, ct);
+        if (duplicate)
+        {
+            return ServiceResult<CompanyDto>.Fail(
+                ServiceErrorCode.Conflict,
+                $"A company named '{normalized}' already exists.");
+        }
+
+        string oldSnapshot = JsonSerializer.Serialize(new
+        {
+            company_id = entity.CompanyId,
+            company_name = entity.CompanyName,
+            is_active = entity.IsActive
+        });
+
+        try
+        {
+            entity.CompanyName = normalized;
+            entity.UpdatedAt = now;
+
+            _companyRepository.AddAuditLog(db, new AuditLogEntity
+            {
+                EmployeeId = auth.Actor.EmployeeId,
+                CompanyId = entity.CompanyId,
+                Module = AuditModuleCompany,
+                Action = "UPDATE",
+                TableName = "companies",
+                RecordId = entity.CompanyId,
+                OldValues = oldSnapshot,
+                NewValues = JsonSerializer.Serialize(new
+                {
+                    company_id = entity.CompanyId,
+                    company_name = entity.CompanyName,
+                    is_active = entity.IsActive
+                }),
+                CreatedAt = now
+            });
+
+            await db.SaveChangesAsync(ct);
+            CompanyDto dto = await _companyRepository.BuildDtoAsync(db, entity.CompanyId, ct);
+            await tx.CommitAsync(ct);
+
+            return ServiceResult<CompanyDto>.Ok(dto, auth);
+        }
+        catch (DbUpdateException ex) when (IsUniqueConstraintViolation(ex))
+        {
+            await tx.RollbackAsync(ct);
+            return ServiceResult<CompanyDto>.Fail(
+                ServiceErrorCode.Conflict,
+                $"A company named '{normalized}' already exists.");
+        }
+    }
+
+    public async Task<ServiceResult<CompanyDto>> SetActiveAsync(
+        string? sessionToken,
+        long companyId,
+        bool isActive,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageCompanies,
+            targetCompanyId: companyId,
+            targetRecordId: companyId,
+            ct: ct);
+
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<CompanyDto>.FromAuthorizationFailure(auth);
+        }
+
+        if (!CompanyValidator.TryValidateCompanyId(companyId, out string? idError))
+        {
+            return ServiceResult<CompanyDto>.Fail(ServiceErrorCode.ValidationError, idError!);
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        CompanyEntity? entity = await _companyRepository.GetByIdForUpdateAsync(db, companyId, ct);
+        if (entity is null)
+        {
+            return ServiceResult<CompanyDto>.Fail(ServiceErrorCode.NotFound, "Company was not found.");
+        }
+
+        if (entity.IsActive == isActive)
+        {
+            CompanyDto unchangedDto = await _companyRepository.BuildDtoAsync(db, entity.CompanyId, ct);
+            await tx.CommitAsync(ct);
+            return ServiceResult<CompanyDto>.Ok(unchangedDto, auth);
+        }
+
+        string oldSnapshot = JsonSerializer.Serialize(new
+        {
+            company_id = entity.CompanyId,
+            company_name = entity.CompanyName,
+            is_active = entity.IsActive
+        });
+
+        entity.IsActive = isActive;
+        entity.UpdatedAt = now;
+        await db.SaveChangesAsync(ct);
+
+        int inactivatedEmployees = 0;
+        int inactivatedSupervisors = 0;
+
+        if (!isActive)
+        {
+            inactivatedEmployees = await _companyRepository.InactivateEmployeesAsync(
+                db,
+                companyId,
+                clearCompanyId: false,
+                now,
+                ct);
+
+            inactivatedSupervisors = await _companyRepository.ReassignOrInactivateSupervisorsAsync(
+                db,
+                companyId,
+                candidateSupervisorIds: null,
+                clearCompanyIdOnInactivate: false,
+                now,
+                ct);
+        }
+
+        _companyRepository.AddAuditLog(db, new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = entity.CompanyId,
+            Module = AuditModuleCompany,
+            Action = isActive ? "REACTIVATE" : "DEACTIVATE",
+            TableName = "companies",
+            RecordId = entity.CompanyId,
+            OldValues = oldSnapshot,
+            NewValues = JsonSerializer.Serialize(new
+            {
+                company_id = entity.CompanyId,
+                company_name = entity.CompanyName,
+                is_active = entity.IsActive,
+                inactivated_employees = inactivatedEmployees,
+                inactivated_supervisors = inactivatedSupervisors
+            }),
+            CreatedAt = now
+        });
+
+        await db.SaveChangesAsync(ct);
+        CompanyDto dto = await _companyRepository.BuildDtoAsync(db, entity.CompanyId, ct);
+        await tx.CommitAsync(ct);
+
+        return ServiceResult<CompanyDto>.Ok(dto, auth);
+    }
+
+    public async Task<ServiceResult<DeleteCompanyResult>> DeleteAsync(
+        string? sessionToken,
+        long companyId,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageCompanies,
+            targetCompanyId: companyId,
+            targetRecordId: companyId,
+            ct: ct);
+
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<DeleteCompanyResult>.FromAuthorizationFailure(auth);
+        }
+
+        if (!CompanyValidator.TryValidateCompanyId(companyId, out string? idError))
+        {
+            return ServiceResult<DeleteCompanyResult>.Fail(ServiceErrorCode.ValidationError, idError!);
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        CompanyEntity? entity = await _companyRepository.GetByIdForUpdateAsync(db, companyId, ct);
+        if (entity is null)
+        {
+            return ServiceResult<DeleteCompanyResult>.Fail(ServiceErrorCode.NotFound, "Company was not found.");
+        }
+
+        string companyName = entity.CompanyName;
+        string oldSnapshot = JsonSerializer.Serialize(new
+        {
+            company_id = entity.CompanyId,
+            company_name = entity.CompanyName,
+            is_active = entity.IsActive
+        });
+
+        await _companyRepository.EnableCascadeDeleteAsync(db, ct);
+
+        // Identify affected employees and supervisors before cascading deletes remove employee_companies / null out company_id.
+        List<long> affectedEmployeeIds = await _companyRepository.GetActiveEmployeeIdsAsync(db, companyId, ct);
+        List<long> affectedSupervisorIds = await _companyRepository.GetActiveSupervisorIdsForCompanyAsync(db, companyId, ct);
+
+        await _companyRepository.DeleteOwnedPayrollDataAsync(db, companyId, ct);
+        _companyRepository.Remove(db, entity);
+        await db.SaveChangesAsync(ct);
+
+        int inactivatedEmployees = await _companyRepository.InactivateEmployeesByIdsAsync(
+            db,
+            affectedEmployeeIds,
+            clearCompanyId: true,
+            now,
+            ct);
+
+        int inactivatedSupervisors = await _companyRepository.ReassignOrInactivateSupervisorsAsync(
+            db,
+            companyId,
+            affectedSupervisorIds,
+            clearCompanyIdOnInactivate: true,
+            now,
+            ct);
+
+        _companyRepository.AddAuditLog(db, new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = null,
+            Module = AuditModuleCompany,
+            Action = "DELETE",
+            TableName = "companies",
+            RecordId = companyId,
+            OldValues = oldSnapshot,
+            NewValues = JsonSerializer.Serialize(new
+            {
+                inactivated_employees = inactivatedEmployees,
+                inactivated_supervisors = inactivatedSupervisors
+            }),
+            CreatedAt = now
+        });
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        return ServiceResult<DeleteCompanyResult>.Ok(
+            new DeleteCompanyResult(companyId, companyName, inactivatedEmployees, inactivatedSupervisors),
+            auth);
+    }
+
+    private static bool IsUniqueConstraintViolation(DbUpdateException ex)
+    {
+        return ex.InnerException is PostgresException pg && pg.SqlState == PostgresErrorCodes.UniqueViolation;
+    }
+}

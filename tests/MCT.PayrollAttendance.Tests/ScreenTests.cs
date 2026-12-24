@@ -1,0 +1,385 @@
+using MCT.PayrollAttendance.Configuration;
+using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Data;
+using MCT.PayrollAttendance.Data.Entities;
+using MCT.PayrollAttendance.Forms;
+using MCT.PayrollAttendance.Forms.Modals;
+using MCT.PayrollAttendance.Forms.Pages;
+using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Attendance;
+using MCT.PayrollAttendance.Services.Auth;
+using MCT.PayrollAttendance.Services.Operations;
+using MCT.PayrollAttendance.Services.Payroll;
+
+namespace MCT.PayrollAttendance.Tests;
+
+/// <summary>Builds and paints every supervisor screen with saved data behind it.</summary>
+[Collection("Screens")]
+public sealed class ScreenTests : PayrollTestBase
+{
+    public ScreenTests()
+    {
+        AntdUI.Config.Mode = AntdUI.TMode.Light;
+        AntdUI.Style.Db.SetPrimary(AppTheme.Colors.PrimarySolid);
+        AppServices.InitializeDefaults(NewDb, _clock);
+    }
+
+    public override void Dispose()
+    {
+        AppSession.Clear();
+        AppServices.InitializeDefaults();
+        base.Dispose();
+    }
+
+    private static void Paint(Control control, string name)
+    {
+        Form form = control as Form ?? new Form { ClientSize = new Size(1180, 760) };
+        if (!ReferenceEquals(form, control))
+        {
+            form.Controls.Add(control);
+        }
+        using Bitmap bmp = UiThread.Paint(form);
+        Assert.True(control.IsHandleCreated && control.Visible, name);
+        if (!ReferenceEquals(form, control))
+        {
+            form.Controls.Clear();
+            form.Dispose();
+        }
+    }
+
+    private static IEnumerable<string> Texts(Control root) =>
+        root.Controls.Cast<Control>().SelectMany(c => Texts(c).Prepend(c is StatCard card ? card.Value : c.Text));
+
+    [Fact]
+    public async Task SupervisorScreens_ShowSavedPayrollData()
+    {
+        World w = await SeedAsync();
+        await using (var db = NewDb())
+        {
+            for (int day = 16; day <= 22; day++)
+            {
+                db.AttendanceRecords.Add(new AttendanceEntity
+                {
+                    CompanyId = w.CompanyA,
+                    EmployeeId = w.EmployeeA,
+                    AttendanceDate = new DateOnly(2026, 12, day),
+                    AttendanceStatus = day == 18 ? "ABSENT" : "PRESENT",
+                    DaysWorked = day == 18 ? 0m : 1m,
+                    AmIn = day == 18 ? null : new TimeOnly(8, 0),
+                    PmOut = day == 18 ? null : new TimeOnly(19, 0),
+                    OvertimeHours = day == 18 ? 0m : 2m
+                });
+            }
+            await db.SaveChangesAsync();
+        }
+        await _config.SaveItemAsync(w.SupA, w.CompanyA, new SaveItemRequest(
+            null, "Rice Allowance", true, "EVERY_PERIOD", "FIXED", 500m, "ALL", false, null, []));
+        await _config.SaveHolidayAsync(w.SupA, w.CompanyA, new DateOnly(2026, 12, 25), "Christmas Day", HolidayType.Regular);
+        await _loans.CreateAsync(w.SupA, w.CompanyA, new CreateLoanRequest(w.EmployeeA, "LOAN", "Salary loan", 5000m, 1000m, false));
+
+        await _shifts.SaveAsync(w.SupA, w.CompanyA, new SaveShiftRequest(null, "Night", new ShiftTimes(22 * 60, 6 * 60, 2 * 60, 60)));
+
+        var login = await _auth.LoginAsync(new LoginRequest("a@mct.local", "Password123!"));
+        AppSession.SetSession(login.User!, login.SessionToken!);
+        UiThread.Run(() => ShowSupervisorScreens(login.SessionToken!, w));
+    }
+
+    private void ShowSupervisorScreens(string token, World w)
+    {
+        PayrollSheet open = _runs.GetAsync(token, w.CompanyA).GetAwaiter().GetResult().Data!;
+        string net = UiKit.Peso(open.Rows[0].Pay.NetPay);
+        PageShows(new PayrollProcessingControl(), "payroll-open", net);
+        PageShows(new DashboardControl(), "dashboard", net, "Dec 31");
+        PageShows(new PayslipManagementControl(), "payslips-open", "Not Ready");
+        PageShows(new DeductionsControl(), "deductions");
+        PageShows(new AttendanceTimekeepingControl(), "attendance");
+        PageShows(new EmployeeManagementControl(), "employees");
+
+        Assert.Equal(
+            ["Salary & Schedule", "Attendance", "Premium Pay", "Holidays", "Allowances & Deductions", "Contributions", "Tax", "History"],
+            ShowConfiguration("config", ("Salary & Schedule", "Changes start on Jan 1, 2027."), ("Attendance", "Changes start on Dec 16, 2026.")));
+
+        var employees = _employees.ListAsync(token, w.CompanyA, isActiveCompanyContext: true).GetAwaiter().GetResult().Data!;
+        var record = CompanyScopeLoader.ToEmployeeRecord(employees[0]);
+        var day16 = _attendance.ListByCompanyAsync(token, w.CompanyA).GetAwaiter().GetResult().Data![^1];
+        ShowModal(new EditPayrollModal(open, open.Rows[0]), "modal-edit-payroll");
+        ShowModal(new ManageDeductionModal(employees), "modal-loan-add");
+        ShowModal(new LoansModal(), "modal-loans");
+        ShowModal(new HolidayModal(null, CutoffStart), "modal-holiday");
+        ShowModal(new PayItemModal(null, CutoffStart, employees), "modal-pay-item");
+        ShowModal(new PayItemModal(null, NextMonth, employees), "modal-pay-item-later");
+        ShowModal(new EditAttendanceModal(day16), "modal-edit-attendance");
+        ShowModal(new EmployeeAttendanceModal(day16.Initials, day16.EmployeeName, day16.Company, day16.Role, day16.EmployeeId), "modal-attendance");
+        ShowModal(new ViewDetailsModal(record), "modal-details");
+        ShowModal(new AddEmployeeModal("EMP-9", record, [(w.CompanyA, "Company A")], true, employees[0].ShiftId), "modal-employee");
+        ShowModal(new ShiftModal(null, ["Shift 1"]), "modal-shift");
+
+        Assert.True(_runs.ApproveAsync(token, w.CompanyA, CutoffStart).GetAwaiter().GetResult().IsSuccess);
+        PageShows(new PayrollProcessingControl(), "payroll-approved", net, "Approved");
+        PageShows(new PayslipManagementControl(), "payslips-approved", net, "Pending");
+        const string later = "Changes start on Jan 1, 2027. Until then, the rules in use today apply.";
+        ShowConfiguration("config-approved", ("Attendance", later), ("Premium Pay", later), ("Tax", later));
+        ShowModal(new ThirteenthMonthModal(), "modal-13th");
+        foreach (string tab in new[] { "Overview", "Attendance", "Payroll", "Payslips" })
+        {
+            PageShows(new EmployeeProfileHostControl(record, tab), $"profile-{tab}");
+        }
+    }
+
+    /// <summary>Opens every tab and checks the texts expected in it. No tab asks for a start date.</summary>
+    private static List<string> ShowConfiguration(string name, params (string Tab, string Text)[] expected)
+    {
+        using var config = new PayrollConfigControl();
+        List<string> tabs = config.TabNames.ToList();
+        foreach (string tab in tabs)
+        {
+            config.SelectTab(tab);
+            WaitFor(config);
+            Assert.DoesNotContain("Loading...", Texts(config));
+            Assert.DoesNotContain("Configuration is not available", Texts(config));
+            Assert.Empty(FindControls<DateTimePicker>(config));
+            string all = string.Join("\n", Texts(config));
+            Assert.All(expected.Where(e => e.Tab == tab), e => Assert.Contains(e.Text, all));
+            Paint(config, $"{name}-{tab}");
+        }
+        return tabs;
+    }
+
+    [Fact]
+    public async Task Admin_SeesMessagesInsteadOfPayrollInEmployeeProfiles()
+    {
+        World w = await SeedAsync();
+        var login = await _auth.LoginAsync(new LoginRequest("admin@mct.local", "Password123!"));
+        AppSession.SetSession(login.User!, login.SessionToken!);
+        var record = CompanyScopeLoader.ToEmployeeRecord((await _employees.ListAsync(login.SessionToken, w.CompanyA)).Data![0]);
+        UiThread.Run(() =>
+        {
+            foreach (string tab in new[] { "Overview", "Attendance", "Payroll", "Payslips" })
+            {
+                PageShows(new EmployeeProfileHostControl(record, tab), $"admin-profile-{tab}");
+            }
+
+            // An Admin has no active company, but still chooses a shift from the employee's own one.
+            using var modal = new AddEmployeeModal("EMP-9", record, [(w.CompanyB, "Company B"), (w.CompanyA, "Company A")]);
+            Paint(modal, "admin-modal-employee");
+            using var db = NewDb();
+            Assert.Equal(db.Shifts.Single(s => s.CompanyId == w.CompanyA).ShiftId, modal.SelectedShiftId);
+        });
+    }
+
+    private static void PageShows(Control page, string name, params string[] texts)
+    {
+        using (page)
+        {
+            Paint(page, name);
+            string all = string.Join("\n", Texts(page));
+            Assert.All(texts, text => Assert.Contains(text, all));
+        }
+    }
+
+    private static void ShowModal(Form modal, string name)
+    {
+        using (modal)
+        {
+            Paint(modal, name);
+        }
+    }
+
+    [Fact]
+    public async Task MainWindow_OpensEverySupervisorPageWithoutTableScrollbars()
+    {
+        World w = await SeedAsync();
+        var login = await _auth.LoginAsync(new LoginRequest("a@mct.local", "Password123!"));
+        AppSession.SetSession(login.User!, login.SessionToken!);
+        UiThread.Run(() =>
+        {
+            using var main = new MainForm(_auth, _authz) { Size = new Size(1120, 720) };
+            foreach (string page in new[] { "Dashboard", "Employees", "Attendance", "Payroll", "Deductions", "Payslips", "PayrollConfig" })
+            {
+                main.NavigateTo(page);
+                FindControls<PayrollConfigControl>(main).ToList().ForEach(WaitFor);
+                using Bitmap bmp = UiThread.Paint(main);
+                foreach (AntdUI.Table table in FindControls<AntdUI.Table>(main))
+                {
+                    Assert.False(table.ScrollBar.ShowX, $"{page} table ({table.Width}x{table.Height}) scrolls sideways");
+                    Assert.False(table.ScrollBar.ShowY, $"{page} table ({table.Width}x{table.Height}) scrolls down");
+                }
+            }
+        });
+    }
+
+    [Fact]
+    public async Task Pages_OpenBeforeTheirDataArrives_AndSearchingDoesNotLoadAgain()
+    {
+        await SeedAsync();
+        var login = await _auth.LoginAsync(new LoginRequest("a@mct.local", "Password123!"));
+        AppSession.SetSession(login.User!, login.SessionToken!);
+        int trips = 0;
+        using var internet = new ManualResetEventSlim();
+        AppServices.InitializeDefaults(() =>
+        {
+            Interlocked.Increment(ref trips);
+            internet.Wait(TimeSpan.FromSeconds(20)); // no answer until the test allows it
+            return NewDb();
+        }, _clock);
+
+        UiThread.Run(() =>
+        {
+            var closedEarly = new PayrollProcessingControl();
+            using var attendance = new AttendanceTimekeepingControl();
+            Assert.True(ScreenLoader.IsBusy);
+            Assert.Contains(FindControls<EmptyState>(attendance), e => e.Title == ScreenLoader.LoadingText);
+            Assert.All(FindControls<StatCard>(closedEarly), card => Assert.Equal("-", card.Value));
+
+            closedEarly.Dispose();
+            internet.Set();
+            UiThread.WaitForData();
+            Assert.DoesNotContain(FindControls<EmptyState>(attendance), e => e.Title == ScreenLoader.LoadingText);
+
+            int afterLoading = trips;
+            FindControls<SearchInput>(attendance).Single().Text = "Ana";
+            UiThread.WaitForData();
+            Assert.Equal(afterLoading, trips);
+        });
+    }
+
+    [Fact]
+    public async Task MainWindow_ReopensPagesWithoutLoading_UntilSomethingIsSaved()
+    {
+        World w = await SeedAsync();
+        var login = await _auth.LoginAsync(new LoginRequest("a@mct.local", "Password123!"));
+        AppSession.SetSession(login.User!, login.SessionToken!);
+        int trips = 0;
+        AppServices.InitializeDefaults(() =>
+        {
+            Interlocked.Increment(ref trips);
+            return NewDb();
+        }, _clock);
+        string[] pages = ["Dashboard", "Employees", "Attendance", "Payroll", "Deductions", "Payslips", "PayrollConfig"];
+
+        UiThread.Run(() =>
+        {
+            using var main = new MainForm(_auth, _authz) { Size = new Size(1120, 720) };
+            using Bitmap first = UiThread.Paint(main);
+            void Open(string page)
+            {
+                main.NavigateTo(page);
+                UiThread.WaitForData();
+                FindControls<PayrollConfigControl>(main).ToList().ForEach(WaitFor);
+            }
+            foreach (string page in pages)
+            {
+                Open(page);
+            }
+            var payroll = FindControls<PayrollProcessingControl>(main).Single();
+            var attendance = FindControls<AttendanceTimekeepingControl>(main).Single();
+            // The employee list does not report when it is loading.
+            int afterFirstVisit;
+            do
+            {
+                afterFirstVisit = trips;
+                for (int i = 0; i < 30; i++)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(10);
+                }
+            }
+            while (trips != afterFirstVisit);
+
+            foreach (string page in pages)
+            {
+                Open(page);
+            }
+            Assert.Equal(afterFirstVisit, trips);
+            Open("Payroll");
+            Assert.Same(payroll, FindControls<PayrollProcessingControl>(main).Single());
+            Assert.True(payroll.Visible);
+            Assert.False(attendance.Visible);
+
+            // Session and audit writes happen all the time and must not count as changes.
+            long version = DataChanges.Version;
+            using (var db = NewDb())
+            {
+                db.AuditLogs.Add(new AuditLogEntity { Module = "TEST", Action = "TEST", TableName = "test", CreatedAt = _clock.GetUtcNow() });
+                db.SaveChanges();
+            }
+            Assert.Equal(version, DataChanges.Version);
+
+            using (var db = NewDb())
+            {
+                db.Employees.First(e => e.Role == "EMPLOYEE").EmployeeName = "Renamed Person";
+                db.SaveChanges();
+            }
+            Open("Payroll");
+            Assert.True(payroll.IsDisposed);
+            Assert.True(trips > afterFirstVisit);
+
+            // Older pages keep their place on screen while newer data arrives.
+            var current = FindControls<PayrollProcessingControl>(main).Single();
+            int beforeRefresh = trips;
+            MainForm.RefreshPagesAfter = TimeSpan.Zero;
+            try
+            {
+                Open("Payroll");
+                Assert.Same(current, FindControls<PayrollProcessingControl>(main).Single());
+                Assert.True(trips > beforeRefresh);
+            }
+            finally
+            {
+                MainForm.RefreshPagesAfter = TimeSpan.FromMinutes(1);
+            }
+        });
+    }
+
+    private static void WaitFor(PayrollConfigControl config)
+    {
+        long giveUpAt = Environment.TickCount64 + 20_000;
+        while (config.IsBusy)
+        {
+            Assert.True(Environment.TickCount64 < giveUpAt, "The configuration page never finished loading.");
+            Application.DoEvents();
+            Thread.Sleep(5);
+        }
+    }
+
+    [Fact]
+    public async Task ConfigurationTabs_ShareLoadedDataAndNeverBlockTheWindow()
+    {
+        await SeedAsync();
+        var login = await _auth.LoginAsync(new LoginRequest("a@mct.local", "Password123!"));
+        AppSession.SetSession(login.User!, login.SessionToken!);
+        int trips = 0;
+        AppServices.InitializeDefaults(() =>
+        {
+            Interlocked.Increment(ref trips);
+            Thread.Sleep(100); // stands in for the internet
+            return NewDb();
+        }, _clock);
+
+        UiThread.Run(() =>
+        {
+            using var config = new PayrollConfigControl();
+            WaitFor(config);
+            int afterPreload = trips;
+            foreach (string tab in config.TabNames.ToList())
+            {
+                config.SelectTab(tab);
+                Assert.False(config.IsBusy, $"{tab} was not ready");
+            }
+            Assert.Equal(afterPreload, trips);
+
+            // The last tab clicked wins, even when an earlier one is still loading.
+            using var hurried = new PayrollConfigControl();
+            hurried.SelectTab("Tax");
+            Assert.True(hurried.IsBusy);
+            Assert.Contains("Loading...", Texts(hurried));
+            hurried.SelectTab("Holidays");
+            WaitFor(hurried);
+            Assert.Contains("+ Add Holiday", Texts(hurried));
+            Assert.DoesNotContain("Save Tax Table", Texts(hurried));
+        });
+    }
+
+    private static IEnumerable<T> FindControls<T>(Control root) where T : Control =>
+        root.Controls.Cast<Control>().SelectMany(c => FindControls<T>(c).Concat(c is T match ? [match] : []));
+}

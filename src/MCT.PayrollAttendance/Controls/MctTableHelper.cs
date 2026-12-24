@@ -1,0 +1,58 @@
+using MCT.PayrollAttendance.Configuration;
+
+namespace MCT.PayrollAttendance.Controls;
+
+/// <summary>
+/// Shared factory and status tag helpers for AntdUI.Table across all MCT pages and modals.
+/// </summary>
+public static class MctTableHelper
+{
+    public static AntdUI.Table CreateTable(int rowHeight = 42, int headerHeight = 38)
+    {
+        int baseRowHeight = rowHeight;
+        var table = new AntdUI.Table
+        {
+            Dock = DockStyle.Fill,
+            Bordered = false,
+            RowHeight = rowHeight,
+            RowHeightHeader = headerHeight,
+            AutoSizeColumnsMode = AntdUI.ColumnsMode.Fill,
+            Gap = 4,
+            BackColor = AppTheme.Colors.SurfaceWhite,
+            RowHoverBg = AppTheme.Colors.SurfaceInput,
+            RowSelectedBg = Color.FromArgb(232, 244, 255),
+            RowSelectedFore = AppTheme.Colors.TextDark,
+            EmptyHeader = true,
+            EmptyText = "No data",
+            Font = AppTheme.Typography.CreateFont(9f, FontStyle.Regular)
+        };
+
+        void FitRows()
+        {
+            int count = table.RowCount;
+            if (count <= 0 || table.Height <= headerHeight + 20)
+            {
+                return;
+            }
+            int available = table.Height - headerHeight - 4;
+            int maxRowH = Math.Max(30, available / count);
+            int target = Math.Min(baseRowHeight, maxRowH);
+            if (table.RowHeight != target)
+            {
+                table.RowHeight = target;
+            }
+        }
+
+        table.SizeChanged += (_, _) => FitRows();
+        table.HandleCreated += (_, _) => FitRows();
+        return table;
+    }
+
+    public static AntdUI.CellTag CreateStatusTag(string status) => status switch
+    {
+        "Active" or "Early" or "Approved" or "Released" or "Paid" or "Ready" => new AntdUI.CellTag(status, AntdUI.TTypeMini.Success),
+        "Late" or "Absent" or "Unconfirmed" or "Needs Fix" or "Inactive" or "Resigned" or "Terminated" or "Ended" or "Cancelled" => new AntdUI.CellTag(status, AntdUI.TTypeMini.Error),
+        "Edited" or "Half Day" => new AntdUI.CellTag(status, AntdUI.TTypeMini.Primary),
+        _ => new AntdUI.CellTag(status, AntdUI.TTypeMini.Info)
+    };
+}

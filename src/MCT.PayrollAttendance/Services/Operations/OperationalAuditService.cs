@@ -1,0 +1,106 @@
+using System.Text.Json;
+using MCT.PayrollAttendance.Data;
+using MCT.PayrollAttendance.Data.Entities;
+using MCT.PayrollAttendance.Data.Repositories;
+using MCT.PayrollAttendance.Services.Auth;
+
+namespace MCT.PayrollAttendance.Services.Operations;
+
+public interface IOperationalAuditService
+{
+    Task<ServiceResult<ActorContext>> AuthorizeScreenAsync(
+        string? sessionToken,
+        Permission permission,
+        long? activeCompanyId,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<bool>> RecordPayslipDownloadedAsync(
+        string? sessionToken,
+        long companyId,
+        string employeeCode,
+        string payslipId,
+        string format,
+        CancellationToken ct = default);
+}
+
+/// <summary>
+/// Enforces live Supervisor authorization and records mandatory audit_logs entries
+/// for Payslip downloads.
+/// </summary>
+public sealed class OperationalAuditService : IOperationalAuditService
+{
+    private readonly IAuthorizationService _authorizationService;
+    private readonly IAuditLogRepository _auditLogRepository;
+    private readonly TimeProvider _timeProvider;
+
+    public OperationalAuditService(
+        IAuthorizationService authorizationService,
+        IAuditLogRepository? auditLogRepository = null,
+        TimeProvider? timeProvider = null)
+    {
+        _authorizationService = authorizationService ?? throw new ArgumentNullException(nameof(authorizationService));
+        _auditLogRepository = auditLogRepository ?? new AuditLogRepository();
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    public async Task<ServiceResult<ActorContext>> AuthorizeScreenAsync(
+        string? sessionToken,
+        Permission permission,
+        long? activeCompanyId,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            permission,
+            targetCompanyId: activeCompanyId,
+            isActiveCompanyContext: true,
+            ct: ct);
+
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<ActorContext>.FromAuthorizationFailure(auth);
+        }
+
+        return ServiceResult<ActorContext>.Ok(auth.Actor, auth);
+    }
+
+    public async Task<ServiceResult<bool>> RecordPayslipDownloadedAsync(
+        string? sessionToken,
+        long companyId,
+        string employeeCode,
+        string payslipId,
+        string format,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManagePayslips,
+            targetCompanyId: companyId,
+            ct: ct);
+
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<bool>.FromAuthorizationFailure(auth);
+        }
+
+        await _auditLogRepository.WriteAsync(new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = companyId,
+            Module = "PAYSLIP",
+            Action = "DOWNLOAD_PAYSLIP",
+            TableName = "payroll_details",
+            RecordId = null,
+            OldValues = null,
+            NewValues = JsonSerializer.Serialize(new
+            {
+                employee_code = employeeCode,
+                payslip_id = payslipId,
+                format
+            }),
+            CreatedAt = _timeProvider.GetUtcNow()
+        }, ct);
+
+        return ServiceResult<bool>.Ok(true, auth);
+    }
+}

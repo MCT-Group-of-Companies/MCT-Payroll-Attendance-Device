@@ -7,6 +7,7 @@ using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Admin;
 using MCT.PayrollAttendance.Services.Employees;
+using MCT.PayrollAttendance.Services.Operations;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -15,7 +16,7 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 /// Admins manage regular EMPLOYEE records across all companies (including Reassign Company);
 /// Supervisors manage regular EMPLOYEE records strictly within AppSession.ActiveCompanyId.
 /// </summary>
-public class EmployeeManagementControl : UserControl
+public class EmployeeManagementControl : UserControl, IRefreshablePage
 {
     private sealed class EmployeeTableRow
     {
@@ -200,7 +201,7 @@ public class EmployeeManagementControl : UserControl
             new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "15%", Ellipsis = true },
             new AntdUI.Column("Shift", "SHIFT", AntdUI.ColumnAlign.Center) { Width = "9%" },
             new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "10%" },
-            new AntdUI.Column("BasicSalary", "BASIC SALARY", AntdUI.ColumnAlign.Right) { Width = "12%" },
+            new AntdUI.Column("BasicSalary", "DAILY RATE", AntdUI.ColumnAlign.Right) { Width = "12%" },
             new AntdUI.Column("DateHired", "DATE HIRED", AntdUI.ColumnAlign.Center) { Width = "11%" },
             new AntdUI.Column("Action", "ACTIONS", AntdUI.ColumnAlign.Center) { Width = "8%" }
         ];
@@ -301,6 +302,8 @@ public class EmployeeManagementControl : UserControl
         return dd;
     }
 
+    public Task RefreshDataAsync() => LoadEmployeesAsync();
+
     private async Task LoadEmployeesAsync()
     {
         try
@@ -328,7 +331,6 @@ public class EmployeeManagementControl : UserControl
             {
                 return;
             }
-
             _loadedEmployees = result.Data ?? [];
             RefreshSummaryCards();
             BindRows();
@@ -478,7 +480,7 @@ public class EmployeeManagementControl : UserControl
                     EmployeeCode: string.Empty,
                     EmployeeName: input.FullName,
                     Email: input.Email,
-                    SalaryType: "MONTHLY",
+                    SalaryType: "DAILY",
                     BasicSalary: input.BasicSalary,
                     Status: input.Status.ToUpperInvariant(),
                     DateHired: input.DateHired,
@@ -495,7 +497,8 @@ public class EmployeeManagementControl : UserControl
                     HasOthers: input.HasOthers,
                     OthersAmount: input.OthersAmount,
                     HasWithholdingTax: input.HasWithholdingTax,
-                    WithholdingTaxAmount: input.WithholdingTaxAmount)),
+                    WithholdingTaxAmount: input.WithholdingTaxAmount,
+                    RestDays: RestDaysOf(input.WorkingDays))),
             supervisorAssignedCompanyIds: AppSession.IsSupervisor ? AppSession.AssignedCompanies.Select(c => c.CompanyId).ToList() : null,
             activeCompanyId: AppSession.ActiveCompanyId);
 
@@ -550,7 +553,8 @@ public class EmployeeManagementControl : UserControl
                     HasOthers: input.HasOthers,
                     OthersAmount: input.OthersAmount,
                     HasWithholdingTax: input.HasWithholdingTax,
-                    WithholdingTaxAmount: input.WithholdingTaxAmount)),
+                    WithholdingTaxAmount: input.WithholdingTaxAmount,
+                    RestDays: RestDaysOf(input.WorkingDays))),
             supervisorAssignedCompanyIds: AppSession.IsSupervisor ? AppSession.AssignedCompanies.Select(c => c.CompanyId).ToList() : null,
             activeCompanyId: AppSession.ActiveCompanyId);
 
@@ -564,6 +568,10 @@ public class EmployeeManagementControl : UserControl
         if (dialogResult == DialogResult.OK)
         {
             await LoadEmployeesAsync();
+            if (modal.LastResult?.Data?.Recalculated?.Summary is { Length: > 0 } summary)
+            {
+                UiKit.Info(this, $"{dto.EmployeeName} was saved.{summary}", "Employee Saved");
+            }
         }
     }
 
@@ -656,7 +664,7 @@ public class EmployeeManagementControl : UserControl
         if (sfd.ShowDialog(FindForm()) != DialogResult.OK) return;
 
         var sb = new StringBuilder();
-        sb.AppendLine("Employee Code,Full Name,Company,Shift,Status,Basic Salary,Date Hired");
+        sb.AppendLine("Employee Code,Full Name,Company,Shift,Status,Daily Rate,Date Hired");
         foreach (var e in _lastFiltered)
         {
             sb.AppendLine($"\"{e.EmployeeCode}\",\"{e.EmployeeName}\",\"{e.CompanyNames}\",\"{EmployeeDirectoryService.FormatShiftDisplay(e.Shift)}\",\"{e.Status}\",{e.BasicSalary:F2},\"{e.DateHired:yyyy-MM-dd}\"");
@@ -690,7 +698,12 @@ public class EmployeeManagementControl : UserControl
         HasWithholdingTax: dto.HasWithholdingTax,
         WithholdingTaxAmount: dto.WithholdingTaxAmount,
         AssignedCompanies: dto.AssignedCompanies,
-        DbEmployeeId: dto.EmployeeId);
+        DbEmployeeId: dto.EmployeeId,
+        DatabaseId: dto.EmployeeId,
+        ShiftName: dto.ShiftName ?? string.Empty);
+
+    private static short RestDaysOf(bool[] workingDays) =>
+        (short)Enumerable.Range(0, Math.Min(7, workingDays.Length)).Where(day => !workingDays[day]).Sum(day => 1 << day);
 
     private static string ComputeInitials(string fullName)
     {

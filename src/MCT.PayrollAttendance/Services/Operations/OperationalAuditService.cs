@@ -14,14 +14,6 @@ public interface IOperationalAuditService
         long? activeCompanyId,
         CancellationToken ct = default);
 
-    Task<ServiceResult<bool>> RecordPayrollGeneratedAsync(
-        string? sessionToken,
-        long companyId,
-        string periodLabel,
-        int employeeCount,
-        decimal totalNetPay,
-        CancellationToken ct = default);
-
     Task<ServiceResult<bool>> RecordPayslipDownloadedAsync(
         string? sessionToken,
         long companyId,
@@ -64,7 +56,7 @@ public interface IOperationalAuditService
 
 /// <summary>
 /// Enforces live Supervisor authorization and records mandatory audit_logs entries
-/// for Dashboard, Deductions, Payroll generation, and Payslip downloads.
+/// for Payslip downloads.
 /// </summary>
 public sealed class OperationalAuditService : IOperationalAuditService
 {
@@ -101,46 +93,6 @@ public sealed class OperationalAuditService : IOperationalAuditService
         }
 
         return ServiceResult<ActorContext>.Ok(auth.Actor, auth);
-    }
-
-    public async Task<ServiceResult<bool>> RecordPayrollGeneratedAsync(
-        string? sessionToken,
-        long companyId,
-        string periodLabel,
-        int employeeCount,
-        decimal totalNetPay,
-        CancellationToken ct = default)
-    {
-        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
-            sessionToken,
-            Permission.ManagePayroll,
-            targetCompanyId: companyId,
-            ct: ct);
-
-        if (!auth.IsAllowed || auth.Actor is null)
-        {
-            return ServiceResult<bool>.FromAuthorizationFailure(auth);
-        }
-
-        await _auditLogRepository.WriteAsync(new AuditLogEntity
-        {
-            EmployeeId = auth.Actor.EmployeeId,
-            CompanyId = companyId,
-            Module = "PAYROLL",
-            Action = "GENERATE_PAYROLL",
-            TableName = "payrolls",
-            RecordId = null,
-            OldValues = null,
-            NewValues = JsonSerializer.Serialize(new
-            {
-                period = periodLabel,
-                employee_count = employeeCount,
-                total_net_pay = totalNetPay
-            }),
-            CreatedAt = _timeProvider.GetUtcNow()
-        }, ct);
-
-        return ServiceResult<bool>.Ok(true, auth);
     }
 
     public async Task<ServiceResult<bool>> RecordPayslipDownloadedAsync(

@@ -111,7 +111,8 @@ public static class DatabaseSeeder
                 CompanyName = normalizedCompanyName,
                 IsActive = true,
                 CreatedAt = now,
-                UpdatedAt = now
+                UpdatedAt = now,
+                Shifts = [ShiftEntity.First(now)]
             };
             db.Companies.Add(company);
             await db.SaveChangesAsync(ct);

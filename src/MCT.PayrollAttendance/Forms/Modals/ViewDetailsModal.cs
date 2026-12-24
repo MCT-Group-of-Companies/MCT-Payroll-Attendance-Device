@@ -1,5 +1,6 @@
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Models;
 
 namespace MCT.PayrollAttendance.Forms.Modals;
 
@@ -8,15 +9,9 @@ namespace MCT.PayrollAttendance.Forms.Modals;
 /// </summary>
 public class ViewDetailsModal : BaseModalForm
 {
-    public ViewDetailsModal(
-        string initials = "BB",
-        string name = "Bernadette Balagot",
-        string company = "MCT Hotel",
-        string email = "balagotbernadette@gmail.com",
-        string phone = "209 555-0104",
-        string salary = "₱20,000",
-        bool[]? workingDays = null)
+    public ViewDetailsModal(EmployeeRecord employee)
     {
+        (string initials, string name, string company) = (employee.Initials, employee.FullName, employee.Company);
         Size = new Size(640, 656);
         BackColor = AppTheme.Colors.SurfaceModal;
 
@@ -112,14 +107,14 @@ public class ViewDetailsModal : BaseModalForm
         infoGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
         infoGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
 
-        infoGrid.Controls.Add(CreateFieldBlock("Email address", email), 0, 0);
-        infoGrid.Controls.Add(CreateFieldBlock("Contact number", phone), 1, 0);
+        infoGrid.Controls.Add(CreateFieldBlock("Email address", string.IsNullOrWhiteSpace(employee.Email) ? "-" : employee.Email), 0, 0);
+        infoGrid.Controls.Add(CreateFieldBlock("Shift", string.IsNullOrWhiteSpace(employee.Shift) ? "-" : $"{employee.Shift} Shift"), 1, 0);
         infoGrid.Controls.Add(CreateFieldBlock("Company", company.ToUpperInvariant()), 0, 1);
-        infoGrid.Controls.Add(CreateFieldBlock("Basic salary", salary), 1, 1);
+        infoGrid.Controls.Add(CreateFieldBlock("Daily rate", UiKit.Peso(employee.BasicSalary)), 1, 1);
         infoCard.Controls.Add(infoGrid);
 
         // 3. Working days card
-        bool[] days = workingDays ?? [false, true, true, true, true, true, false];
+        bool[] days = employee.WorkingDays;
         int activeCount = days.Count(d => d);
 
         var daysCard = new RoundedPanel
@@ -217,7 +212,7 @@ public class ViewDetailsModal : BaseModalForm
         };
         lnkSeeAll.LinkClicked += (_, _) =>
         {
-            using var attModal = new EmployeeAttendanceModal(initials, name, company);
+            using var attModal = new EmployeeAttendanceModal(initials, name, company, $"{employee.Shift} Shift", employee.EmployeeId);
             attModal.ShowDialog(this);
         };
         attendanceCard.Controls.Add(attLeft);
@@ -252,7 +247,7 @@ public class ViewDetailsModal : BaseModalForm
         };
         btnAttendance.Click += (_, _) =>
         {
-            using var attModal = new EmployeeAttendanceModal(initials, name, company);
+            using var attModal = new EmployeeAttendanceModal(initials, name, company, $"{employee.Shift} Shift", employee.EmployeeId);
             attModal.ShowDialog(this);
         };
 

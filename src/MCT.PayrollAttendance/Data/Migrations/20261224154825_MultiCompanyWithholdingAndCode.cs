@@ -35,6 +35,7 @@ namespace MCT.PayrollAttendance.Data.Migrations
 
             migrationBuilder.Sql(
                 """
+                ALTER TABLE employees DROP CONSTRAINT IF EXISTS fk_employees_shift;
                 ALTER TABLE employees DROP CONSTRAINT IF EXISTS "FK_employees_companies_company_id";
                 ALTER TABLE employees DROP CONSTRAINT IF EXISTS fk_employees_company_id;
                 DROP INDEX IF EXISTS ix_employees_company_status;

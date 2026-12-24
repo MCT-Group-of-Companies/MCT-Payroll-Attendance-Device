@@ -12,7 +12,7 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 /// System Admin control (ADMIN only): manages PostgreSQL Companies, Admin/Supervisor User Accounts,
 /// and read-only paginated Audit Logs.
 /// </summary>
-public class SystemAdminControl : UserControl
+public class SystemAdminControl : UserControl, IRefreshablePage
 {
     private const int AuditPageSize = 20;
 
@@ -201,6 +201,22 @@ public class SystemAdminControl : UserControl
                     ("Delete Company Permanently", () => _ = DeleteCompanyAsync(row.Source)));
             }
         };
+        _companiesGrid.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is CompanyRow row && e.Column?.Key != "Action")
+            {
+                var c = row.Source;
+                RowSummaryModal.Show(
+                    FindForm(),
+                    "Company Summary",
+                    null,
+                    ("Company Name", c.CompanyName),
+                    ("Active Employees", row.Employees),
+                    ("Active Supervisors", row.Supervisors),
+                    ("Status", c.IsActive ? "ACTIVE" : "INACTIVE"),
+                    ("Created", c.CreatedAt.LocalDateTime.ToString("MMM d, yyyy HH:mm")));
+            }
+        };
         tabCompanies.Controls.Add(_companiesGrid);
 
         // Users grid
@@ -235,6 +251,24 @@ public class SystemAdminControl : UserControl
                     _usersGrid,
                     new Point(e.Rect.Left, e.Rect.Bottom),
                     items.ToArray());
+            }
+        };
+        _usersGrid.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is UserRow row && e.Column?.Key != "Action")
+            {
+                string companies = row.Source.AssignedCompanies.Count > 0
+                    ? string.Join(", ", row.Source.AssignedCompanies.Select(c => c.CompanyName))
+                    : "None assigned";
+                RowSummaryModal.Show(
+                    FindForm(),
+                    "User Account Summary",
+                    row.Source.Role,
+                    ("Employee Code", row.Source.EmployeeCode),
+                    ("Full Name", row.Source.FullName),
+                    ("Email", row.Source.Email),
+                    ("Status", row.Source.Status),
+                    ("Companies", companies));
             }
         };
         tabUsers.Controls.Add(_usersGrid);
@@ -297,6 +331,23 @@ public class SystemAdminControl : UserControl
             new AntdUI.Column("Target", "TARGET", AntdUI.ColumnAlign.Left) { Width = "14%", Ellipsis = true },
             new AntdUI.Column("Details", "DETAILS", AntdUI.ColumnAlign.Left) { Ellipsis = true }
         ];
+        _auditGrid.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is AuditRow row)
+            {
+                RowSummaryModal.Show(
+                    FindForm(),
+                    "Audit Log Entry",
+                    $"{row.Module} · {row.Action}",
+                    ("Timestamp (UTC)", row.Timestamp),
+                    ("Actor", row.Actor),
+                    ("Company", row.Company),
+                    ("Module", row.Module),
+                    ("Action", row.Action),
+                    ("Target", row.Target),
+                    ("Details", row.Details));
+            }
+        };
 
         _auditPagination = new PaginationBar { Dock = DockStyle.Bottom, CurrentPage = 1, TotalPages = 1 };
         _auditPagination.PageChanged += async (_, p) =>
@@ -319,6 +370,8 @@ public class SystemAdminControl : UserControl
 
         Load += async (_, _) => await RefreshAllAsync();
     }
+
+    public Task RefreshDataAsync() => AppSession.IsAdmin ? RefreshAllAsync() : Task.CompletedTask;
 
     private async Task RefreshAllAsync()
     {

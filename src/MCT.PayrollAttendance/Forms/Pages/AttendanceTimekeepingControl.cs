@@ -10,9 +10,9 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 
 /// <summary>
 /// Attendance &amp; Timekeeping page with Biometrics CSV import, shift-based Late/Early/OT calculation,
-/// and live AttendanceStore persistence.
+/// and corrections saved to the database.
 /// </summary>
-public class AttendanceTimekeepingControl : UserControl
+public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
 {
     private sealed class AttendanceTableRow
     {
@@ -38,6 +38,8 @@ public class AttendanceTimekeepingControl : UserControl
     private readonly PaginationBar _pagination;
     private string _selectedCompany = "All Companies";
     private int _currentPage = 1;
+    private IReadOnlyList<AttendanceRecord>? _records;
+    private int _request;
 
     public AttendanceTimekeepingControl()
     {
@@ -59,7 +61,7 @@ public class AttendanceTimekeepingControl : UserControl
         {
             Dock = DockStyle.Left,
             AutoSize = false,
-            Width = 520,
+            Width = 390,
             TextAlign = ContentAlignment.MiddleLeft,
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
@@ -123,7 +125,7 @@ public class AttendanceTimekeepingControl : UserControl
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, 14, 0),
-            PlaceholderText = "Search for employee, location, or status..."
+            PlaceholderText = "Search for employee, remarks, or status..."
         };
         _searchInput.SearchTextChanged += (_, _) =>
         {
@@ -165,7 +167,7 @@ public class AttendanceTimekeepingControl : UserControl
             new AntdUI.Column("ClockWindowPm", "PM IN / OUT", AntdUI.ColumnAlign.Center) { Width = "12%", Ellipsis = true },
             new AntdUI.Column("Overtime", "OT", AntdUI.ColumnAlign.Center) { Width = "6%", Ellipsis = true },
             new AntdUI.Column("Undertime", "UT", AntdUI.ColumnAlign.Center) { Width = "6%", Ellipsis = true },
-            new AntdUI.Column("Location", "LOCATION", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Location", "REMARKS", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
             new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "9%" },
             new AntdUI.Column("Action", "ADJUST", AntdUI.ColumnAlign.Center) { Width = "7%" }
         ];
@@ -180,17 +182,25 @@ public class AttendanceTimekeepingControl : UserControl
             if (e.Column?.Key == "Action")
             {
                 using var modal = new EditAttendanceModal(row.Source);
-                modal.ShowDialog(FindForm());
+                if (modal.ShowDialog(FindForm()) == DialogResult.OK)
+                {
+                    Reload();
+                }
                 return;
             }
 
             OpenAttendanceDetails(row.Source);
         };
+        _grid.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is AttendanceTableRow row && e.Column?.Key != "Action")
+            {
+                OpenAttendanceDetails(row.Source);
+            }
+        };
 
         _emptyState = new EmptyState
         {
-            Title = "No attendance records found",
-            Description = "Try clearing your search query, switching the company filter, or importing a biometrics CSV.",
             ActionText = "Reset filters",
             Visible = false
         };
@@ -225,6 +235,27 @@ public class AttendanceTimekeepingControl : UserControl
         Controls.Add(_pagination);
 
         BindRows();
+        Reload();
+    }
+
+    public Task RefreshDataAsync()
+    {
+        Reload();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Gets the attendance again. Searching and changing pages only filter what is already here.</summary>
+    private void Reload()
+    {
+        int request = ++_request;
+        ScreenLoader.Run(this, () => CompanyScopeLoader.LoadActiveCompanyAttendanceAsync(FindForm()), records =>
+        {
+            if (request == _request)
+            {
+                _records = records;
+                BindRows();
+            }
+        });
     }
 
     private async Task ImportAttendanceFileAsync()
@@ -258,7 +289,7 @@ public class AttendanceTimekeepingControl : UserControl
         }
 
         _currentPage = 1;
-        BindRows();
+        Reload();
 
         string summary = $"Imported {result.Data.ImportedCount} attendance row(s) for {AppSession.ActiveCompanyName}.";
         if (result.Data.FailedCount > 0)
@@ -308,9 +339,9 @@ public class AttendanceTimekeepingControl : UserControl
 
     private void BindRows()
     {
-        var allRecords = CompanyScopeLoader.LoadActiveCompanyAttendanceSync(FindForm());
-        _shiftSummaryLabel.Text =
-            $"Active Company: {AppSession.ActiveCompanyName ?? "None"}  ·  Showing {allRecords.Count} attendance record(s)";
+        IReadOnlyList<AttendanceRecord> allRecords = _records ?? [];
+        _shiftSummaryLabel.Text = $"Active Company: {AppSession.ActiveCompanyName ?? "None"}  ·  "
+            + (_records is null ? ScreenLoader.LoadingText : $"Showing {allRecords.Count} attendance record(s)");
 
         string query = _searchInput.Text.Trim();
 
@@ -344,6 +375,10 @@ public class AttendanceTimekeepingControl : UserControl
         bool hasRows = pageRows.Count > 0;
         _grid.Visible = hasRows;
         _emptyState.Visible = !hasRows;
+        _emptyState.ActionText = _records is null ? string.Empty : "Reset filters";
+        (_emptyState.Title, _emptyState.Description) = _records is null
+            ? (ScreenLoader.LoadingText, string.Empty)
+            : ("No attendance records found", "Try clearing your search query, switching the company filter, or importing a biometrics CSV.");
 
         _pagination.SetPageInfo(pageRows.Count, filtered.Count, _currentPage, totalPages);
     }

@@ -115,6 +115,25 @@ public class AttendanceEntity
     [Column("late_minutes")]
     public int LateMinutes { get; set; }
 
+    [Column("night_minutes")]
+    public int NightMinutes { get; set; }
+
+    /// <summary>Working minutes of the shift used for this day. The day's hourly rate comes from it.</summary>
+    [Column("scheduled_minutes")]
+    public int ScheduledMinutes { get; set; } = 480;
+
+    [Column("am_in")]
+    public TimeOnly? AmIn { get; set; }
+
+    [Column("am_out")]
+    public TimeOnly? AmOut { get; set; }
+
+    [Column("pm_in")]
+    public TimeOnly? PmIn { get; set; }
+
+    [Column("pm_out")]
+    public TimeOnly? PmOut { get; set; }
+
     [Column("import_id")]
     public long? ImportId { get; set; }
 

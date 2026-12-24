@@ -143,7 +143,7 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
 
         // Regular EMPLOYEE cannot log in
         var empRes = await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest(
-            [compA.Data.CompanyId], "EMP-001", "Regular Worker", "worker@mct.local", "MONTHLY", 20000m));
+            [compA.Data.CompanyId], "EMP-001", "Regular Worker", "worker@mct.local", "DAILY", 1000m));
         Assert.True(empRes.IsSuccess);
 
         var empLogin = await _authService.LoginAsync(new LoginRequest("worker@mct.local", "Anything123!"));
@@ -211,11 +211,11 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
 
         // Employees in Company A: one ACTIVE, one RESIGNED, one TERMINATED
         var activeEmp = (await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest(
-            [compA.CompanyId], "EMP-A1", "Active Worker", null, "MONTHLY", 25000m, "ACTIVE"))).Data!;
+            [compA.CompanyId], "EMP-A1", "Active Worker", null, "DAILY", 1250m, "ACTIVE"))).Data!;
         var resignedEmp = (await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest(
-            [compA.CompanyId], "EMP-A2", "Resigned Worker", null, "MONTHLY", 25000m, "RESIGNED"))).Data!;
+            [compA.CompanyId], "EMP-A2", "Resigned Worker", null, "DAILY", 1250m, "RESIGNED"))).Data!;
         var terminatedEmp = (await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest(
-            [compA.CompanyId], "EMP-A3", "Terminated Worker", null, "MONTHLY", 25000m, "TERMINATED"))).Data!;
+            [compA.CompanyId], "EMP-A3", "Terminated Worker", null, "DAILY", 1250m, "TERMINATED"))).Data!;
 
         // Delete Company A
         var deleteRes = await _companyService.DeleteAsync(adminToken, compA.CompanyId);
@@ -287,15 +287,15 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
         var supToken = (await LoginSupervisorAsync("supa@mct.local")).SessionToken!;
 
         var emp = (await _employeeService.CreateAsync(supToken, new CreateEmployeeRequest(
-            [compA.CompanyId], "EMP-100", "Worker One", null, "MONTHLY", 18000m))).Data!;
+            [compA.CompanyId], "EMP-100", "Worker One", null, "DAILY", 900m))).Data!;
 
         var promoteAttempt = await _employeeService.UpdateAsync(supToken, emp.EmployeeId, new UpdateEmployeeRequest(
-            compA.CompanyId, "EMP-100", "Worker One", null, "MONTHLY", 18000m, "ACTIVE",
+            compA.CompanyId, "EMP-100", "Worker One", null, 900m, "ACTIVE",
             RequestedRole: "SUPERVISOR"));
         Assert.False(promoteAttempt.IsSuccess);
 
         var passwordAttempt = await _employeeService.UpdateAsync(supToken, emp.EmployeeId, new UpdateEmployeeRequest(
-            compA.CompanyId, "EMP-100", "Worker One", null, "MONTHLY", 18000m, "ACTIVE",
+            compA.CompanyId, "EMP-100", "Worker One", null, 900m, "ACTIVE",
             RequestedPassword: "HackPassword123!"));
         Assert.False(passwordAttempt.IsSuccess);
 
@@ -315,10 +315,10 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
             "SUP-001", "Sup A", "supa@mct.local", "SUPERVISOR", [compA.CompanyId], BasicSalary: 25000m));
         var supToken = (await LoginSupervisorAsync("supa@mct.local")).SessionToken!;
 
-        await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest([compA.CompanyId], "EMP-A1", "Alice A", null, "MONTHLY", 20000m, "ACTIVE"));
-        await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest([compA.CompanyId], "EMP-A2", "Bob A", null, "MONTHLY", 20000m, "ACTIVE"));
-        await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest([compA.CompanyId], "EMP-A3", "Inactive A", null, "MONTHLY", 20000m, "INACTIVE"));
-        await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest([compB.CompanyId], "EMP-B1", "Charlie B", null, "MONTHLY", 20000m, "ACTIVE"));
+        await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest([compA.CompanyId], "EMP-A1", "Alice A", null, "DAILY", 1000m, "ACTIVE"));
+        await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest([compA.CompanyId], "EMP-A2", "Bob A", null, "DAILY", 1000m, "ACTIVE"));
+        await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest([compA.CompanyId], "EMP-A3", "Inactive A", null, "DAILY", 1000m, "INACTIVE"));
+        await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest([compB.CompanyId], "EMP-B1", "Charlie B", null, "DAILY", 1000m, "ACTIVE"));
 
         string tempFile = Path.Combine(Path.GetTempPath(), $"mct_att_mixed_{Guid.NewGuid():N}.xlsx");
         try
@@ -363,10 +363,7 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
             if (File.Exists(tempFile)) File.Delete(tempFile);
         }
 
-        // Operational payroll & payslip audit recording
-        var payAudit = await _opsService.RecordPayrollGeneratedAsync(supToken, compA.CompanyId, "Dec 2026 - 2nd Half", 2, 35000m);
-        Assert.True(payAudit.IsSuccess);
-
+        // Payslip download audit recording
         var slipAudit = await _opsService.RecordPayslipDownloadedAsync(supToken, compA.CompanyId, "EMP-A1", "PS-001", "PDF");
         Assert.True(slipAudit.IsSuccess);
     }

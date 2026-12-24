@@ -53,6 +53,7 @@ public sealed class EmployeeRepository : IEmployeeRepository
             .AsNoTracking()
             .Include(e => e.EmployeeCompanies)
                 .ThenInclude(ec => ec.Company)
+            .Include(e => e.AssignedShift)
             .Include(e => e.Salary)
             .Include(e => e.Benefits)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
@@ -78,6 +79,7 @@ public sealed class EmployeeRepository : IEmployeeRepository
             .AsNoTracking()
             .Include(e => e.EmployeeCompanies)
                 .ThenInclude(ec => ec.Company)
+            .Include(e => e.AssignedShift)
             .Include(e => e.Salary)
             .Include(e => e.Benefits)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
@@ -167,7 +169,8 @@ public sealed class EmployeeRepository : IEmployeeRepository
                         CompanyName = name,
                         IsActive = true,
                         CreatedAt = now,
-                        UpdatedAt = now
+                        UpdatedAt = now,
+                        Shifts = [ShiftEntity.First(now)]
                     };
                     db.Companies.Add(company);
                     await db.SaveChangesAsync(ct);
@@ -176,6 +179,13 @@ public sealed class EmployeeRepository : IEmployeeRepository
                 targetCompanyIds.Add(company.CompanyId);
             }
         }
+        long? primaryCompanyId = targetCompanyIds.Count > 0 ? targetCompanyIds[0] : null;
+        long? defaultShiftId = primaryCompanyId.HasValue
+            ? await db.Shifts
+                .Where(s => s.CompanyId == primaryCompanyId.Value && s.IsDefault)
+                .Select(s => (long?)s.ShiftId)
+                .FirstOrDefaultAsync(ct)
+            : null;
 
         string normalizedCode = record.EmployeeId.Trim().ToUpperInvariant();
         string normalizedCodeLower = normalizedCode.ToLowerInvariant();
@@ -211,6 +221,7 @@ public sealed class EmployeeRepository : IEmployeeRepository
         {
             entity = new EmployeeEntity
             {
+                ShiftId = defaultShiftId,
                 EmployeeCode = normalizedCode,
                 EmployeeName = record.FullName.Trim(),
                 EmployeeEmail = normalizedEmail,
@@ -226,7 +237,7 @@ public sealed class EmployeeRepository : IEmployeeRepository
                 UpdatedAt = now,
                 Salary = new EmployeeSalaryEntity
                 {
-                    SalaryType = "MONTHLY",
+                    SalaryType = "DAILY",
                     BasicSalary = record.BasicSalary,
                     CreatedAt = now,
                     UpdatedAt = now
@@ -264,6 +275,10 @@ public sealed class EmployeeRepository : IEmployeeRepository
         else
         {
             entity.EmployeeCode = normalizedCode;
+            if (entity.ShiftId is null)
+            {
+                entity.ShiftId = defaultShiftId;
+            }
             entity.EmployeeName = record.FullName.Trim();
             entity.EmployeeEmail = normalizedEmail;
             entity.Status = normalizedStatus;
@@ -297,7 +312,7 @@ public sealed class EmployeeRepository : IEmployeeRepository
                 entity.Salary = new EmployeeSalaryEntity
                 {
                     EmployeeId = entity.EmployeeId,
-                    SalaryType = "MONTHLY",
+                    SalaryType = "DAILY",
                     BasicSalary = record.BasicSalary,
                     CreatedAt = now,
                     UpdatedAt = now
@@ -393,7 +408,9 @@ public sealed class EmployeeRepository : IEmployeeRepository
             HasWithholdingTax: b?.HasWithholdingTax ?? false,
             WithholdingTaxAmount: b?.WithholdingTaxAmount ?? 0m,
             AssignedCompanies: assignedCompanies,
-            DbEmployeeId: e.EmployeeId);
+            DbEmployeeId: e.EmployeeId,
+            DatabaseId: e.EmployeeId,
+            ShiftName: e.AssignedShift?.ShiftName ?? string.Empty);
     }
 
     private static string BuildInitials(string fullName)

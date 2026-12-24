@@ -1,10 +1,12 @@
 using System.Drawing.Drawing2D;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Auth;
 using MCT.PayrollAttendance.Services.Operations;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
@@ -24,17 +26,60 @@ public class DashboardControl : UserControl
         public required AntdUI.CellTag Status { get; init; }
     }
 
-    private readonly List<CompanyMetric> _companyMetrics;
-    private readonly List<RecentScan> _recentScans;
-    private readonly IReadOnlyList<EmployeeRecord> _scopedEmployees;
-    private readonly IReadOnlyList<AttendanceRecord> _scopedAttendance;
+    private List<CompanyMetric> _companyMetrics = [];
+    private List<RecentScan> _recentScans = [];
+    private IReadOnlyList<EmployeeRecord> _scopedEmployees = [];
+    private IReadOnlyList<AttendanceRecord> _scopedAttendance = [];
+    private PayrollSheet? _payroll;
 
     public event EventHandler<string>? NavigateRequested;
 
     public DashboardControl()
     {
-        _scopedEmployees = CompanyScopeLoader.LoadActiveCompanyEmployeesSync(Permission.ViewDashboard);
-        _scopedAttendance = CompanyScopeLoader.LoadActiveCompanyAttendanceSync();
+        DoubleBuffered = true;
+        Dock = DockStyle.Fill;
+        AutoScroll = true;
+        BackColor = AppTheme.Colors.SurfaceWhite;
+        Padding = new Padding(AppTheme.Spacing.PagePadding, 8, AppTheme.Spacing.PagePadding, AppTheme.Spacing.PagePadding);
+
+        var loading = new EmptyState { Title = ScreenLoader.LoadingText, Description = string.Empty, ActionText = string.Empty };
+        Controls.Add(loading);
+        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36);
+        if (supCompanyFilter is not null)
+        {
+            var topFilterBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 44,
+                BackColor = AppTheme.Colors.SurfaceWhite,
+                Padding = new Padding(0, 0, 0, 6)
+            };
+            supCompanyFilter.Dock = DockStyle.Right;
+            supCompanyFilter.Margin = new Padding(0);
+            topFilterBar.Controls.Add(supCompanyFilter);
+            Controls.Add(topFilterBar);
+        }
+
+        ScreenLoader.Run(this, LoadAsync, data =>
+        {
+            loading.Dispose();
+            (_scopedEmployees, _payroll) = (data.Employees, data.Payroll);
+            ShowOverview(data.Attendance, top: supCompanyFilter is null ? 8 : 54);
+        });
+    }
+
+    private static async Task<(IReadOnlyList<EmployeeRecord> Employees, PayrollSheet? Payroll, IReadOnlyList<AttendanceRecord> Attendance)> LoadAsync()
+    {
+        IReadOnlyList<EmployeeRecord> employees = await CompanyScopeLoader.LoadActiveCompanyEmployeesAsync(Permission.ViewDashboard);
+        var payroll = await AppServices.LoadForActiveCompanyAsync((token, company) => AppServices.PayrollRuns.GetAsync(token, company));
+        return (employees, payroll.Data, await CompanyScopeLoader.LoadActiveCompanyAttendanceAsync());
+    }
+
+    private void ShowOverview(IReadOnlyList<AttendanceRecord> attendance, int top)
+    {
+        _scopedAttendance = _payroll is null
+            ? attendance
+            : attendance.Where(r => DateOnly.FromDateTime(r.Date) >= _payroll.Period.Start && DateOnly.FromDateTime(r.Date) <= _payroll.Period.End).ToList();
 
         int totalStaff = Math.Max(1, _scopedEmployees.Count);
         Color[] palette =
@@ -50,25 +95,19 @@ public class DashboardControl : UserControl
             new CompanyMetric(activeCompanyName, _scopedEmployees.Count, totalStaff, palette[0])
         ];
 
-        _recentScans = _scopedAttendance
+        _recentScans = attendance
             .Take(10)
             .Select(r => new RecentScan(
                 r.Initials,
                 r.EmployeeName,
                 r.Company,
-                r.AmIn is not null ? AttendanceRecord.FormatTime(r.AmIn.Value) : "-",
+                $"{r.Date:MMM d}, {r.ClockWindowCombined}",
                 r.Status))
             .ToList();
 
-        DoubleBuffered = true;
-        Dock = DockStyle.Fill;
-        AutoScroll = true;
-        BackColor = AppTheme.Colors.SurfaceWhite;
-        Padding = new Padding(AppTheme.Spacing.PagePadding, 8, AppTheme.Spacing.PagePadding, AppTheme.Spacing.PagePadding);
-
         var root = new TableLayoutPanel
         {
-            Location = new Point(AppTheme.Spacing.PagePadding, 8),
+            Location = new Point(AppTheme.Spacing.PagePadding, top),
             Width = 1080,
             Height = 880,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
@@ -85,28 +124,14 @@ public class DashboardControl : UserControl
         root.Controls.Add(BuildMiddleSummaryRow(), 0, 1);
         root.Controls.Add(BuildRecentActivitySection(), 0, 2);
 
-        Controls.Add(root);
-        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36);
-        if (supCompanyFilter is not null)
-        {
-            var topFilterBar = new Panel
-            {
-                Dock = DockStyle.Top,
-                Height = 44,
-                BackColor = AppTheme.Colors.SurfaceWhite,
-                Padding = new Padding(0, 0, 0, 6)
-            };
-            supCompanyFilter.Dock = DockStyle.Right;
-            supCompanyFilter.Margin = new Padding(0);
-            topFilterBar.Controls.Add(supCompanyFilter);
-            Controls.Add(topFilterBar);
-            root.Top = 54;
-        }
-        Resize += (_, _) =>
+        void FitWidth()
         {
             int scrollW = VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0;
             root.Width = Math.Max(640, ClientSize.Width - Padding.Horizontal - scrollW);
-        };
+        }
+        Controls.Add(root);
+        FitWidth();
+        Resize += (_, _) => FitWidth();
     }
 
     private TableLayoutPanel BuildKpiRow()
@@ -129,14 +154,10 @@ public class DashboardControl : UserControl
         int totalEmployees = _scopedEmployees.Count;
         int activeEmployees = _scopedEmployees.Count(e => e.Status.Equals("Active", StringComparison.OrdinalIgnoreCase));
         int presentCount = _scopedAttendance.Count(r =>
-            !r.Status.Equals("Absent", StringComparison.OrdinalIgnoreCase) &&
-            !r.Status.Equals("On Leave", StringComparison.OrdinalIgnoreCase));
+            !r.Status.Equals("Absent", StringComparison.OrdinalIgnoreCase) && !r.IsUnconfirmed);
         int lateOrAbsentCount = _scopedAttendance.Count(r =>
             r.Status.Equals("Late", StringComparison.OrdinalIgnoreCase) ||
             r.Status.Equals("Absent", StringComparison.OrdinalIgnoreCase));
-        decimal estGross = _scopedEmployees
-            .Where(e => e.Status.Equals("Active", StringComparison.OrdinalIgnoreCase))
-            .Sum(e => e.BasicSalary + e.Allowances);
         string scopeLabel = AppSession.IsSupervisor && !string.IsNullOrWhiteSpace(AppSession.ActiveCompanyName)
             ? $"{AppSession.ActiveCompanyName} only"
             : "Active company scope";
@@ -156,9 +177,9 @@ public class DashboardControl : UserControl
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(4, 0, 8, 0),
-            Title = "Attendance Logs",
+            Title = "Days Present",
             Value = presentCount.ToString(),
-            Subtext = $"{activeEmployees} active staff",
+            Subtext = $"This cutoff, {activeEmployees} active staff",
             Icon = StatCardIcon.Present,
             AccentColor = AppTheme.Colors.StatusActiveFg
         }, 1, 0);
@@ -169,7 +190,7 @@ public class DashboardControl : UserControl
             Margin = new Padding(8, 0, 4, 0),
             Title = "Late / Absent",
             Value = lateOrAbsentCount.ToString(),
-            Subtext = "Flagged attendance logs",
+            Subtext = "Days in this cutoff",
             Icon = StatCardIcon.Alert,
             AccentColor = AppTheme.Colors.ErrorBorder
         }, 2, 0);
@@ -178,9 +199,9 @@ public class DashboardControl : UserControl
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(12, 0, 0, 0),
-            Title = "Next Payroll Run",
-            Value = "May 15",
-            Subtext = $"Est. ₱{estGross:N0} gross",
+            Title = "Next Payday",
+            Value = _payroll?.Period.PayDate.ToString("MMM d") ?? "-",
+            Subtext = _payroll is null ? "Payroll is not available" : $"₱{_payroll.Rows.Sum(r => r.Pay.GrossPay):N0} gross so far",
             Icon = StatCardIcon.Payroll,
             AccentColor = AppTheme.Colors.PrimaryDeep
         }, 3, 0);
@@ -207,7 +228,7 @@ public class DashboardControl : UserControl
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, 8, 0),
             Title = "Workforce by Company",
-            Subtitle = "Active headcount across MCT Group"
+            Subtitle = "Headcount of the active company"
         };
 
         var btnStaff = new AppButton
@@ -231,14 +252,15 @@ public class DashboardControl : UserControl
             Dock = DockStyle.Fill,
             Margin = new Padding(8, 0, 0, 0),
             Title = "Payroll Cycle Overview",
-            Subtitle = "May 1 – May 15, 2025 cutoff"
+            Subtitle = _payroll is null ? "Payroll is not available" : $"{_payroll.Period.Label} cutoff"
         };
 
+        int toFix = _payroll?.Rows.Count(r => r.Problem is not null) ?? 0;
         var statusPill = new StatusPill
         {
-            Kind = StatusPillKind.Active,
-            Text = "On Track",
-            Size = new Size(88, 26)
+            Kind = toFix > 0 ? StatusPillKind.Late : StatusPillKind.Active,
+            Text = toFix > 0 ? "Needs Fix" : _payroll?.State.ToString() ?? "-",
+            Size = new Size(96, 26)
         };
         payrollCard.SetHeaderAction(statusPill);
 
@@ -255,8 +277,8 @@ public class DashboardControl : UserControl
         cycleLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34f));
         cycleLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        AddCycleRow(cycleLayout, 0, "RFID Logs Validated", "116 / 128 employees");
-        AddCycleRow(cycleLayout, 1, "Pending Approvals", "3 overtime requests");
+        AddCycleRow(cycleLayout, 0, "Estimated Net Pay", _payroll is null ? "-" : UiKit.Peso(_payroll.Rows.Sum(r => r.Pay.NetPay)));
+        AddCycleRow(cycleLayout, 1, "To Fix Before Approval", $"{toFix} employee(s)");
 
         var actionFlow = new FlowLayoutPanel
         {
@@ -303,8 +325,8 @@ public class DashboardControl : UserControl
         var card = new SectionCard
         {
             Dock = DockStyle.Fill,
-            Title = "Recent Attendance Scans",
-            Subtitle = "Latest RFID check-ins across all branches",
+            Title = "Recent Attendance",
+            Subtitle = "Latest imported fingerprint records",
             BorderThickness = 0f
         };
 
@@ -323,7 +345,7 @@ public class DashboardControl : UserControl
         [
             new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
             new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "22%", Ellipsis = true },
-            new AntdUI.Column("Time", "CLOCK IN", AntdUI.ColumnAlign.Left) { Width = "20%", Ellipsis = true },
+            new AntdUI.Column("Time", "DATE AND TIME", AntdUI.ColumnAlign.Left) { Width = "28%", Ellipsis = true },
             new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "18%" }
         ];
 
@@ -359,6 +381,21 @@ public class DashboardControl : UserControl
         };
 
         BindScans();
+
+        table.CellDoubleClick += (_, e) =>
+        {
+            if (e.Record is ScanTableRow row)
+            {
+                RowSummaryModal.Show(
+                    FindForm(),
+                    "Attendance Scan Summary",
+                    null,
+                    ("Employee", row.Employee),
+                    ("Company", row.Company),
+                    ("Clock In", row.Time),
+                    ("Status", row.Status?.Text ?? "—"));
+            }
+        };
 
         card.BodyHost.Controls.Add(table);
         card.BodyHost.Controls.Add(pagination);

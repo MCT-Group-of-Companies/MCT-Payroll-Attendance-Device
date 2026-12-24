@@ -10,6 +10,10 @@ public class PayrollPeriodEntity
     [Column("payroll_period_id")]
     public long PayrollPeriodId { get; set; }
 
+    /// <summary>Owning company. NULL only for shared periods created before per-company schedules.</summary>
+    [Column("company_id")]
+    public long? CompanyId { get; set; }
+
     [Required, MaxLength(50)]
     [Column("period_name")]
     public string PeriodName { get; set; } = string.Empty;
@@ -43,6 +47,10 @@ public class PayrollItemTypeEntity
     [Column("item_type_id")]
     public long ItemTypeId { get; set; }
 
+    /// <summary>NULL = built-in type shared by every company; otherwise visible to this company only.</summary>
+    [Column("company_id")]
+    public long? CompanyId { get; set; }
+
     [Required, MaxLength(50)]
     [Column("item_code")]
     public string ItemCode { get; set; } = string.Empty;
@@ -75,6 +83,10 @@ public class ContributionRateEntity
     [Key]
     [Column("contribution_rate_id")]
     public long ContributionRateId { get; set; }
+
+    /// <summary>NULL = starting rates for companies that have not saved their own; otherwise this company only.</summary>
+    [Column("company_id")]
+    public long? CompanyId { get; set; }
 
     [Required, MaxLength(50)]
     [Column("contribution_type")]
@@ -116,6 +128,10 @@ public class TaxBracketEntity
     [Column("tax_bracket_id")]
     public long TaxBracketId { get; set; }
 
+    /// <summary>NULL = starting rates for companies that have not saved their own; otherwise this company only.</summary>
+    [Column("company_id")]
+    public long? CompanyId { get; set; }
+
     [Required, MaxLength(50)]
     [Column("pay_basis")]
     public string PayBasis { get; set; } = string.Empty;
@@ -152,6 +168,10 @@ public class PayrollSettingEntity
     [Column("setting_id")]
     public long SettingId { get; set; }
 
+    /// <summary>Owning company. NULL = shared default used when the company has no value.</summary>
+    [Column("company_id")]
+    public long? CompanyId { get; set; }
+
     [Required, MaxLength(100)]
     [Column("setting_key")]
     public string SettingKey { get; set; } = string.Empty;
@@ -169,6 +189,100 @@ public class PayrollSettingEntity
 
     [Column("effective_to")]
     public DateOnly? EffectiveTo { get; set; }
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; }
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
+/// <summary>
+/// One dated version of how a company applies a payroll item (allowance, deduction, or contribution schedule).
+/// </summary>
+[Table("payroll_item_rules")]
+public class PayrollItemRuleEntity
+{
+    [Key]
+    [Column("rule_id")]
+    public long RuleId { get; set; }
+
+    [Column("company_id")]
+    public long CompanyId { get; set; }
+
+    [Column("item_type_id")]
+    public long ItemTypeId { get; set; }
+
+    [Required, MaxLength(50)]
+    [Column("frequency")]
+    public string Frequency { get; set; } = "EVERY_PERIOD";
+
+    [Required, MaxLength(50)]
+    [Column("calc_method")]
+    public string CalcMethod { get; set; } = "FIXED";
+
+    /// <summary>Pesos per payday when FIXED; fraction of basic pay when PERCENT_BASIC (0.05 = 5%).</summary>
+    [Column("amount", TypeName = "numeric(15,4)")]
+    public decimal Amount { get; set; }
+
+    [Required, MaxLength(50)]
+    [Column("eligibility")]
+    public string Eligibility { get; set; } = "ALL";
+
+    [Column("is_taxable")]
+    public bool IsTaxable { get; set; } = true;
+
+    [Column("effective_from")]
+    public DateOnly EffectiveFrom { get; set; }
+
+    [Column("effective_to")]
+    public DateOnly? EffectiveTo { get; set; }
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; }
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public PayrollItemTypeEntity ItemType { get; set; } = null!;
+    public ICollection<PayrollItemRuleEmployeeEntity> Employees { get; set; } = new List<PayrollItemRuleEmployeeEntity>();
+}
+
+/// <summary>Employees covered by a rule whose eligibility is SELECTED.</summary>
+[Table("payroll_item_rule_employees")]
+public class PayrollItemRuleEmployeeEntity
+{
+    [Column("rule_id")]
+    public long RuleId { get; set; }
+
+    [Column("employee_id")]
+    public long EmployeeId { get; set; }
+
+    public PayrollItemRuleEntity Rule { get; set; } = null!;
+}
+
+/// <summary>A holiday observed by one company.</summary>
+[Table("holidays")]
+public class HolidayEntity
+{
+    [Key]
+    [Column("holiday_id")]
+    public long HolidayId { get; set; }
+
+    [Column("company_id")]
+    public long CompanyId { get; set; }
+
+    [Column("holiday_date")]
+    public DateOnly HolidayDate { get; set; }
+
+    [Required, MaxLength(100)]
+    [Column("holiday_name")]
+    public string HolidayName { get; set; } = string.Empty;
+
+    /// <summary>REGULAR or SPECIAL (special non-working).</summary>
+    [Required, MaxLength(50)]
+    [Column("holiday_type")]
+    public string HolidayType { get; set; } = "REGULAR";
 
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }

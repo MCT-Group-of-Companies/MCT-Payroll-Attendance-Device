@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Drawing.Drawing2D;
 using MCT.PayrollAttendance.Configuration;
+using MCT.PayrollAttendance.Services.Validation;
 
 namespace MCT.PayrollAttendance.Controls;
 
@@ -24,6 +25,8 @@ public class AppTextBox : UserControl
 
     private string _errorMessage = string.Empty;
     private bool _isFocused;
+    private bool _selectAllOnMouseUp;
+    private bool _isSanitizing;
     private bool _showLabel = true;
     private bool _showPasswordToggle;
     private int _cornerRadius = AppTheme.Radii.Input;
@@ -31,6 +34,16 @@ public class AppTextBox : UserControl
     private InputLeadingIcon _leadingIcon = InputLeadingIcon.None;
     private Color _boxFillColor = AppTheme.Colors.SurfaceWhite;
     private Color _defaultBorderColor = AppTheme.Colors.BorderInput;
+    private AppInputMode _inputMode = AppInputMode.Text;
+    private int _decimalPlaces = 2;
+    private bool _selectAllOnFocus = true;
+    private bool _restoreDefaultOnBlur;
+    private string _defaultValue = string.Empty;
+    private bool _isRequired;
+    private decimal? _minValue;
+    private decimal? _maxValue;
+    private bool _validateOnBlur = true;
+    private Func<string, string?>? _customValidator;
 
     public AppTextBox()
     {
@@ -75,12 +88,41 @@ public class AppTextBox : UserControl
             AutoSize = true,
             Font = AppTheme.Typography.Validation(),
             ForeColor = AppTheme.Colors.ErrorText,
+            UseCompatibleTextRendering = true,
+            UseMnemonic = false,
             Visible = false
         };
 
-        _innerTextBox.Enter += (_, _) => { _isFocused = true; Invalidate(); };
-        _innerTextBox.Leave += (_, _) => { _isFocused = false; Invalidate(); };
-        _innerTextBox.TextChanged += (_, e) => TextChanged?.Invoke(this, e);
+        _innerTextBox.Enter += (_, _) =>
+        {
+            _isFocused = true;
+            if (_selectAllOnFocus && !string.IsNullOrEmpty(_innerTextBox.Text))
+            {
+                _selectAllOnMouseUp = true;
+                _innerTextBox.SelectAll();
+            }
+            Invalidate();
+        };
+        _innerTextBox.MouseUp += (_, _) =>
+        {
+            if (_selectAllOnMouseUp)
+            {
+                _selectAllOnMouseUp = false;
+                if (_innerTextBox.SelectionLength == 0 && !string.IsNullOrEmpty(_innerTextBox.Text))
+                {
+                    _innerTextBox.SelectAll();
+                }
+            }
+        };
+        _innerTextBox.Leave += (_, _) =>
+        {
+            _isFocused = false;
+            _selectAllOnMouseUp = false;
+            HandleBlur();
+            Invalidate();
+        };
+        _innerTextBox.KeyPress += InnerTextBox_KeyPress;
+        _innerTextBox.TextChanged += InnerTextBox_TextChanged;
 
         Controls.Add(_lblTitle);
         Controls.Add(_innerTextBox);
@@ -204,6 +246,276 @@ public class AppTextBox : UserControl
 
     public bool HasError => !string.IsNullOrWhiteSpace(_errorMessage);
 
+    [Category("Behavior")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public AppInputMode InputMode
+    {
+        get => _inputMode;
+        set => _inputMode = value;
+    }
+
+    [Category("Behavior")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public int DecimalPlaces
+    {
+        get => _decimalPlaces;
+        set => _decimalPlaces = Math.Clamp(value, 0, 6);
+    }
+
+    [Category("Behavior")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public bool SelectAllOnFocus
+    {
+        get => _selectAllOnFocus;
+        set => _selectAllOnFocus = value;
+    }
+
+    [Category("Behavior")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public bool RestoreDefaultOnBlur
+    {
+        get => _restoreDefaultOnBlur;
+        set => _restoreDefaultOnBlur = value;
+    }
+
+    [Category("Behavior")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public string DefaultValue
+    {
+        get => _defaultValue;
+        set => _defaultValue = value ?? string.Empty;
+    }
+
+    [Category("Behavior")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public bool IsRequired
+    {
+        get => _isRequired;
+        set => _isRequired = value;
+    }
+
+    [Category("Behavior")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public decimal? MinValue
+    {
+        get => _minValue;
+        set => _minValue = value;
+    }
+
+    [Category("Behavior")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public decimal? MaxValue
+    {
+        get => _maxValue;
+        set => _maxValue = value;
+    }
+
+    [Category("Behavior")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public bool ValidateOnBlur
+    {
+        get => _validateOnBlur;
+        set => _validateOnBlur = value;
+    }
+
+    [Category("Behavior")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public int MaxLength
+    {
+        get => _innerTextBox.MaxLength;
+        set => _innerTextBox.MaxLength = value;
+    }
+
+    [Category("Behavior")]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Visible)]
+    public bool ReadOnly
+    {
+        get => _innerTextBox.ReadOnly;
+        set => _innerTextBox.ReadOnly = value;
+    }
+
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Func<string, string?>? CustomValidator
+    {
+        get => _customValidator;
+        set => _customValidator = value;
+    }
+
+    public void SetTextAndDefault(string? value)
+    {
+        string normalized = value ?? string.Empty;
+        _defaultValue = normalized;
+        _isSanitizing = true;
+        try
+        {
+            _innerTextBox.Text = normalized;
+        }
+        finally
+        {
+            _isSanitizing = false;
+        }
+        ErrorMessage = string.Empty;
+    }
+
+    public new bool Validate()
+    {
+        string fieldName = string.IsNullOrWhiteSpace(_lblTitle.Text) ? "Field" : _lblTitle.Text.TrimEnd(' ', '*');
+        string? error = _customValidator is not null
+            ? _customValidator(_innerTextBox.Text)
+            : ValidateByMode(fieldName);
+
+        ErrorMessage = error ?? string.Empty;
+        return error is null;
+    }
+
+    private bool IsNumericMode =>
+        _inputMode is AppInputMode.Integer or AppInputMode.Decimal or AppInputMode.Money or AppInputMode.Percentage;
+
+    private bool AllowDecimalMode =>
+        _inputMode is AppInputMode.Decimal or AppInputMode.Money or AppInputMode.Percentage;
+
+    private int EffectiveMaxDecimals => _inputMode switch
+    {
+        AppInputMode.Integer => 0,
+        AppInputMode.Money => 2,
+        AppInputMode.Percentage => 2,
+        AppInputMode.Decimal => _decimalPlaces,
+        _ => 0
+    };
+
+    private string? ValidateByMode(string fieldName)
+    {
+        switch (_inputMode)
+        {
+            case AppInputMode.Integer:
+                int intMin = _minValue.HasValue ? (int)_minValue.Value : int.MinValue;
+                int intMax = _maxValue.HasValue ? (int)_maxValue.Value : int.MaxValue;
+                return FieldValidationRules.ValidateInteger(_innerTextBox.Text, fieldName, intMin, intMax, _isRequired, out _);
+            case AppInputMode.Decimal:
+                decimal decMin = _minValue ?? decimal.MinValue;
+                decimal decMax = _maxValue ?? decimal.MaxValue;
+                return FieldValidationRules.ValidateDecimal(_innerTextBox.Text, fieldName, decMin, decMax, EffectiveMaxDecimals, _isRequired, out _);
+            case AppInputMode.Money:
+                decimal moneyMin = _minValue ?? 0m;
+                decimal moneyMax = _maxValue ?? PayrollConfigValidator.MaxMoneyValue;
+                return FieldValidationRules.ValidateMoney(_innerTextBox.Text, fieldName, moneyMin, moneyMax, _isRequired, out _);
+            case AppInputMode.Percentage:
+                return FieldValidationRules.ValidatePercentage(_innerTextBox.Text, fieldName, _isRequired, out _);
+            case AppInputMode.Time24h:
+                return FieldValidationRules.ValidateTime24h(_innerTextBox.Text, fieldName, _isRequired, out _);
+            case AppInputMode.Email:
+                return FieldValidationRules.ValidateEmail(_innerTextBox.Text, _isRequired);
+            case AppInputMode.Phone:
+                return FieldValidationRules.ValidatePhone(_innerTextBox.Text, fieldName, _isRequired, MaxLength > 0 ? MaxLength : 25);
+            case AppInputMode.EmployeeCode:
+                return FieldValidationRules.ValidateEmployeeCode(_innerTextBox.Text, fieldName, _isRequired, MaxLength > 0 ? MaxLength : 50);
+            default:
+                int maxLen = MaxLength > 0 ? MaxLength : 255;
+                return FieldValidationRules.ValidateText(_innerTextBox.Text, fieldName, _isRequired, minLength: 1, maxLength: maxLen);
+        }
+    }
+
+    private void InnerTextBox_KeyPress(object? sender, KeyPressEventArgs e)
+    {
+        if (!IsNumericMode || char.IsControl(e.KeyChar))
+        {
+            return;
+        }
+
+        if (char.IsDigit(e.KeyChar))
+        {
+            return;
+        }
+
+        if (e.KeyChar == '.' && AllowDecimalMode && EffectiveMaxDecimals > 0)
+        {
+            if (!_innerTextBox.Text.Contains('.') || _innerTextBox.SelectedText.Contains('.'))
+            {
+                return;
+            }
+        }
+
+        if (e.KeyChar == '-' && _minValue.HasValue && _minValue.Value < 0m)
+        {
+            if (_innerTextBox.SelectionStart == 0 && (!_innerTextBox.Text.Contains('-') || _innerTextBox.SelectedText.Contains('-')))
+            {
+                return;
+            }
+        }
+
+        e.Handled = true;
+    }
+
+    private void InnerTextBox_TextChanged(object? sender, EventArgs e)
+    {
+        if (_isSanitizing)
+        {
+            return;
+        }
+
+        if (IsNumericMode)
+        {
+            bool allowNeg = _minValue.HasValue && _minValue.Value < 0m;
+            string current = _innerTextBox.Text;
+            string sanitized = FieldValidationRules.SanitizeNumericInput(current, AllowDecimalMode, EffectiveMaxDecimals, allowNeg);
+            if (!string.Equals(current, sanitized, StringComparison.Ordinal))
+            {
+                int selStart = _innerTextBox.SelectionStart;
+                int delta = current.Length - sanitized.Length;
+                _isSanitizing = true;
+                try
+                {
+                    _innerTextBox.Text = sanitized;
+                    _innerTextBox.SelectionStart = Math.Clamp(selStart - delta, 0, sanitized.Length);
+                }
+                finally
+                {
+                    _isSanitizing = false;
+                }
+            }
+        }
+
+        if (HasError)
+        {
+            ErrorMessage = string.Empty;
+        }
+
+        TextChanged?.Invoke(this, e);
+    }
+
+    private void HandleBlur()
+    {
+        if (string.IsNullOrWhiteSpace(_innerTextBox.Text))
+        {
+            if (_restoreDefaultOnBlur)
+            {
+                _isSanitizing = true;
+                try
+                {
+                    _innerTextBox.Text = _defaultValue;
+                }
+                finally
+                {
+                    _isSanitizing = false;
+                }
+                ErrorMessage = string.Empty;
+                return;
+            }
+
+            if (_isRequired)
+            {
+                Validate();
+            }
+            return;
+        }
+
+        if (_validateOnBlur && (_customValidator is not null || _inputMode != AppInputMode.Text || _isRequired || _minValue.HasValue || _maxValue.HasValue))
+        {
+            Validate();
+        }
+    }
+
     private int BoxTop => _showLabel ? 20 : 0;
 
     protected override void OnResize(EventArgs e)
@@ -228,6 +540,7 @@ public class AppTextBox : UserControl
         _innerTextBox.Width = Math.Max(40, Width - leftPad - rightPad);
 
         _eyeToggle.Location = new Point(Width - 42, top + (_boxHeight - _eyeToggle.Height) / 2);
+        _lblError.MaximumSize = new Size(Math.Max(100, Width), 0);
         _lblError.Location = new Point(0, top + _boxHeight + 4);
     }
 

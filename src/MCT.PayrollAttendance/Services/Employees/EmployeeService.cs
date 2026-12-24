@@ -1,13 +1,16 @@
+using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Data.Repositories;
+using MCT.PayrollAttendance.Services.Attendance;
 using MCT.PayrollAttendance.Services.Auth;
 
 namespace MCT.PayrollAttendance.Services.Employees;
 
+/// <summary>BasicSalary is the daily rate. Recalculated is only set by a save that changed the shift.</summary>
 public sealed record EmployeeDto(
     long EmployeeId,
     IReadOnlyList<AssignedCompanyInfo> AssignedCompanies,
@@ -36,7 +39,15 @@ public sealed record EmployeeDto(
     decimal OthersAmount = 0m,
     string Role = AuthRepository.RoleEmployee,
     bool HasWithholdingTax = false,
-    decimal WithholdingTaxAmount = 0m);
+    decimal WithholdingTaxAmount = 0m,
+    short RestDays = 65,
+    long? ShiftId = null,
+    string? ShiftName = null,
+    RecalculationResult? Recalculated = null)
+{
+    public long? CompanyId => AssignedCompanies.Count > 0 ? AssignedCompanies[0].CompanyId : null;
+    public string CompanyName => CompanyNames;
+}
 
 public sealed record EmployeeAttendanceRowDto(
     DateOnly AttendanceDate,
@@ -76,6 +87,7 @@ public sealed record EmployeeProfileDto(
     decimal PagIbigContribution,
     decimal EstimatedTax);
 
+/// <summary>A null shift means the company's default.</summary>
 public sealed record CreateEmployeeRequest(
     IReadOnlyList<long> CompanyIds,
     string EmployeeCode,
@@ -101,8 +113,38 @@ public sealed record CreateEmployeeRequest(
     decimal OthersAmount = 0m,
     string Role = AuthRepository.RoleEmployee,
     bool HasWithholdingTax = false,
-    decimal WithholdingTaxAmount = 0m);
+    decimal WithholdingTaxAmount = 0m,
+    short RestDays = 65,
+    long? ShiftId = null)
+{
+    public CreateEmployeeRequest(
+        long CompanyId,
+        string EmployeeCode,
+        string EmployeeName,
+        string? Email,
+        decimal BasicSalary,
+        string Status = "ACTIVE",
+        string? RequestedRole = null,
+        string? RequestedPassword = null,
+        short RestDays = 65,
+        long? ShiftId = null)
+        : this(
+            CompanyId > 0 ? [CompanyId] : [],
+            EmployeeCode,
+            EmployeeName,
+            Email,
+            "DAILY",
+            BasicSalary,
+            Status,
+            RequestedRole,
+            RequestedPassword,
+            RestDays: RestDays,
+            ShiftId: ShiftId)
+    {
+    }
+}
 
+/// <summary>A null shift keeps the current one, or uses the default of the company the employee moves to.</summary>
 public sealed record UpdateEmployeeRequest(
     long? ActiveCompanyId,
     string EmployeeCode,
@@ -129,7 +171,38 @@ public sealed record UpdateEmployeeRequest(
     decimal OthersAmount = 0m,
     string Role = AuthRepository.RoleEmployee,
     bool HasWithholdingTax = false,
-    decimal WithholdingTaxAmount = 0m);
+    decimal WithholdingTaxAmount = 0m,
+    short? RestDays = null,
+    long? ShiftId = null)
+{
+    public UpdateEmployeeRequest(
+        long? ActiveCompanyId,
+        string EmployeeCode,
+        string EmployeeName,
+        string? Email,
+        decimal BasicSalary,
+        string Status,
+        long? TargetCompanyId = null,
+        string? RequestedRole = null,
+        string? RequestedPassword = null,
+        short? RestDays = null,
+        long? ShiftId = null)
+        : this(
+            ActiveCompanyId,
+            EmployeeCode,
+            EmployeeName,
+            Email,
+            "DAILY",
+            BasicSalary,
+            Status,
+            TargetCompanyId.HasValue ? [TargetCompanyId.Value] : null,
+            RequestedRole,
+            RequestedPassword,
+            RestDays: RestDays,
+            ShiftId: ShiftId)
+    {
+    }
+}
 
 public interface IEmployeeService
 {
@@ -167,6 +240,13 @@ public interface IEmployeeService
         string? sessionToken,
         long employeeId,
         IReadOnlyList<long> targetCompanyIds,
+        bool keepInactive = false,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<EmployeeDto>> ReassignCompanyAsync(
+        string? sessionToken,
+        long employeeId,
+        long targetCompanyId,
         bool keepInactive = false,
         CancellationToken ct = default);
 
@@ -230,6 +310,7 @@ public sealed class EmployeeService : IEmployeeService
             .AsNoTracking()
             .Include(e => e.EmployeeCompanies)
                 .ThenInclude(ec => ec.Company)
+            .Include(e => e.AssignedShift)
             .Include(e => e.Salary)
             .Include(e => e.Benefits)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
@@ -380,10 +461,16 @@ public sealed class EmployeeService : IEmployeeService
             auth);
     }
 
-    public async Task<ServiceResult<EmployeeDto>> CreateAsync(
+    public Task<ServiceResult<EmployeeDto>> CreateAsync(
         string? sessionToken,
         CreateEmployeeRequest request,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => CreateCoreAsync(sessionToken, request, ct));
+
+    private async Task<ServiceResult<EmployeeDto>> CreateCoreAsync(
+        string? sessionToken,
+        CreateEmployeeRequest request,
+        CancellationToken ct)
     {
         List<long> requestedCompanyIds = (request.CompanyIds ?? [])
             .Where(id => id > 0)
@@ -445,6 +532,11 @@ public sealed class EmployeeService : IEmployeeService
             }
         }
 
+        if (request.RestDays is < 0 or > 126)
+        {
+            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Choose at least one working day.");
+        }
+
         DateTimeOffset now = _timeProvider.GetUtcNow();
         DateOnly localToday = DateOnly.FromDateTime(now.LocalDateTime);
 
@@ -497,6 +589,21 @@ public sealed class EmployeeService : IEmployeeService
                 $"An employee or account with email '{validated.Email}' already exists.");
         }
 
+        ShiftEntity? assignedShift = null;
+        if (requestedCompanyIds.Count > 0)
+        {
+            CompanyShifts shifts = await CompanyShifts.LoadAsync(db, requestedCompanyIds[0], ct);
+            if (request.ShiftId is not null && shifts.Find(request.ShiftId) is null)
+            {
+                return OtherCompanyShift();
+            }
+            assignedShift = shifts.ForOrNull(request.ShiftId);
+        }
+        else if (request.ShiftId is not null)
+        {
+            return OtherCompanyShift();
+        }
+
         const int maxCodeRetries = 3;
         for (int attempt = 0; attempt < maxCodeRetries; attempt++)
         {
@@ -507,7 +614,7 @@ public sealed class EmployeeService : IEmployeeService
 
             try
             {
-                await using var tx = await db.Database.BeginTransactionAsync(ct);
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
 
                 var employee = new EmployeeEntity
                 {
@@ -516,6 +623,8 @@ public sealed class EmployeeService : IEmployeeService
                     EmployeeEmail = validated.Email,
                     Status = validated.Status,
                     Role = AuthRepository.RoleEmployee,
+                    RestDays = request.RestDays,
+                    ShiftId = assignedShift?.ShiftId,
                     DateHired = validated.DateHired,
                     Shift = validated.Shift,
                     WorkingDays = validated.WorkingDays,
@@ -540,7 +649,7 @@ public sealed class EmployeeService : IEmployeeService
                 db.EmployeeSalaries.Add(new EmployeeSalaryEntity
                 {
                     EmployeeId = employee.EmployeeId,
-                    SalaryType = validated.SalaryType,
+                    SalaryType = "DAILY",
                     BasicSalary = validated.BasicSalary,
                     CreatedAt = now,
                     UpdatedAt = now
@@ -615,11 +724,18 @@ public sealed class EmployeeService : IEmployeeService
             "Unable to generate a unique employee code after multiple attempts. Please try again.");
     }
 
-    public async Task<ServiceResult<EmployeeDto>> UpdateAsync(
+    public Task<ServiceResult<EmployeeDto>> UpdateAsync(
         string? sessionToken,
         long employeeId,
         UpdateEmployeeRequest request,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => UpdateCoreAsync(sessionToken, employeeId, request, ct));
+
+    private async Task<ServiceResult<EmployeeDto>> UpdateCoreAsync(
+        string? sessionToken,
+        long employeeId,
+        UpdateEmployeeRequest request,
+        CancellationToken ct)
     {
         AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
             sessionToken,
@@ -652,7 +768,7 @@ public sealed class EmployeeService : IEmployeeService
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await using var db = _contextFactory();
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
 
         EmployeeEntity? employee;
         if (db.Database.IsNpgsql())
@@ -665,6 +781,7 @@ public sealed class EmployeeService : IEmployeeService
             {
                 await db.Entry(employee).Reference(e => e.Salary).LoadAsync(ct);
                 await db.Entry(employee).Reference(e => e.Benefits).LoadAsync(ct);
+                await db.Entry(employee).Reference(e => e.AssignedShift).LoadAsync(ct);
                 await db.Entry(employee).Collection(e => e.EmployeeCompanies).Query().Include(ec => ec.Company).LoadAsync(ct);
             }
         }
@@ -673,6 +790,7 @@ public sealed class EmployeeService : IEmployeeService
             employee = await db.Employees
                 .Include(e => e.Salary)
                 .Include(e => e.Benefits)
+                .Include(e => e.AssignedShift)
                 .Include(e => e.EmployeeCompanies)
                     .ThenInclude(ec => ec.Company)
                 .FirstOrDefaultAsync(e => e.EmployeeId == employeeId, ct);
@@ -702,9 +820,14 @@ public sealed class EmployeeService : IEmployeeService
                 "You can only edit employees in your active assigned company.");
         }
 
+        if (request.RestDays is < 0 or > 126)
+        {
+            return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Choose at least one working day.");
+        }
+
         DateOnly localToday = DateOnly.FromDateTime(now.LocalDateTime);
         string effectiveSalaryType = string.IsNullOrWhiteSpace(request.SalaryType)
-            ? (employee.Salary?.SalaryType ?? "MONTHLY")
+            ? (employee.Salary?.SalaryType ?? "DAILY")
             : request.SalaryType;
 
         var normalizedRequest = request with { SalaryType = effectiveSalaryType };
@@ -803,6 +926,19 @@ public sealed class EmployeeService : IEmployeeService
             }
         }
 
+        long? currentPrimaryCompanyId = currentCompanyIds.Count > 0 ? currentCompanyIds[0] : null;
+        long? nextCompanyId = finalCompanyIds.Count > 0 ? finalCompanyIds[0] : null;
+        CompanyShifts? shifts = nextCompanyId is { } shiftCompanyId ? await CompanyShifts.LoadAsync(db, shiftCompanyId, ct) : null;
+        if (request.ShiftId is not null && shifts?.Find(request.ShiftId) is null)
+        {
+            return OtherCompanyShift();
+        }
+
+        // Someone moved to another company starts on its default shift, unless one of its shifts was chosen.
+        bool moved = nextCompanyId != currentPrimaryCompanyId;
+        long? oldShiftId = moved || shifts is null ? null : shifts.ForOrNull(employee.ShiftId)?.ShiftId;
+        ShiftEntity? shift = shifts?.ForOrNull(request.ShiftId ?? (moved ? null : employee.ShiftId));
+
         string oldSnapshot = JsonSerializer.Serialize(new
         {
             company_ids = currentCompanyIds,
@@ -810,6 +946,8 @@ public sealed class EmployeeService : IEmployeeService
             employee_name = employee.EmployeeName,
             status = employee.Status,
             shift = employee.Shift,
+            rest_days = employee.RestDays,
+            assigned_shift = employee.AssignedShift?.ShiftName,
             date_hired = employee.DateHired,
             working_days = employee.WorkingDays,
             salary_type = employee.Salary?.SalaryType,
@@ -849,6 +987,8 @@ public sealed class EmployeeService : IEmployeeService
             employee.Status = validated.Status;
             employee.DateHired = validated.DateHired;
             employee.Shift = validated.Shift;
+            employee.ShiftId = shift?.ShiftId;
+            employee.RestDays = request.RestDays ?? employee.RestDays;
             employee.WorkingDays = validated.WorkingDays;
             employee.UpdatedAt = now;
 
@@ -882,7 +1022,7 @@ public sealed class EmployeeService : IEmployeeService
                 db.EmployeeSalaries.Add(new EmployeeSalaryEntity
                 {
                     EmployeeId = employee.EmployeeId,
-                    SalaryType = validated.SalaryType,
+                    SalaryType = "DAILY",
                     BasicSalary = validated.BasicSalary,
                     CreatedAt = now,
                     UpdatedAt = now
@@ -890,7 +1030,7 @@ public sealed class EmployeeService : IEmployeeService
             }
             else
             {
-                employee.Salary.SalaryType = validated.SalaryType;
+                employee.Salary.SalaryType = "DAILY";
                 employee.Salary.BasicSalary = validated.BasicSalary;
                 employee.Salary.UpdatedAt = now;
             }
@@ -949,9 +1089,11 @@ public sealed class EmployeeService : IEmployeeService
                     employee_name = employee.EmployeeName,
                     status = employee.Status,
                     shift = employee.Shift,
+                    assigned_shift = shift?.ShiftName,
+                    rest_days = employee.RestDays,
                     date_hired = employee.DateHired,
                     working_days = employee.WorkingDays,
-                    salary_type = validated.SalaryType,
+                    salary_type = "DAILY",
                     basic_salary = validated.BasicSalary,
                     has_withholding_tax = validated.HasWithholdingTax,
                     withholding_tax_amount = validated.WithholdingTaxAmount
@@ -960,12 +1102,18 @@ public sealed class EmployeeService : IEmployeeService
             });
 
             await db.SaveChangesAsync(ct);
+            RecalculationResult? recalculated = shift is null || shift.ShiftId == oldShiftId
+                ? null
+                : await AttendanceRecalculator.RunAsync(db, shift.CompanyId, shift, [employeeId], auth.Actor.EmployeeId, now, ct);
+            await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
 
             IReadOnlyCollection<long>? visibleCompanyIds = auth.Actor.IsSupervisor
                 ? auth.Actor.AssignedCompanyIds
                 : null;
-            return ServiceResult<EmployeeDto>.Ok(await LoadDtoAsync(db, employee.EmployeeId, visibleCompanyIds, ct), auth);
+            return ServiceResult<EmployeeDto>.Ok(
+                (await LoadDtoAsync(db, employee.EmployeeId, visibleCompanyIds, ct)) with { Recalculated = recalculated },
+                auth);
         }
         catch (Exception ex) when (IsDatabasePersistenceException(ex))
         {
@@ -973,12 +1121,20 @@ public sealed class EmployeeService : IEmployeeService
         }
     }
 
-    public async Task<ServiceResult<EmployeeDto>> SetActiveAsync(
+    public Task<ServiceResult<EmployeeDto>> SetActiveAsync(
         string? sessionToken,
         long employeeId,
         bool isActive,
         long? activeCompanyId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => SetActiveCoreAsync(sessionToken, employeeId, isActive, activeCompanyId, ct));
+
+    private async Task<ServiceResult<EmployeeDto>> SetActiveCoreAsync(
+        string? sessionToken,
+        long employeeId,
+        bool isActive,
+        long? activeCompanyId,
+        CancellationToken ct)
     {
         AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
             sessionToken,
@@ -1046,7 +1202,7 @@ public sealed class EmployeeService : IEmployeeService
 
         string oldStatus = employee.Status;
         string newStatus = isActive ? "ACTIVE" : "INACTIVE";
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
 
         if (isSupervisor
             && employee.AuthUserId.HasValue
@@ -1070,6 +1226,17 @@ public sealed class EmployeeService : IEmployeeService
         }
 
         employee.Status = newStatus;
+        if (isActive && employee.ShiftId is null)
+        {
+            long? primaryActiveCompanyId = employee.EmployeeCompanies
+                .Where(ec => ec.Company is not null && ec.Company.IsActive)
+                .Select(ec => (long?)ec.CompanyId)
+                .FirstOrDefault();
+            if (primaryActiveCompanyId.HasValue)
+            {
+                employee.ShiftId = (await CompanyShifts.LoadAsync(db, primaryActiveCompanyId.Value, ct)).DefaultOrNull?.ShiftId;
+            }
+        }
         employee.UpdatedAt = now;
 
         if (isSupervisor && !isActive)
@@ -1099,12 +1266,28 @@ public sealed class EmployeeService : IEmployeeService
         return ServiceResult<EmployeeDto>.Ok(await LoadDtoAsync(db, employee.EmployeeId, visibleCompanyIds, ct), auth);
     }
 
-    public async Task<ServiceResult<EmployeeDto>> ReassignCompanyAsync(
+    public Task<ServiceResult<EmployeeDto>> ReassignCompanyAsync(
         string? sessionToken,
         long employeeId,
         IReadOnlyList<long> targetCompanyIds,
         bool keepInactive = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => ReassignCompanyCoreAsync(sessionToken, employeeId, targetCompanyIds, keepInactive, ct));
+
+    public Task<ServiceResult<EmployeeDto>> ReassignCompanyAsync(
+        string? sessionToken,
+        long employeeId,
+        long targetCompanyId,
+        bool keepInactive = false,
+        CancellationToken ct = default) =>
+        ReassignCompanyAsync(sessionToken, employeeId, [targetCompanyId], keepInactive, ct);
+
+    private async Task<ServiceResult<EmployeeDto>> ReassignCompanyCoreAsync(
+        string? sessionToken,
+        long employeeId,
+        IReadOnlyList<long> targetCompanyIds,
+        bool keepInactive,
+        CancellationToken ct)
     {
         List<long> distinctTargetIds = (targetCompanyIds ?? [])
             .Where(id => id > 0)
@@ -1133,9 +1316,11 @@ public sealed class EmployeeService : IEmployeeService
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
 
         EmployeeEntity? employee = await db.Employees
             .Include(e => e.EmployeeCompanies)
+            .Include(e => e.AssignedShift)
             .FirstOrDefaultAsync(e => e.EmployeeId == employeeId, ct);
         if (employee is null)
         {
@@ -1165,11 +1350,12 @@ public sealed class EmployeeService : IEmployeeService
         }
 
         List<long> oldCompanyIds = employee.EmployeeCompanies.Select(ec => ec.CompanyId).OrderBy(id => id).ToList();
+        long? oldPrimaryCompanyId = oldCompanyIds.Count > 0 ? oldCompanyIds[0] : null;
+        long targetPrimaryCompanyId = distinctTargetIds[0];
         string oldStatus = employee.Status;
+        string? oldShift = employee.AssignedShift?.ShiftName;
         bool isCurrentlyInactive = string.Equals(employee.Status, "INACTIVE", StringComparison.OrdinalIgnoreCase);
         bool willReactivate = isCurrentlyInactive && (isAdminTarget || isSupervisor || !keepInactive);
-
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
 
         if ((isSupervisor || isAdminTarget) && willReactivate && employee.AuthUserId.HasValue && _supabaseAuthClient is not null)
         {
@@ -1188,6 +1374,10 @@ public sealed class EmployeeService : IEmployeeService
                 return ServiceResult<EmployeeDto>.Fail(authUpdate.ErrorCode, authUpdate.Message);
             }
         }
+
+        CompanyShifts shifts = await CompanyShifts.LoadAsync(db, targetPrimaryCompanyId, ct);
+        ShiftEntity? shift = oldPrimaryCompanyId == targetPrimaryCompanyId ? shifts.ForOrNull(employee.ShiftId) : shifts.DefaultOrNull;
+        employee.ShiftId = shift?.ShiftId;
 
         if (willReactivate)
         {
@@ -1219,15 +1409,23 @@ public sealed class EmployeeService : IEmployeeService
             Action = "REASSIGN",
             TableName = "employees",
             RecordId = employee.EmployeeId,
-            OldValues = JsonSerializer.Serialize(new { company_ids = oldCompanyIds, status = oldStatus }),
-            NewValues = JsonSerializer.Serialize(new { company_ids = distinctTargetIds, status = employee.Status }),
+            OldValues = JsonSerializer.Serialize(new { company_ids = oldCompanyIds, status = oldStatus, shift = oldShift }),
+            NewValues = JsonSerializer.Serialize(new { company_ids = distinctTargetIds, status = employee.Status, shift = shift?.ShiftName }),
             CreatedAt = now
         });
 
         await db.SaveChangesAsync(ct);
+
+        // Days recorded during an earlier stay in this company follow the shift worked there now.
+        RecalculationResult? recalculated = oldPrimaryCompanyId == targetPrimaryCompanyId || shift is null
+            ? null
+            : await AttendanceRecalculator.RunAsync(db, targetPrimaryCompanyId, shift, [employeeId], auth.Actor.EmployeeId, now, ct);
+        await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 
-        return ServiceResult<EmployeeDto>.Ok(await LoadDtoAsync(db, employee.EmployeeId, null, ct), auth);
+        return ServiceResult<EmployeeDto>.Ok(
+            (await LoadDtoAsync(db, employee.EmployeeId, null, ct)) with { Recalculated = recalculated },
+            auth);
     }
 
     public async Task<ServiceResult<bool>> DeleteAsync(
@@ -1434,8 +1632,8 @@ public sealed class EmployeeService : IEmployeeService
         }, ct);
     }
 
-    private static string NormalizeSalaryType(string? salaryType) =>
-        string.Equals(salaryType?.Trim(), "DAILY", StringComparison.OrdinalIgnoreCase) ? "DAILY" : "MONTHLY";
+    private static ServiceResult<EmployeeDto> OtherCompanyShift() =>
+        ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.ValidationError, "Choose a shift that belongs to the employee's company.");
 
     private static string NormalizeEmployeeStatus(string? status)
     {
@@ -1453,6 +1651,7 @@ public sealed class EmployeeService : IEmployeeService
             .AsNoTracking()
             .Include(e => e.EmployeeCompanies)
                 .ThenInclude(ec => ec.Company)
+            .Include(e => e.AssignedShift)
             .Include(e => e.Salary)
             .Include(e => e.Benefits)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
@@ -1484,7 +1683,7 @@ public sealed class EmployeeService : IEmployeeService
             e.EmployeeName,
             e.EmployeeEmail,
             e.Status,
-            e.Salary != null ? e.Salary.SalaryType : "MONTHLY",
+            e.Salary != null ? e.Salary.SalaryType : "DAILY",
             e.Salary != null ? e.Salary.BasicSalary : 0m,
             e.CreatedAt,
             e.UpdatedAt,
@@ -1506,7 +1705,11 @@ public sealed class EmployeeService : IEmployeeService
             e.Benefits != null ? e.Benefits.OthersAmount : 0m,
             e.Role,
             e.Benefits != null && e.Benefits.HasWithholdingTax,
-            e.Benefits != null ? e.Benefits.WithholdingTaxAmount : 0m);
+            e.Benefits != null ? e.Benefits.WithholdingTaxAmount : 0m,
+            e.RestDays,
+            e.ShiftId,
+            e.AssignedShift?.ShiftName,
+            null);
     }
 
     private static bool IsEmployeeCodeUniqueViolation(Exception ex)

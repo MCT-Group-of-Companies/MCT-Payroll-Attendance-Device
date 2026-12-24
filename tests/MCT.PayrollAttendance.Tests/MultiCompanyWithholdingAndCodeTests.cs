@@ -157,14 +157,14 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
         Assert.True(profileRes.IsSuccess);
         Assert.Equal(1500m, profileRes.Data!.EstimatedTax);
 
-        // Payslip uses explicit WithholdingTaxAmount when HasWithholdingTax is true
+        // EmployeeDirectoryService uses explicit WithholdingTaxAmount and SssAmount when enabled
         var empRecord = new EmployeeRecord(
             created.EmployeeCode, "EC", created.EmployeeName, created.CompanyNames, "Morning", "Active",
             new DateTime(2026, 12, 1), "elena@mct.local", 30000m, 0m, [false, true, true, true, true, true, false],
             HasSss: true, SssAmount: 1000m, HasWithholdingTax: true, WithholdingTaxAmount: 1500m,
             AssignedCompanies: created.AssignedCompanies, DbEmployeeId: created.EmployeeId);
-        var payslip = PayslipDocumentService.ComputeSemiMonthlyPayslip(empRecord);
-        Assert.Equal(1250m, payslip.DeductionsSemi); // (1000 + 1500) / 2
+        Assert.Equal(1000m, EmployeeDirectoryService.GetSssContribution(empRecord));
+        Assert.Equal(1500m, EmployeeDirectoryService.GetWithholdingTaxContribution(empRecord));
 
         // Edit EmployeeCode (trimmed + uppercased) without changing primary key
         var editRes = await _employeeService.UpdateAsync(

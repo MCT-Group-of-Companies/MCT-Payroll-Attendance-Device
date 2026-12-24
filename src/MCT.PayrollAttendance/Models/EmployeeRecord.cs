@@ -4,6 +4,7 @@ namespace MCT.PayrollAttendance.Models;
 
 /// <summary>
 /// Core employee domain model used across Employee Management, Employee Details Hub, and Profile Pages.
+/// BasicSalary is the daily rate.
 /// </summary>
 public sealed record EmployeeRecord(
     string EmployeeId,
@@ -30,7 +31,9 @@ public sealed record EmployeeRecord(
     bool HasWithholdingTax = false,
     decimal? WithholdingTaxAmount = null,
     IReadOnlyList<AssignedCompanyInfo>? AssignedCompanies = null,
-    long? DbEmployeeId = null)
+    long? DbEmployeeId = null,
+    long? DatabaseId = null,
+    string ShiftName = "")
 {
     public string Company => CompanyNames;
 
@@ -120,13 +123,13 @@ public static class EmployeeDirectoryService
     }
 
     public static decimal GetSssContribution(EmployeeRecord employee) =>
-        !employee.HasSss ? 0m : (employee.SssAmount ?? Math.Round(employee.BasicSalary * Services.PayrollConfigStore.Shared.Current.SssEmployeeRate, 2));
+        !employee.HasSss ? 0m : (employee.SssAmount ?? Math.Round(employee.BasicSalary * 0.045m, 2));
 
     public static decimal GetPhilHealthContribution(EmployeeRecord employee) =>
-        !employee.HasPhilHealth ? 0m : (employee.PhilHealthAmount ?? Math.Round(employee.BasicSalary * Services.PayrollConfigStore.Shared.Current.PhilHealthEmployeeRate, 2));
+        !employee.HasPhilHealth ? 0m : (employee.PhilHealthAmount ?? Math.Round(employee.BasicSalary * 0.025m, 2));
 
     public static decimal GetPagIbigContribution(EmployeeRecord employee) =>
-        !employee.HasPagIbig ? 0m : (employee.PagIbigAmount ?? Services.PayrollConfigStore.Shared.Current.PagIbigMonthlyFixed);
+        !employee.HasPagIbig ? 0m : (employee.PagIbigAmount ?? 200m);
 
     public static decimal GetCashBondContribution(EmployeeRecord employee) =>
         !employee.HasCashBond ? 0m : (employee.CashBondAmount ?? 0m);
@@ -180,7 +183,6 @@ public static class EmployeeDirectoryService
 
     public static string FormatShiftDisplay(string? shift) =>
         string.Equals(shift?.Trim(), "NIGHT", StringComparison.OrdinalIgnoreCase) ? "Night" : "Morning";
-
     public static string ComputeInitials(string fullName)
     {
         if (string.IsNullOrWhiteSpace(fullName))

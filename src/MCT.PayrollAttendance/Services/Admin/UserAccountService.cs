@@ -359,7 +359,7 @@ public sealed class UserAccountService : IUserAccountService
             db.EmployeeSalaries.Add(new EmployeeSalaryEntity
             {
                 EmployeeId = entity.EmployeeId,
-                SalaryType = validated.SalaryType,
+                SalaryType = "DAILY",
                 BasicSalary = validated.BasicSalary,
                 CreatedAt = now,
                 UpdatedAt = now
@@ -758,7 +758,7 @@ public sealed class UserAccountService : IUserAccountService
             db.EmployeeSalaries.Add(new EmployeeSalaryEntity
             {
                 EmployeeId = entity.EmployeeId,
-                SalaryType = validated.SalaryType,
+                SalaryType = "DAILY",
                 BasicSalary = validated.BasicSalary,
                 CreatedAt = now,
                 UpdatedAt = now

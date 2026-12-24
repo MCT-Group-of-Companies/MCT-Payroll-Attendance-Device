@@ -58,7 +58,14 @@ public abstract class PayrollTestBase : IDisposable
         _auth = new AuthenticationService(new AuthRepository(NewDb), new SessionRepository(NewDb), audit, _clock, new AuthSecurityOptions(), _supabaseAuth);
         _authz = new AuthorizationService(NewDb, audit, _clock);
         _companies = new CompanyService(_authz, NewDb, _clock);
-        _users = new UserAccountService(_authz, NewDb, _clock, _supabaseAuth, () => "fake-admin-jwt");
+        _users = new UserAccountService(
+            _authz,
+            NewDb,
+            _clock,
+            _supabaseAuth,
+            () => "fake-admin-jwt",
+            new FakeEmailService(),
+            new FixedPasswordGenerator("Password123!"));
         _employees = new EmployeeService(_authz, NewDb, audit, _clock);
         _config = new PayrollConfigurationService(_authz, NewDb, _clock);
         _attendance = new AttendanceImportService(_authz, NewDb, _clock);
@@ -110,8 +117,16 @@ public abstract class PayrollTestBase : IDisposable
         string admin = await LoginAsync("admin@mct.local");
         long a = (await _companies.CreateAsync(admin, "Company A")).Data!.CompanyId;
         long b = (await _companies.CreateAsync(admin, "Company B")).Data!.CompanyId;
-        await _users.CreateAsync(admin, new CreateUserRequest(null, "Sup A", "a@mct.local", "SUPERVISOR", "Password123!", [a]));
-        await _users.CreateAsync(admin, new CreateUserRequest(null, "Sup B", "b@mct.local", "SUPERVISOR", "Password123!", [b]));
+        await _users.CreateAsync(admin, new CreateUserRequest(null, "Sup A", "a@mct.local", "SUPERVISOR", [a], BasicSalary: 1000m));
+        await _users.CreateAsync(admin, new CreateUserRequest(null, "Sup B", "b@mct.local", "SUPERVISOR", [b], BasicSalary: 1000m));
+        await using (var db = NewDb())
+        {
+            await db.Employees
+                .Where(e => e.EmployeeEmail == "a@mct.local" || e.EmployeeEmail == "b@mct.local")
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(e => e.MustChangePassword, false)
+                    .SetProperty(e => e.TempPasswordExpiresAt, (DateTimeOffset?)null));
+        }
         long empA = (await _employees.CreateAsync(admin, new CreateEmployeeRequest(a, "EMP-A", "Ana", null, 1000m))).Data!.EmployeeId;
         long empB = (await _employees.CreateAsync(admin, new CreateEmployeeRequest(b, "EMP-B", "Ben", null, 1000m))).Data!.EmployeeId;
         return new World(admin, await LoginAsync("a@mct.local"), await LoginAsync("b@mct.local"), a, b, empA, empB);
@@ -160,8 +175,10 @@ public abstract class PayrollTestBase : IDisposable
         items);
 
     protected static EmployeeRecord Employee(decimal dailyRate) => new(
-        "EMP-1", "E", "Employee", "Company", "Staff", "Regular", "Active", DateTime.MinValue, "", "",
-        dailyRate, 0m, [], DatabaseId: 1);
+        "EMP-1", "E", "Employee", "Company", "Morning", "Active", DateTime.MinValue, "",
+        dailyRate, 0m, [],
+        HasSss: true, HasPhilHealth: true, HasPagIbig: true,
+        DbEmployeeId: 1, DatabaseId: 1);
 
     protected static AttendanceRecord Day(int day, decimal worked = 1m, int late = 0, int overtime = 0, int undertime = 0) => new(
         "EMP-1", "E", "Employee", "Staff", "Company", new DateTime(2026, 12, day), null, null, null, null,
@@ -171,5 +188,17 @@ public abstract class PayrollTestBase : IDisposable
     {
         public DateTimeOffset Now { get; set; } = new(2026, 12, 22, 4, 0, 0, TimeSpan.Zero);
         public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class FakeEmailService : MCT.PayrollAttendance.Services.Email.IEmailService
+    {
+        public bool IsConfigured => true;
+        public Task<ServiceResult<bool>> SendAsync(MCT.PayrollAttendance.Services.Email.EmailMessage message, CancellationToken ct = default)
+            => Task.FromResult(ServiceResult<bool>.Ok(true));
+    }
+
+    private sealed class FixedPasswordGenerator(string password) : ISecurePasswordGenerator
+    {
+        public string Generate() => password;
     }
 }

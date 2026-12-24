@@ -57,7 +57,8 @@ public sealed class PayrollComputationService(
         }
 
         List<EmployeeRecord> active = people.Data
-            .Where(e => e.Status.Equals("ACTIVE", StringComparison.OrdinalIgnoreCase))
+            .Where(e => e.Status.Equals("ACTIVE", StringComparison.OrdinalIgnoreCase)
+                && e.Role.Equals(Data.Repositories.AuthRepository.RoleEmployee, StringComparison.OrdinalIgnoreCase))
             .Select(CompanyScopeLoader.ToEmployeeRecord)
             .ToList();
         return ServiceResult<PayrollRun>.Ok(new PayrollRun(rules.Data, active, records.Data), rules.Authorization);

@@ -12,7 +12,6 @@ public sealed record AuthenticatedUser(
     string FullName,
     string Email,
     string Role,
-    long? HomeCompanyId,
     IReadOnlyList<long> AssignedCompanyIds,
     IReadOnlyList<AssignedCompanyInfo>? AssignedCompanies = null)
 {
@@ -38,6 +37,12 @@ public interface IAuthRepository
         CancellationToken ct = default);
 
     Task<bool> RecordSuccessfulLoginAsync(
+        long employeeId,
+        DateTimeOffset now,
+        Guid? authUserId = null,
+        CancellationToken ct = default);
+
+    Task<bool> CompleteFirstLoginPasswordChangeAsync(
         long employeeId,
         DateTimeOffset now,
         Guid? authUserId = null,
@@ -240,6 +245,53 @@ public sealed class AuthRepository : IAuthRepository
             return false;
         }
 
+        employee.FailedLoginAttempts = 0;
+        employee.LockedUntil = null;
+        employee.LastLoginAt = now;
+        employee.UpdatedAt = now;
+        if (!employee.AuthUserId.HasValue && authUserId.HasValue)
+        {
+            employee.AuthUserId = authUserId;
+        }
+
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    public async Task<bool> CompleteFirstLoginPasswordChangeAsync(
+        long employeeId,
+        DateTimeOffset now,
+        Guid? authUserId = null,
+        CancellationToken ct = default)
+    {
+        await using var db = _contextFactory();
+
+        if (db.Database.IsNpgsql())
+        {
+            int affected = await db.Employees
+                .Where(e => e.EmployeeId == employeeId
+                            && (e.LockedUntil == null || e.LockedUntil <= now))
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(e => e.MustChangePassword, false)
+                    .SetProperty(e => e.TempPasswordExpiresAt, (DateTimeOffset?)null)
+                    .SetProperty(e => e.FailedLoginAttempts, 0)
+                    .SetProperty(e => e.LockedUntil, (DateTimeOffset?)null)
+                    .SetProperty(e => e.LastLoginAt, now)
+                    .SetProperty(e => e.UpdatedAt, now)
+                    .SetProperty(e => e.AuthUserId, e => e.AuthUserId ?? authUserId),
+                    ct);
+
+            return affected > 0;
+        }
+
+        var employee = await db.Employees.FirstOrDefaultAsync(e => e.EmployeeId == employeeId, ct);
+        if (employee is null || (employee.LockedUntil.HasValue && employee.LockedUntil.Value > now))
+        {
+            return false;
+        }
+
+        employee.MustChangePassword = false;
+        employee.TempPasswordExpiresAt = null;
         employee.FailedLoginAttempts = 0;
         employee.LockedUntil = null;
         employee.LastLoginAt = now;

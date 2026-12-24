@@ -334,7 +334,7 @@ public class LoginForm : Form
             Margin = new Padding(0),
             Padding = new Padding(0)
         };
-        lnkForgot.LinkClicked += (_, _) => ShowForgotPasswordNotice();
+        lnkForgot.LinkClicked += async (_, _) => await HandleForgotPasswordAsync();
         forgotPanel.Controls.Add(lnkForgot);
 
         _btnSignIn = new AppButton
@@ -424,6 +424,24 @@ public class LoginForm : Form
 
             if (!result.Succeeded || result.User is null || string.IsNullOrWhiteSpace(result.SessionToken))
             {
+                if (result.FailureReason == AuthFailureReason.MustChangePassword)
+                {
+                    using var modal = new Modals.FirstLoginPasswordModal(
+                        _authService,
+                        _txtEmail.Text.Trim(),
+                        result.SupabaseAccessToken ?? string.Empty,
+                        _txtPassword.Text);
+
+                    if (modal.ShowDialog(this) == DialogResult.OK
+                        && modal.CompletedAuthResult is { Succeeded: true, User: not null, SessionToken: not null } completed)
+                    {
+                        AppSession.SetSession(completed.User, completed.SessionToken, completed.SupabaseAccessToken);
+                        DialogResult = DialogResult.OK;
+                        Close();
+                    }
+                    return;
+                }
+
                 if (result.FailureReason == AuthFailureReason.ValidationFailed)
                 {
                     result.FieldErrors.TryGetValue(AuthInputValidator.EmailField, out string? emailErr);
@@ -497,13 +515,32 @@ public class LoginForm : Form
         _errorBanner.Visible = false;
     }
 
-    private void ShowForgotPasswordNotice()
+    private async Task HandleForgotPasswordAsync()
     {
-        MessageBox.Show(
-            this,
-            "Password reset is managed by your System Administrator.\nPlease contact your IT or Payroll System Administrator for assistance.",
-            "Forgot Password",
-            MessageBoxButtons.OK,
-            MessageBoxIcon.Information);
+        using var modal = new Modals.ResetPasswordModal();
+        if (modal.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(modal.EmailAddress))
+        {
+            return;
+        }
+
+        var result = await _authService.SendPasswordRecoveryAsync(modal.EmailAddress);
+        if (result.IsSuccess)
+        {
+            MessageBox.Show(
+                this,
+                "If an account exists for that email address, a password recovery link has been sent.",
+                "Password Recovery",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+        }
+        else
+        {
+            MessageBox.Show(
+                this,
+                result.Message,
+                "Password Recovery",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        }
     }
 }

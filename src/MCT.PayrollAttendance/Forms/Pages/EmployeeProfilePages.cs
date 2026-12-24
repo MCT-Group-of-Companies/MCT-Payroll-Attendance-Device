@@ -4,6 +4,7 @@ using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Employees;
 using MCT.PayrollAttendance.Services.Operations;
 using MCT.PayrollAttendance.Services.Payroll;
 
@@ -15,6 +16,7 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 public class EmployeeProfileHostControl : UserControl
 {
     private readonly EmployeeRecord _employee;
+    private readonly long? _employeeDbId;
     private ServiceResult<IReadOnlyList<PayrollSheet>> _payrolls = null!;
     private IReadOnlyList<AttendanceRecord> _attendance = [];
     private bool _isLoading = true;
@@ -23,14 +25,16 @@ public class EmployeeProfileHostControl : UserControl
     private string _activeTab;
     private bool _showFullAttendanceHistory;
     private string _selectedPayslipPeriod = "All Periods";
+    private EmployeeProfileDto? _profile;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool CanViewSalary { get; set; } = true;
     public event EventHandler? BackRequested;
 
-    public EmployeeProfileHostControl(EmployeeRecord employee, string initialTab = "Overview")
+    public EmployeeProfileHostControl(EmployeeRecord employee, string initialTab = "Overview", long? employeeDbId = null)
     {
         _employee = employee;
+        _employeeDbId = employeeDbId;
         _activeTab = initialTab;
 
         DoubleBuffered = true;
@@ -105,7 +109,7 @@ public class EmployeeProfileHostControl : UserControl
         });
         infoFlow.Controls.Add(new Label
         {
-            Text = $"{_employee.EmployeeId}  ·  {_employee.Position} ({_employee.Company})",
+            Text = $"{_employee.EmployeeId}  ·  {_employee.Shift} Shift ({_employee.Company})",
             Font = AppTheme.Typography.Body(),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
@@ -174,6 +178,7 @@ public class EmployeeProfileHostControl : UserControl
         Controls.Add(_tabBodyHost);
         Controls.Add(topContainer);
 
+        Load += async (_, _) => await LoadProfileAsync();
         SelectTab(_activeTab);
         ScreenLoader.Run(this, LoadAsync, data =>
         {
@@ -191,6 +196,45 @@ public class EmployeeProfileHostControl : UserControl
         return (payrolls, attendance
             .Where(r => r.EmployeeId.Equals(_employee.EmployeeId, StringComparison.OrdinalIgnoreCase))
             .ToList());
+    }
+
+    private async Task LoadProfileAsync()
+    {
+        if (!_employeeDbId.HasValue)
+        {
+            return;
+        }
+
+        try
+        {
+            var result = await AppServices.Employees.GetProfileAsync(
+                AppSession.SessionToken,
+                _employeeDbId.Value,
+                AppSession.IsSupervisor ? AppSession.ActiveCompanyId : null);
+
+            if (AppServices.HandleAuthorizationFailure(result, FindForm()))
+            {
+                return;
+            }
+
+            _profile = result.Data;
+            if (!IsDisposed)
+            {
+                SelectTab(_activeTab);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (FindForm() is { IsDisposed: false } owner)
+            {
+                MessageBox.Show(
+                    owner,
+                    $"Unable to load employee profile from Supabase: {ex.Message}",
+                    "Database Connection Error",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+        }
     }
 
     public void SelectTab(string tabKey)
@@ -243,17 +287,21 @@ public class EmployeeProfileHostControl : UserControl
         var infoGrid = CreateKeyValueGrid([
             ("Employee ID", _employee.EmployeeId),
             ("Company", _employee.Company),
-            ("Position", _employee.Position),
-            ("Employment Type", _employee.EmploymentType),
+            ("Shift", _employee.Shift),
+            ("Status", _employee.Status),
             ("Date Hired", _employee.DateHired.ToString("MMMM d, yyyy")),
-            ("Email", string.IsNullOrWhiteSpace(_employee.Email) ? "-" : _employee.Email),
-            ("Contact", string.IsNullOrWhiteSpace(_employee.Phone) ? "-" : _employee.Phone)
+            ("Email", string.IsNullOrWhiteSpace(_employee.Email) ? "-" : _employee.Email)
         ]);
         infoCard.BodyHost.Controls.Add(infoGrid);
 
         // Salary Summary Card
         PayrollSheet? last = _payrolls.Data?.FirstOrDefault();
         PayrollResult? pay = last?.Rows[0].Pay;
+
+        var latestRun = _profile?.PayrollHistory.FirstOrDefault();
+        string lastRunLabel = latestRun is null
+            ? "No payroll runs yet"
+            : $"{latestRun.StartDate:MMM d} – {latestRun.EndDate:MMM d, yyyy} ({FormatStatus(latestRun.PayrollStatus)})";
 
         var salaryCard = new SectionCard
         {
@@ -621,7 +669,7 @@ public class EmployeeProfileHostControl : UserControl
                     ("Payslip ID", t.GetProperty("Ref")?.GetValue(e.Record)?.ToString() ?? "—"),
                     ("Pay Period", t.GetProperty("Period")?.GetValue(e.Record)?.ToString() ?? "—"),
                     ("Net Pay", t.GetProperty("NetPay")?.GetValue(e.Record)?.ToString() ?? "—"),
-                    ("Release Date", t.GetProperty("Released")?.GetValue(e.Record)?.ToString() ?? "—"));
+                    ("Release Date", t.GetProperty("PayDate")?.GetValue(e.Record)?.ToString() ?? "—"));
             }
         };
 
@@ -763,4 +811,16 @@ public class EmployeeProfileHostControl : UserControl
 
         return table;
     }
+
+    private static DateOnly GetCurrentWeekStart()
+    {
+        DateTime today = DateTime.Today;
+        int diff = (7 + (today.DayOfWeek - DayOfWeek.Monday)) % 7;
+        return DateOnly.FromDateTime(today.AddDays(-diff));
+    }
+
+    private static string FormatStatus(string status) =>
+        string.IsNullOrWhiteSpace(status)
+            ? string.Empty
+            : char.ToUpperInvariant(status[0]) + status[1..].ToLowerInvariant();
 }

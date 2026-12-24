@@ -271,7 +271,7 @@ public class PayslipManagementControl : UserControl, IRefreshablePage
         {
             Dock = DockStyle.Top,
             Height = 18,
-            Text = $"{item.Slip.Employee.Company} · {item.Slip.Employee.Position}",
+            Text = $"{item.Slip.Employee.Company} · {item.Slip.Employee.Shift} Shift",
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,

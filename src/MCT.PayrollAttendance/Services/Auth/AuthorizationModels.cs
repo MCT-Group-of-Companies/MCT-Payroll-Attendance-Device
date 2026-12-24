@@ -31,7 +31,6 @@ public sealed record ActorContext(
     string Email,
     string Role,
     string Status,
-    long? HomeCompanyId,
     IReadOnlyList<AssignedCompanyInfo> AssignedCompanies,
     long? ActiveCompanyId)
 {

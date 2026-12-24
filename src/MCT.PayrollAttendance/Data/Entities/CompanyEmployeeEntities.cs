@@ -24,7 +24,6 @@ public class CompanyEntity
     public DateTimeOffset UpdatedAt { get; set; }
 
     public ICollection<EmployeeCompanyEntity> EmployeeCompanies { get; set; } = new List<EmployeeCompanyEntity>();
-    public ICollection<EmployeeEntity> Employees { get; set; } = new List<EmployeeEntity>();
     public ICollection<ShiftEntity> Shifts { get; set; } = new List<ShiftEntity>();
 }
 
@@ -51,13 +50,9 @@ public class EmployeeEntity
     [Column("employee_id")]
     public long EmployeeId { get; set; }
 
-    [Column("company_id")]
-    public long? CompanyId { get; set; }
-
-    /// <summary>Only regular employees with a company have one. It always belongs to that same company.</summary>
+    /// <summary>Optional shift assigned to this employee.</summary>
     [Column("shift_id")]
     public long? ShiftId { get; set; }
-
     [Required, MaxLength(50)]
     [Column("employee_code")]
     public string EmployeeCode { get; set; } = string.Empty;
@@ -94,15 +89,32 @@ public class EmployeeEntity
     [Column("last_login_at")]
     public DateTimeOffset? LastLoginAt { get; set; }
 
+    [Column("must_change_password")]
+    public bool MustChangePassword { get; set; }
+
+    [Column("temp_password_expires_at")]
+    public DateTimeOffset? TempPasswordExpiresAt { get; set; }
+
+    [Column("date_hired")]
+    public DateOnly DateHired { get; set; } = DateOnly.FromDateTime(DateTime.Today);
+
+    [Required, MaxLength(20)]
+    [Column("shift")]
+    public string Shift { get; set; } = "MORNING";
+
+    [Required, MaxLength(7)]
+    [Column("working_days", TypeName = "char(7)")]
+    public string WorkingDays { get; set; } = "0111110";
+
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }
 
     [Column("updated_at")]
     public DateTimeOffset UpdatedAt { get; set; }
 
-    public CompanyEntity? Company { get; set; }
-    public ShiftEntity? Shift { get; set; }
+    public ShiftEntity? AssignedShift { get; set; }
     public EmployeeSalaryEntity? Salary { get; set; }
+    public EmployeeBenefitsEntity? Benefits { get; set; }
     public ICollection<EmployeeCompanyEntity> EmployeeCompanies { get; set; } = new List<EmployeeCompanyEntity>();
     public ICollection<AuthSessionEntity> AuthSessions { get; set; } = new List<AuthSessionEntity>();
     public ICollection<EmployeeAllowanceEntity> Allowances { get; set; } = new List<EmployeeAllowanceEntity>();
@@ -127,6 +139,61 @@ public class EmployeeSalaryEntity
     /// <summary>The daily rate.</summary>
     [Column("basic_salary", TypeName = "numeric(15,2)")]
     public decimal BasicSalary { get; set; }
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; }
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public EmployeeEntity Employee { get; set; } = null!;
+}
+
+[Table("employee_benefits")]
+public class EmployeeBenefitsEntity
+{
+    [Key]
+    [Column("benefit_id")]
+    public long BenefitId { get; set; }
+
+    [Column("employee_id")]
+    public long EmployeeId { get; set; }
+
+    [Column("has_sss")]
+    public bool HasSss { get; set; }
+
+    [Column("sss_amount", TypeName = "numeric(15,2)")]
+    public decimal SssAmount { get; set; }
+
+    [Column("has_philhealth")]
+    public bool HasPhilHealth { get; set; }
+
+    [Column("philhealth_amount", TypeName = "numeric(15,2)")]
+    public decimal PhilHealthAmount { get; set; }
+
+    [Column("has_pagibig")]
+    public bool HasPagIbig { get; set; }
+
+    [Column("pagibig_amount", TypeName = "numeric(15,2)")]
+    public decimal PagIbigAmount { get; set; }
+
+    [Column("has_cash_bond")]
+    public bool HasCashBond { get; set; }
+
+    [Column("cash_bond_amount", TypeName = "numeric(15,2)")]
+    public decimal CashBondAmount { get; set; }
+
+    [Column("has_others")]
+    public bool HasOthers { get; set; }
+
+    [Column("others_amount", TypeName = "numeric(15,2)")]
+    public decimal OthersAmount { get; set; }
+
+    [Column("has_withholding_tax")]
+    public bool HasWithholdingTax { get; set; }
+
+    [Column("withholding_tax_amount", TypeName = "numeric(15,2)")]
+    public decimal WithholdingTaxAmount { get; set; }
 
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }

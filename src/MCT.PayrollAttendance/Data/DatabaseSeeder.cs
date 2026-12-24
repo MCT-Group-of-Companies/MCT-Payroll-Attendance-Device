@@ -60,24 +60,34 @@ public static class DatabaseSeeder
                 changed = true;
             }
 
-            if (existing.CompanyId.HasValue)
+            if (existing.EmployeeCompanies.Count == 0
+                && !await db.EmployeeCompanies.AnyAsync(ec => ec.EmployeeId == existing.EmployeeId, ct))
             {
-                long existingCompanyId = existing.CompanyId.Value;
-                bool hasCompanyLink = existing.EmployeeCompanies.Any(ec => ec.CompanyId == existingCompanyId)
-                    || await db.EmployeeCompanies.AnyAsync(
-                        ec => ec.EmployeeId == existing.EmployeeId && ec.CompanyId == existingCompanyId,
-                        ct);
+                var fallbackCompany = await db.Companies.FirstOrDefaultAsync(
+                    c => c.CompanyName.ToLower() == normalizedCompanyNameLower,
+                    ct);
 
-                if (!hasCompanyLink)
+                if (fallbackCompany is null)
                 {
-                    db.EmployeeCompanies.Add(new EmployeeCompanyEntity
+                    DateTimeOffset linkNow = DateTimeOffset.UtcNow;
+                    fallbackCompany = new CompanyEntity
                     {
-                        EmployeeId = existing.EmployeeId,
-                        CompanyId = existingCompanyId,
-                        CreatedAt = DateTimeOffset.UtcNow
-                    });
-                    changed = true;
+                        CompanyName = normalizedCompanyName,
+                        IsActive = true,
+                        CreatedAt = linkNow,
+                        UpdatedAt = linkNow
+                    };
+                    db.Companies.Add(fallbackCompany);
+                    await db.SaveChangesAsync(ct);
                 }
+
+                db.EmployeeCompanies.Add(new EmployeeCompanyEntity
+                {
+                    EmployeeId = existing.EmployeeId,
+                    CompanyId = fallbackCompany.CompanyId,
+                    CreatedAt = DateTimeOffset.UtcNow
+                });
+                changed = true;
             }
 
             if (changed)
@@ -110,7 +120,6 @@ public static class DatabaseSeeder
 
         var admin = new EmployeeEntity
         {
-            CompanyId = company.CompanyId,
             EmployeeCode = normalizedEmployeeCode,
             EmployeeName = fullName.Trim(),
             EmployeeEmail = normalizedEmail,
@@ -119,6 +128,9 @@ public static class DatabaseSeeder
             AuthUserId = authUserId,
             FailedLoginAttempts = 0,
             LockedUntil = null,
+            DateHired = DateOnly.FromDateTime(now.LocalDateTime),
+            Shift = "MORNING",
+            WorkingDays = "0111110",
             CreatedAt = now,
             UpdatedAt = now
         };

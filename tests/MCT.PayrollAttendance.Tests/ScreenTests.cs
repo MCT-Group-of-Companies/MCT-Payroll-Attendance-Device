@@ -111,7 +111,7 @@ public sealed class ScreenTests : PayrollTestBase
         ShowModal(new EditAttendanceModal(day16), "modal-edit-attendance");
         ShowModal(new EmployeeAttendanceModal(day16.Initials, day16.EmployeeName, day16.Company, day16.Role, day16.EmployeeId), "modal-attendance");
         ShowModal(new ViewDetailsModal(record), "modal-details");
-        ShowModal(new AddEmployeeModal("EMP-9", record, [(w.CompanyA, "Company A")], true, employees[0].ShiftId), "modal-employee");
+        ShowModal(new AddEmployeeModal("EMP-9", record, [new Data.Repositories.AssignedCompanyInfo(w.CompanyA, "Company A")], lockCompany: true), "modal-employee");
         ShowModal(new ShiftModal(null, ["Shift 1"]), "modal-shift");
 
         Assert.True(_runs.ApproveAsync(token, w.CompanyA, CutoffStart).GetAwaiter().GetResult().IsSuccess);
@@ -159,11 +159,8 @@ public sealed class ScreenTests : PayrollTestBase
                 PageShows(new EmployeeProfileHostControl(record, tab), $"admin-profile-{tab}");
             }
 
-            // An Admin has no active company, but still chooses a shift from the employee's own one.
-            using var modal = new AddEmployeeModal("EMP-9", record, [(w.CompanyB, "Company B"), (w.CompanyA, "Company A")]);
+            using var modal = new AddEmployeeModal("EMP-9", record, [new Data.Repositories.AssignedCompanyInfo(w.CompanyB, "Company B"), new Data.Repositories.AssignedCompanyInfo(w.CompanyA, "Company A")]);
             Paint(modal, "admin-modal-employee");
-            using var db = NewDb();
-            Assert.Equal(db.Shifts.Single(s => s.CompanyId == w.CompanyA).ShiftId, modal.SelectedShiftId);
         });
     }
 

@@ -108,7 +108,7 @@ public class ViewDetailsModal : BaseModalForm
         infoGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
 
         infoGrid.Controls.Add(CreateFieldBlock("Email address", string.IsNullOrWhiteSpace(employee.Email) ? "-" : employee.Email), 0, 0);
-        infoGrid.Controls.Add(CreateFieldBlock("Contact number", string.IsNullOrWhiteSpace(employee.Phone) ? "-" : employee.Phone), 1, 0);
+        infoGrid.Controls.Add(CreateFieldBlock("Shift", string.IsNullOrWhiteSpace(employee.Shift) ? "-" : $"{employee.Shift} Shift"), 1, 0);
         infoGrid.Controls.Add(CreateFieldBlock("Company", company.ToUpperInvariant()), 0, 1);
         infoGrid.Controls.Add(CreateFieldBlock("Daily rate", UiKit.Peso(employee.BasicSalary)), 1, 1);
         infoCard.Controls.Add(infoGrid);
@@ -212,7 +212,7 @@ public class ViewDetailsModal : BaseModalForm
         };
         lnkSeeAll.LinkClicked += (_, _) =>
         {
-            using var attModal = new EmployeeAttendanceModal(initials, name, company, employee.Position, employee.EmployeeId);
+            using var attModal = new EmployeeAttendanceModal(initials, name, company, $"{employee.Shift} Shift", employee.EmployeeId);
             attModal.ShowDialog(this);
         };
         attendanceCard.Controls.Add(attLeft);
@@ -247,7 +247,7 @@ public class ViewDetailsModal : BaseModalForm
         };
         btnAttendance.Click += (_, _) =>
         {
-            using var attModal = new EmployeeAttendanceModal(initials, name, company, employee.Position, employee.EmployeeId);
+            using var attModal = new EmployeeAttendanceModal(initials, name, company, $"{employee.Shift} Shift", employee.EmployeeId);
             attModal.ShowDialog(this);
         };
 

@@ -71,11 +71,16 @@ public sealed class CompanyShifts
         new(companyId, await db.Shifts.AsNoTracking().Where(s => s.CompanyId == companyId).ToListAsync(ct));
 
     public ShiftEntity Default =>
-        _shifts.FirstOrDefault(s => s.IsDefault)
+        DefaultOrNull
         ?? throw new InvalidOperationException($"Company {_companyId} has no default shift. Run the latest database update.");
+
+    public ShiftEntity? DefaultOrNull => _shifts.FirstOrDefault(s => s.IsDefault);
 
     public ShiftEntity? Find(long? shiftId) => _shifts.FirstOrDefault(s => s.ShiftId == shiftId);
 
     /// <summary>The employee's shift, or the company's default when none is set.</summary>
     public ShiftEntity For(long? shiftId) => Find(shiftId) ?? Default;
+
+    /// <summary>Same as <see cref="For"/>, returning null when the company has no shifts seeded yet.</summary>
+    public ShiftEntity? ForOrNull(long? shiftId) => Find(shiftId) ?? DefaultOrNull;
 }

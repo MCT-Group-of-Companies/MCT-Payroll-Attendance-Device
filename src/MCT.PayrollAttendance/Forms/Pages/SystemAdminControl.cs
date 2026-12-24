@@ -235,20 +235,40 @@ public class SystemAdminControl : UserControl, IRefreshablePage
             if (e.Record is UserRow row)
             {
                 bool isActive = string.Equals(row.Source.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase);
+                var items = new List<(string Text, Action Callback)>
+                {
+                    ("Edit / Assign Companies", () => _ = EditUserAsync(row.Source)),
+                    ("Reassign Companies", () => _ = ReassignUserCompaniesAsync(row.Source))
+                };
+                if (isActive && row.Source.MustChangePassword)
+                {
+                    items.Add(("Resend Credentials", () => _ = ResendUserCredentialsAsync(row.Source)));
+                }
+                items.Add((isActive ? "Deactivate Account" : "Reactivate Account", () => _ = ToggleUserActiveAsync(row.Source)));
+                items.Add(("Delete Account Permanently", () => _ = DeleteUserAsync(row.Source)));
+
                 PopupMenuHelper.Show(
                     _usersGrid,
                     new Point(e.Rect.Left, e.Rect.Bottom),
-                    ("Edit / Assign Companies", () => _ = EditUserAsync(row.Source)),
-                    (isActive ? "Deactivate Account" : "Reactivate Account", () => _ = ToggleUserActiveAsync(row.Source)),
-                    ("Delete Account Permanently", () => _ = DeleteUserAsync(row.Source)));
+                    items.ToArray());
             }
         };
         _usersGrid.CellDoubleClick += (_, e) =>
         {
             if (e.Record is UserRow row && e.Column?.Key != "Action")
             {
-                using var summaryModal = new UserAccountCreatedModal(row.Source);
-                summaryModal.ShowDialog(FindForm());
+                string companies = row.Source.AssignedCompanies.Count > 0
+                    ? string.Join(", ", row.Source.AssignedCompanies.Select(c => c.CompanyName))
+                    : "None assigned";
+                RowSummaryModal.Show(
+                    FindForm(),
+                    "User Account Summary",
+                    row.Source.Role,
+                    ("Employee Code", row.Source.EmployeeCode),
+                    ("Full Name", row.Source.FullName),
+                    ("Email", row.Source.Email),
+                    ("Status", row.Source.Status),
+                    ("Companies", companies));
             }
         };
         tabUsers.Controls.Add(_usersGrid);
@@ -265,11 +285,11 @@ public class SystemAdminControl : UserControl, IRefreshablePage
         };
 
         _cboAuditModule = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 135, Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular) };
-        _cboAuditModule.Items.AddRange(["All Modules", "AUTH", "AUTHZ", "COMPANY", "USER", "EMPLOYEE", "ATTENDANCE", "PAYROLL", "PAYSLIP"]);
+        _cboAuditModule.Items.AddRange(["All Modules", "AUTH", "AUTHZ", "COMPANY", "USER", "EMPLOYEE", "ATTENDANCE", "DEDUCTION", "PAYROLL", "PAYROLL_CONFIG", "PAYSLIP"]);
         _cboAuditModule.SelectedIndex = 0;
 
         _cboAuditAction = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 155, Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular) };
-        _cboAuditAction.Items.AddRange(["All Actions", "CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "REASSIGN", "DELETE", "IMPORT", "GENERATE_PAYROLL", "DOWNLOAD_PAYSLIP", "ACCESS_DENIED", "LOGIN_SUCCESS", "LOGIN_FAILED"]);
+        _cboAuditAction.Items.AddRange(["All Actions", "CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "REASSIGN", "DELETE", "RESET", "IMPORT", "GENERATE_PAYROLL", "DOWNLOAD_PAYSLIP", "ACCESS_DENIED", "LOGIN_SUCCESS", "LOGIN_FAILED"]);
         _cboAuditAction.SelectedIndex = 0;
 
         _cboAuditCompany = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160, Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular) };
@@ -407,73 +427,96 @@ public class SystemAdminControl : UserControl, IRefreshablePage
 
     private async Task LoadUsersAsync()
     {
-        var result = await AppServices.Users.ListAsync(AppSession.SessionToken);
-        if (AppServices.HandleAuthorizationFailure(result, FindForm()))
+        try
         {
-            return;
-        }
+            var result = await AppServices.Users.ListAsync(AppSession.SessionToken);
+            if (AppServices.HandleAuthorizationFailure(result, FindForm()))
+            {
+                return;
+            }
 
-        _users = result.Data ?? [];
-        _cardUsers.Value = _users.Count.ToString();
-        _cardSupervisors.Value = _users.Count(u => u.Role == "SUPERVISOR" && u.Status == "ACTIVE").ToString();
+            _users = result.Data ?? [];
+            _cardUsers.Value = _users.Count.ToString();
+            _cardSupervisors.Value = _users.Count(u => u.Role == "SUPERVISOR" && u.Status == "ACTIVE").ToString();
 
-        _usersGrid.DataSource = _users.Select(u => new UserRow
-        {
-            Source = u,
-            Code = u.EmployeeCode,
-            Account = $"{u.FullName} ({u.Email})",
-            Role = MctTableHelper.CreateStatusTag(u.Role == "ADMIN" ? "Admin" : "Supervisor"),
-            Companies = u.Role == "ADMIN"
-                ? "All Companies (Global)"
-                : (u.AssignedCompanies.Count == 0
+            _usersGrid.DataSource = _users.Select(u => new UserRow
+            {
+                Source = u,
+                Code = u.EmployeeCode,
+                Account = $"{u.FullName} ({u.Email})",
+                Role = MctTableHelper.CreateStatusTag(u.Role == "ADMIN" ? "Admin" : "Supervisor"),
+                Companies = u.AssignedCompanies.Count == 0
                     ? "None assigned"
-                    : string.Join(", ", u.AssignedCompanies.Select(c => c.CompanyName))),
-            Status = MctTableHelper.CreateStatusTag(u.Status == "ACTIVE" ? "Active" : "Inactive"),
-            Action = new AntdUI.CellLink("manage", "Manage")
-        }).ToList();
+                    : string.Join(", ", u.AssignedCompanies.Select(c => c.CompanyName)),
+                Status = MctTableHelper.CreateStatusTag(
+                    u.Status == "ACTIVE"
+                        ? (u.MustChangePassword ? "Pending Setup" : "Active")
+                        : "Inactive"),
+                Action = new AntdUI.CellLink("manage", "Manage")
+            }).ToList();
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or DbUpdateException)
+        {
+            ShowTransientDatabaseError("load user accounts");
+        }
+        catch (Exception)
+        {
+            ShowFriendlyError("Unable to load user accounts right now. Please try again.");
+        }
     }
 
     private async Task LoadAuditLogsAsync()
     {
-        string? mod = _cboAuditModule.SelectedIndex > 0 ? _cboAuditModule.SelectedItem?.ToString() : null;
-        string? act = _cboAuditAction.SelectedIndex > 0 ? _cboAuditAction.SelectedItem?.ToString() : null;
-        long? companyId = null;
-        if (_cboAuditCompany.SelectedIndex > 0)
+        try
         {
-            string? selectedName = _cboAuditCompany.SelectedItem?.ToString();
-            companyId = _companies.FirstOrDefault(c => c.CompanyName == selectedName)?.CompanyId;
+            string? mod = _cboAuditModule.SelectedIndex > 0 ? _cboAuditModule.SelectedItem?.ToString() : null;
+            string? act = _cboAuditAction.SelectedIndex > 0 ? _cboAuditAction.SelectedItem?.ToString() : null;
+            long? companyId = null;
+            if (_cboAuditCompany.SelectedIndex > 0)
+            {
+                string? selectedName = _cboAuditCompany.SelectedItem?.ToString();
+                companyId = _companies.FirstOrDefault(c => c.CompanyName == selectedName)?.CompanyId;
+            }
+
+            DateTimeOffset? fromUtc = _dtAuditFrom.Checked
+                ? new DateTimeOffset(_dtAuditFrom.Value.Date, TimeSpan.Zero)
+                : null;
+            DateTimeOffset? toUtc = _dtAuditTo.Checked
+                ? new DateTimeOffset(_dtAuditTo.Value.Date.AddDays(1).AddTicks(-1), TimeSpan.Zero)
+                : null;
+
+            var result = await AppServices.AuditLogs.QueryAsync(
+                AppSession.SessionToken,
+                new AuditLogQueryFilter(mod, act, companyId, fromUtc, toUtc, _auditPage, AuditPageSize));
+
+            if (AppServices.HandleAuthorizationFailure(result, FindForm()) || result.Data is null)
+            {
+                return;
+            }
+
+            _cardAuditEvents.Value = result.Data.TotalCount.ToString("N0");
+
+            _auditGrid.DataSource = result.Data.Items.Select(a => new AuditRow
+            {
+                Timestamp = a.CreatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss"),
+                Actor = a.ActorName,
+                Company = a.CompanyName,
+                Module = a.Module,
+                Action = a.Action,
+                Target = a.RecordId.HasValue ? $"{a.TableName} #{a.RecordId}" : a.TableName,
+                Details = a.NewValues ?? a.OldValues ?? "-"
+            }).ToList();
+
+            _auditPagination.SetPageInfo(result.Data.Items.Count, result.Data.TotalCount, result.Data.Page, result.Data.TotalPages);
         }
-
-        DateTimeOffset? fromUtc = _dtAuditFrom.Checked
-            ? new DateTimeOffset(_dtAuditFrom.Value.Date, TimeSpan.Zero)
-            : null;
-        DateTimeOffset? toUtc = _dtAuditTo.Checked
-            ? new DateTimeOffset(_dtAuditTo.Value.Date.AddDays(1).AddTicks(-1), TimeSpan.Zero)
-            : null;
-
-        var result = await AppServices.AuditLogs.QueryAsync(
-            AppSession.SessionToken,
-            new AuditLogQueryFilter(mod, act, companyId, fromUtc, toUtc, _auditPage, AuditPageSize));
-
-        if (AppServices.HandleAuthorizationFailure(result, FindForm()) || result.Data is null)
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or DbUpdateException)
         {
-            return;
+            ShowTransientDatabaseError("load audit logs");
         }
-
-        _cardAuditEvents.Value = result.Data.TotalCount.ToString("N0");
-
-        _auditGrid.DataSource = result.Data.Items.Select(a => new AuditRow
+        catch (Exception)
         {
-            Timestamp = a.CreatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss"),
-            Actor = a.ActorName,
-            Company = a.CompanyName,
-            Module = a.Module,
-            Action = a.Action,
-            Target = a.RecordId.HasValue ? $"{a.TableName} #{a.RecordId}" : a.TableName,
-            Details = a.NewValues ?? a.OldValues ?? "-"
-        }).ToList();
-
-        _auditPagination.SetPageInfo(result.Data.Items.Count, result.Data.TotalCount, result.Data.Page, result.Data.TotalPages);
+            ShowFriendlyError("Unable to load audit logs right now. Please try again.");
+        }
     }
 
     private async Task CreateCompanyAsync()
@@ -592,47 +635,96 @@ public class SystemAdminControl : UserControl, IRefreshablePage
     private async Task CreateUserAsync()
     {
         var activeCompanies = _companies.Where(c => c.IsActive).ToList();
-        using var modal = new UserAccountEditorModal(activeCompanies);
-        if (modal.ShowDialog(FindForm()) != DialogResult.OK) return;
+        using var modal = new UserAccountEditorModal(
+            activeCompanies,
+            onCreateAsync: request => AppServices.Users.CreateAsync(AppSession.SessionToken, request));
 
-        var result = await AppServices.Users.CreateAsync(
-            AppSession.SessionToken,
-            new CreateUserRequest(
-                modal.EmployeeCodeValue,
-                modal.FullNameValue,
-                modal.EmailValue,
-                modal.RoleValue,
-                modal.PasswordValue ?? string.Empty,
-                modal.SelectedCompanyIds,
-                modal.IsActiveValue));
-
-        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        DialogResult dialogResult = modal.ShowDialog(FindForm());
+        if (dialogResult == DialogResult.Abort && modal.LastResult is not null)
         {
-            if (result.Data is { } created)
-            {
-                using var summaryModal = new UserAccountCreatedModal(created);
-                summaryModal.ShowDialog(FindForm());
-            }
+            AppServices.HandleAuthorizationFailure(modal.LastResult, FindForm());
+            return;
+        }
+
+        if (dialogResult != DialogResult.OK)
+        {
+            return;
+        }
+
+        if (modal.SavedUser is { } createdUser)
+        {
+            using var successModal = new UserCreatedSuccessModal(createdUser);
+            successModal.ShowDialog(FindForm());
+        }
+
+        try
+        {
             await RefreshAllAsync();
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or DbUpdateException)
+        {
+            ShowFriendlyError("The user account was created, but refreshing the list encountered a temporary database issue.");
+        }
+        catch (Exception)
+        {
+            ShowFriendlyError("The user account was created, but the list could not be refreshed right now.");
         }
     }
 
     private async Task EditUserAsync(UserAccountDto user)
     {
         var activeCompanies = _companies.Where(c => c.IsActive).ToList();
-        using var modal = new UserAccountEditorModal(activeCompanies, user);
-        if (modal.ShowDialog(FindForm()) != DialogResult.OK) return;
+        using var modal = new UserAccountEditorModal(
+            activeCompanies,
+            user,
+            onUpdateAsync: request => AppServices.Users.UpdateAsync(AppSession.SessionToken, user.EmployeeId, request));
 
-        var result = await AppServices.Users.UpdateAsync(
+        DialogResult dialogResult = modal.ShowDialog(FindForm());
+        if (dialogResult == DialogResult.Abort && modal.LastResult is not null)
+        {
+            AppServices.HandleAuthorizationFailure(modal.LastResult, FindForm());
+            return;
+        }
+
+        if (dialogResult != DialogResult.OK)
+        {
+            return;
+        }
+
+        try
+        {
+            await RefreshAllAsync();
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or DbUpdateException)
+        {
+            ShowTransientDatabaseError("refresh the user list");
+        }
+        catch (Exception)
+        {
+            ShowFriendlyError("Changes were saved, but the list could not be refreshed right now.");
+        }
+    }
+
+    private async Task ReassignUserCompaniesAsync(UserAccountDto user)
+    {
+        var activeCompanies = _companies.Where(c => c.IsActive).ToList();
+        if (activeCompanies.Count == 0)
+        {
+            ShowFriendlyError("No active companies exist to reassign this user.");
+            return;
+        }
+
+        using var modal = new ReassignEmployeeCompanyModal(user, activeCompanies);
+        if (modal.ShowDialog(FindForm()) != DialogResult.OK)
+        {
+            return;
+        }
+
+        var result = await AppServices.Employees.ReassignCompanyAsync(
             AppSession.SessionToken,
             user.EmployeeId,
-            new UpdateUserRequest(
-                modal.FullNameValue,
-                modal.EmailValue,
-                modal.RoleValue,
-                modal.PasswordValue,
-                modal.SelectedCompanyIds,
-                modal.IsActiveValue));
+            modal.SelectedCompanyIds,
+            modal.KeepInactive);
 
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
@@ -646,6 +738,31 @@ public class SystemAdminControl : UserControl, IRefreshablePage
         var result = await AppServices.Users.SetActiveAsync(AppSession.SessionToken, user.EmployeeId, nextActive);
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
+            await RefreshAllAsync();
+        }
+    }
+
+    private async Task ResendUserCredentialsAsync(UserAccountDto user)
+    {
+        if (!ConfirmModal.Show(
+            FindForm(),
+            "Resend Temporary Credentials",
+            $"Generate a new 72-hour temporary password and email it to {user.FullName} ({user.Email})?",
+            confirmText: "Resend Credentials",
+            isDestructive: false))
+        {
+            return;
+        }
+
+        var result = await AppServices.Users.ResendTemporaryCredentialsAsync(AppSession.SessionToken, user.EmployeeId);
+        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        {
+            MessageBox.Show(
+                FindForm(),
+                $"Fresh 72-hour temporary credentials were sent to {user.Email}.",
+                "Credentials Sent",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
             await RefreshAllAsync();
         }
     }

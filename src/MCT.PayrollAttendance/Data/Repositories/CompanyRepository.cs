@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Services.Admin;
@@ -26,6 +27,10 @@ public interface ICompanyRepository
 
     Task EnableCascadeDeleteAsync(PayrollDbContext db, CancellationToken ct = default);
 
+    Task<List<EmployeeEntity>> GetActiveAdminsForUpdateAsync(
+        PayrollDbContext db,
+        CancellationToken ct = default);
+
     Task<List<long>> GetActiveEmployeeIdsAsync(
         PayrollDbContext db,
         long companyId,
@@ -41,6 +46,9 @@ public interface ICompanyRepository
         long companyId,
         bool clearCompanyId,
         DateTimeOffset now,
+        long? actorEmployeeId = null,
+        string? companyName = null,
+        string? reason = null,
         CancellationToken ct = default);
 
     Task<int> InactivateEmployeesByIdsAsync(
@@ -48,6 +56,10 @@ public interface ICompanyRepository
         IReadOnlyCollection<long> employeeIds,
         bool clearCompanyId,
         DateTimeOffset now,
+        long? actorEmployeeId = null,
+        long? sourceCompanyId = null,
+        string? sourceCompanyName = null,
+        string? reason = null,
         CancellationToken ct = default);
 
     Task<int> ReassignOrInactivateSupervisorsAsync(
@@ -56,6 +68,9 @@ public interface ICompanyRepository
         IReadOnlyCollection<long>? candidateSupervisorIds,
         bool clearCompanyIdOnInactivate,
         DateTimeOffset now,
+        long? actorEmployeeId = null,
+        string? lostCompanyName = null,
+        string? reason = null,
         CancellationToken ct = default);
 
     void Add(PayrollDbContext db, CompanyEntity entity);
@@ -95,7 +110,7 @@ public sealed class CompanyRepository : ICompanyRepository
                 c.CompanyId,
                 c.CompanyName,
                 c.IsActive,
-                c.Employees.Count(e => e.Role == AuthRepository.RoleEmployee && e.Status == "ACTIVE"),
+                c.EmployeeCompanies.Count(ec => ec.Employee.Role == AuthRepository.RoleEmployee && ec.Employee.Status == "ACTIVE"),
                 c.EmployeeCompanies.Count(ec => ec.Employee.Role == AuthRepository.RoleSupervisor && ec.Employee.Status == "ACTIVE"),
                 c.CreatedAt,
                 c.UpdatedAt))
@@ -145,7 +160,7 @@ public sealed class CompanyRepository : ICompanyRepository
                 c.CompanyId,
                 c.CompanyName,
                 c.IsActive,
-                c.Employees.Count(e => e.Role == AuthRepository.RoleEmployee && e.Status == "ACTIVE"),
+                c.EmployeeCompanies.Count(ec => ec.Employee.Role == AuthRepository.RoleEmployee && ec.Employee.Status == "ACTIVE"),
                 c.EmployeeCompanies.Count(ec => ec.Employee.Role == AuthRepository.RoleSupervisor && ec.Employee.Status == "ACTIVE"),
                 c.CreatedAt,
                 c.UpdatedAt))
@@ -160,6 +175,35 @@ public sealed class CompanyRepository : ICompanyRepository
         }
     }
 
+    public async Task<List<EmployeeEntity>> GetActiveAdminsForUpdateAsync(
+        PayrollDbContext db,
+        CancellationToken ct = default)
+    {
+        if (db.Database.IsNpgsql())
+        {
+            var admins = await db.Employees
+                .FromSqlRaw("SELECT * FROM employees WHERE role = 'ADMIN' AND status = 'ACTIVE' FOR UPDATE")
+                .ToListAsync(ct);
+
+            foreach (var admin in admins)
+            {
+                await db.Entry(admin)
+                    .Collection(e => e.EmployeeCompanies)
+                    .Query()
+                    .Include(ec => ec.Company)
+                    .LoadAsync(ct);
+            }
+
+            return admins;
+        }
+
+        return await db.Employees
+            .Include(e => e.EmployeeCompanies)
+                .ThenInclude(ec => ec.Company)
+            .Where(e => e.Role == AuthRepository.RoleAdmin && e.Status == "ACTIVE")
+            .ToListAsync(ct);
+    }
+
     public Task<List<long>> GetActiveEmployeeIdsAsync(
         PayrollDbContext db,
         long companyId,
@@ -168,7 +212,8 @@ public sealed class CompanyRepository : ICompanyRepository
         return db.Employees
             .Where(e => e.Role == AuthRepository.RoleEmployee
                         && e.Status == "ACTIVE"
-                        && e.CompanyId == companyId)
+                        && e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId)
+                        && !e.EmployeeCompanies.Any(ec => ec.CompanyId != companyId && ec.Company.IsActive))
             .Select(e => e.EmployeeId)
             .ToListAsync(ct);
     }
@@ -192,26 +237,58 @@ public sealed class CompanyRepository : ICompanyRepository
         long companyId,
         bool clearCompanyId,
         DateTimeOffset now,
+        long? actorEmployeeId = null,
+        string? companyName = null,
+        string? reason = null,
         CancellationToken ct = default)
     {
         var activeEmployees = await db.Employees
+            .Include(e => e.EmployeeCompanies)
+                .ThenInclude(ec => ec.Company)
             .Where(e => e.Role == AuthRepository.RoleEmployee
                         && e.Status == "ACTIVE"
-                        && e.CompanyId == companyId)
+                        && e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
             .ToListAsync(ct);
 
+        int inactivated = 0;
         foreach (var emp in activeEmployees)
         {
-            emp.Status = "INACTIVE";
-            if (clearCompanyId)
+            bool hasRemainingActive = emp.EmployeeCompanies
+                .Any(ec => ec.Company is not null && ec.Company.IsActive && ec.CompanyId != companyId);
+            if (hasRemainingActive)
             {
-                emp.CompanyId = null;
-                emp.ShiftId = null;
+                continue;
             }
+
+            string oldStatus = emp.Status;
+            emp.Status = "INACTIVE";
             emp.UpdatedAt = now;
+            inactivated++;
+
+            if (actorEmployeeId.HasValue)
+            {
+                db.AuditLogs.Add(new AuditLogEntity
+                {
+                    EmployeeId = actorEmployeeId.Value,
+                    CompanyId = clearCompanyId ? null : companyId,
+                    Module = "EMPLOYEE",
+                    Action = "DEACTIVATE",
+                    TableName = "employees",
+                    RecordId = emp.EmployeeId,
+                    OldValues = JsonSerializer.Serialize(new { status = oldStatus }),
+                    NewValues = JsonSerializer.Serialize(new
+                    {
+                        status = emp.Status,
+                        reason = reason ?? "company_deactivated",
+                        source_company_id = companyId,
+                        source_company_name = companyName
+                    }),
+                    CreatedAt = now
+                });
+            }
         }
 
-        return activeEmployees.Count;
+        return inactivated;
     }
 
     public async Task<int> InactivateEmployeesByIdsAsync(
@@ -219,6 +296,10 @@ public sealed class CompanyRepository : ICompanyRepository
         IReadOnlyCollection<long> employeeIds,
         bool clearCompanyId,
         DateTimeOffset now,
+        long? actorEmployeeId = null,
+        long? sourceCompanyId = null,
+        string? sourceCompanyName = null,
+        string? reason = null,
         CancellationToken ct = default)
     {
         if (employeeIds.Count == 0)
@@ -232,13 +313,35 @@ public sealed class CompanyRepository : ICompanyRepository
 
         foreach (var emp in employeesToInactivate)
         {
+            string oldStatus = emp.Status;
             emp.Status = "INACTIVE";
             if (clearCompanyId)
             {
-                emp.CompanyId = null;
                 emp.ShiftId = null;
             }
             emp.UpdatedAt = now;
+
+            if (actorEmployeeId.HasValue)
+            {
+                db.AuditLogs.Add(new AuditLogEntity
+                {
+                    EmployeeId = actorEmployeeId.Value,
+                    CompanyId = clearCompanyId ? null : sourceCompanyId,
+                    Module = "EMPLOYEE",
+                    Action = "DEACTIVATE",
+                    TableName = "employees",
+                    RecordId = emp.EmployeeId,
+                    OldValues = JsonSerializer.Serialize(new { status = oldStatus }),
+                    NewValues = JsonSerializer.Serialize(new
+                    {
+                        status = emp.Status,
+                        reason = reason ?? "company_deleted",
+                        source_company_id = sourceCompanyId,
+                        source_company_name = sourceCompanyName
+                    }),
+                    CreatedAt = now
+                });
+            }
         }
 
         return employeesToInactivate.Count;
@@ -250,6 +353,9 @@ public sealed class CompanyRepository : ICompanyRepository
         IReadOnlyCollection<long>? candidateSupervisorIds,
         bool clearCompanyIdOnInactivate,
         DateTimeOffset now,
+        long? actorEmployeeId = null,
+        string? lostCompanyName = null,
+        string? reason = null,
         CancellationToken ct = default)
     {
         List<EmployeeEntity> supervisors;
@@ -287,11 +393,8 @@ public sealed class CompanyRepository : ICompanyRepository
 
             if (remainingActiveCompanies.Count == 0)
             {
+                string oldStatus = supervisor.Status;
                 supervisor.Status = "INACTIVE";
-                if (clearCompanyIdOnInactivate)
-                {
-                    supervisor.CompanyId = null;
-                }
                 supervisor.UpdatedAt = now;
                 inactivatedSupervisors++;
 
@@ -303,11 +406,28 @@ public sealed class CompanyRepository : ICompanyRepository
                 {
                     session.RevokedAt = now;
                 }
-            }
-            else if (supervisor.CompanyId == lostCompanyId || supervisor.CompanyId is null)
-            {
-                supervisor.CompanyId = remainingActiveCompanies[0].CompanyId;
-                supervisor.UpdatedAt = now;
+
+                if (actorEmployeeId.HasValue)
+                {
+                    db.AuditLogs.Add(new AuditLogEntity
+                    {
+                        EmployeeId = actorEmployeeId.Value,
+                        CompanyId = clearCompanyIdOnInactivate ? null : lostCompanyId,
+                        Module = "USER",
+                        Action = "DEACTIVATE",
+                        TableName = "employees",
+                        RecordId = supervisor.EmployeeId,
+                        OldValues = JsonSerializer.Serialize(new { status = oldStatus }),
+                        NewValues = JsonSerializer.Serialize(new
+                        {
+                            status = supervisor.Status,
+                            reason = reason ?? (clearCompanyIdOnInactivate ? "company_deleted" : "company_deactivated"),
+                            source_company_id = lostCompanyId,
+                            source_company_name = lostCompanyName
+                        }),
+                        CreatedAt = now
+                    });
+                }
             }
         }
 
@@ -321,7 +441,7 @@ public sealed class CompanyRepository : ICompanyRepository
         await db.Payrolls.Where(p => p.CompanyId == companyId).ExecuteDeleteAsync(ct);
 
         // The company's shifts are deleted with it, so nobody may still point to one.
-        await db.Employees.Where(e => e.CompanyId == companyId && e.ShiftId != null)
+        await db.Employees.Where(e => e.ShiftId != null && db.Shifts.Any(s => s.ShiftId == e.ShiftId && s.CompanyId == companyId))
             .ExecuteUpdateAsync(e => e.SetProperty(x => x.ShiftId, (long?)null), ct);
         IQueryable<long> ownedItemTypes = db.PayrollItemTypes
             .Where(t => t.CompanyId == companyId)

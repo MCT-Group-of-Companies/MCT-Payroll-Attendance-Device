@@ -429,7 +429,7 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
             {
                 int found = await db.Employees.CountAsync(
                     e => employeeIds.Contains(e.EmployeeId)
-                        && e.CompanyId == companyId
+                        && e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId)
                         && e.Role == AuthRepository.RoleEmployee,
                     ct);
                 if (found != employeeIds.Count)
@@ -951,7 +951,7 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
             .Include(d => d.FirstDeductionPeriod)
             .Include(d => d.Schedules)
                 .ThenInclude(s => s.PayrollPeriod)
-            .Where(d => d.Status == "ACTIVE" && d.Employee.CompanyId == companyId)
+            .Where(d => d.Status == "ACTIVE" && d.Employee.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
             .OrderBy(d => d.DeductionId)
             .ToListAsync(ct);
 

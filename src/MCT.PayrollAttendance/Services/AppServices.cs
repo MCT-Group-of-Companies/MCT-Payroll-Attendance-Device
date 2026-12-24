@@ -18,13 +18,16 @@ namespace MCT.PayrollAttendance.Services;
 public static class AppServices
 {
     public static IAuthorizationService Authorization { get; private set; } = new AuthorizationService();
+    public static IEmailService Email { get; private set; } = new SupabaseEmailService();
     public static ICompanyService Companies { get; private set; } = new CompanyService(Authorization);
-    public static IUserAccountService Users { get; private set; } = new UserAccountService(Authorization);
-    public static IEmployeeService Employees { get; private set; } = new EmployeeService(Authorization);
+    public static IUserAccountService Users { get; private set; } = new UserAccountService(Authorization, emailService: Email);
+    public static IEmployeeService Employees { get; private set; } = new EmployeeService(
+        Authorization,
+        supabaseAuthClient: new SupabaseAuthClient(),
+        accessTokenProvider: () => AppSession.SupabaseAccessToken);
     public static IAuditLogQueryService AuditLogs { get; private set; } = new AuditLogQueryService(Authorization);
     public static IAttendanceImportService Attendance { get; private set; } = new AttendanceImportService(Authorization);
     public static IOperationalAuditService Operations { get; private set; } = new OperationalAuditService(Authorization);
-    public static IEmailService Email { get; private set; } = new SupabaseEmailService();
 
     public static IPayrollConfigurationService Configuration { get; private set; } = new PayrollConfigurationService(Authorization);
     public static IPayrollComputationService PayrollComputation { get; private set; } = new PayrollComputationService(Configuration, Employees, Attendance);
@@ -40,14 +43,22 @@ public static class AppServices
     {
         var auditRepo = new AuditLogRepository(contextFactory);
         var companyRepo = new CompanyRepository(contextFactory);
+        var employeeRepo = new EmployeeRepository(contextFactory);
         Authorization = new AuthorizationService(contextFactory, auditRepo, timeProvider);
+        Email = new SupabaseEmailService();
         Companies = new CompanyService(Authorization, contextFactory, timeProvider, companyRepo);
-        Users = new UserAccountService(Authorization, contextFactory, timeProvider);
-        Employees = new EmployeeService(Authorization, contextFactory, auditRepo, timeProvider);
+        Users = new UserAccountService(Authorization, contextFactory, timeProvider, emailService: Email);
+        Employees = new EmployeeService(
+            Authorization,
+            contextFactory,
+            auditRepo,
+            timeProvider,
+            supabaseAuthClient: new SupabaseAuthClient(),
+            accessTokenProvider: () => AppSession.SupabaseAccessToken,
+            employeeRepository: employeeRepo);
         AuditLogs = new AuditLogQueryService(Authorization, contextFactory);
         Attendance = new AttendanceImportService(Authorization, contextFactory, timeProvider);
         Operations = new OperationalAuditService(Authorization, auditRepo, timeProvider);
-        Email = new SupabaseEmailService();
         Configuration = new PayrollConfigurationService(Authorization, contextFactory, timeProvider);
         PayrollComputation = new PayrollComputationService(Configuration, Employees, Attendance);
         PayrollRuns = new PayrollRunService(Authorization, PayrollComputation, contextFactory, timeProvider);

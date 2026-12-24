@@ -63,7 +63,6 @@ public sealed class CompanyManagementTests : IDisposable
         DateTimeOffset now = _clock.GetUtcNow();
         Guid authId = _supabaseAuth.Register(email, "Pass1234!");
 
-        long? primaryCompanyId = companyIds.Length > 0 ? companyIds[0] : null;
         await using (var db = CreateContext())
         {
             var user = new EmployeeEntity
@@ -74,7 +73,6 @@ public sealed class CompanyManagementTests : IDisposable
                 AuthUserId = authId,
                 Role = role,
                 Status = "ACTIVE",
-                CompanyId = primaryCompanyId,
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -261,7 +259,6 @@ public sealed class CompanyManagementTests : IDisposable
                 EmployeeName = "Active In A",
                 Role = AuthRepository.RoleEmployee,
                 Status = "ACTIVE",
-                CompanyId = companyA.CompanyId,
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -271,7 +268,6 @@ public sealed class CompanyManagementTests : IDisposable
                 EmployeeName = "Unassigned Active",
                 Role = AuthRepository.RoleEmployee,
                 Status = "ACTIVE",
-                CompanyId = null,
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -281,7 +277,6 @@ public sealed class CompanyManagementTests : IDisposable
                 EmployeeName = "Resigned In A",
                 Role = AuthRepository.RoleEmployee,
                 Status = "RESIGNED",
-                CompanyId = companyA.CompanyId,
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -290,6 +285,11 @@ public sealed class CompanyManagementTests : IDisposable
             empInAId = empInA.EmployeeId;
             empNullCompanyId = empNull.EmployeeId;
             empResignedInAId = empResigned.EmployeeId;
+
+            db.EmployeeCompanies.AddRange(
+                new EmployeeCompanyEntity { EmployeeId = empInAId, CompanyId = companyA.CompanyId, CreatedAt = now },
+                new EmployeeCompanyEntity { EmployeeId = empResignedInAId, CompanyId = companyA.CompanyId, CreatedAt = now });
+            await db.SaveChangesAsync();
         }
 
         // Idempotent no-op when already active
@@ -313,11 +313,10 @@ public sealed class CompanyManagementTests : IDisposable
             var multiSupEntity = await db.Employees.FindAsync(multiSup.EmployeeId);
 
             Assert.Equal("INACTIVE", empInA!.Status);
-            Assert.Equal("ACTIVE", empNull!.Status); // Bug fix: CompanyId == null must not be inactivated
+            Assert.Equal("ACTIVE", empNull!.Status); // Unlinked active employee must not be inactivated
             Assert.Equal("RESIGNED", empResigned!.Status);
             Assert.Equal("INACTIVE", singleSupEntity!.Status);
             Assert.Equal("ACTIVE", multiSupEntity!.Status);
-            Assert.Equal(companyB.CompanyId, multiSupEntity.CompanyId);
 
             Assert.All(
                 await db.AuthSessions.Where(s => s.EmployeeId == singleSup.EmployeeId).ToListAsync(),
@@ -346,6 +345,12 @@ public sealed class CompanyManagementTests : IDisposable
 
             Assert.True(await db.AuditLogs.AnyAsync(a => a.Module == CompanyService.AuditModuleCompany && a.Action == "DEACTIVATE"));
             Assert.True(await db.AuditLogs.AnyAsync(a => a.Module == CompanyService.AuditModuleCompany && a.Action == "REACTIVATE"));
+
+            // Cascaded employee and supervisor changes must also be recorded in AuditLogs
+            Assert.True(await db.AuditLogs.AnyAsync(a => a.Module == "EMPLOYEE" && a.Action == "DEACTIVATE" && a.RecordId == empInAId));
+            Assert.False(await db.AuditLogs.AnyAsync(a => a.Module == "EMPLOYEE" && a.Action == "DEACTIVATE" && a.RecordId == empNullCompanyId));
+            Assert.False(await db.AuditLogs.AnyAsync(a => a.Module == "EMPLOYEE" && a.Action == "DEACTIVATE" && a.RecordId == empResignedInAId));
+            Assert.True(await db.AuditLogs.AnyAsync(a => a.Module == "USER" && a.Action == "DEACTIVATE" && a.RecordId == singleSup.EmployeeId));
         }
     }
 
@@ -371,13 +376,14 @@ public sealed class CompanyManagementTests : IDisposable
                 EmployeeName = "Emp Delete",
                 Role = AuthRepository.RoleEmployee,
                 Status = "ACTIVE",
-                CompanyId = companyA.CompanyId,
                 CreatedAt = now,
                 UpdatedAt = now
             };
             db.Employees.Add(emp);
             await db.SaveChangesAsync();
             empId = emp.EmployeeId;
+            db.EmployeeCompanies.Add(new EmployeeCompanyEntity { EmployeeId = empId, CompanyId = companyA.CompanyId, CreatedAt = now });
+            await db.SaveChangesAsync();
         }
 
         var res = await _companyService.DeleteAsync(adminToken, companyA.CompanyId);
@@ -391,15 +397,12 @@ public sealed class CompanyManagementTests : IDisposable
 
             var emp = await db.Employees.FindAsync(empId);
             Assert.Equal("INACTIVE", emp!.Status);
-            Assert.Null(emp.CompanyId);
 
             var singleSupEntity = await db.Employees.FindAsync(singleSup.EmployeeId);
             Assert.Equal("INACTIVE", singleSupEntity!.Status);
-            Assert.Null(singleSupEntity.CompanyId);
 
             var multiSupEntity = await db.Employees.FindAsync(multiSup.EmployeeId);
             Assert.Equal("ACTIVE", multiSupEntity!.Status);
-            Assert.Equal(companyB.CompanyId, multiSupEntity.CompanyId);
 
             var audit = await db.AuditLogs.SingleAsync(a => a.Module == CompanyService.AuditModuleCompany && a.Action == "DELETE");
             Assert.Null(audit.CompanyId);
@@ -408,6 +411,13 @@ public sealed class CompanyManagementTests : IDisposable
             using var doc = JsonDocument.Parse(audit.NewValues!);
             Assert.Equal(1, doc.RootElement.GetProperty("inactivated_employees").GetInt32());
             Assert.Equal(1, doc.RootElement.GetProperty("inactivated_supervisors").GetInt32());
+
+            // Cascaded employee and supervisor changes must also be recorded in AuditLogs
+            var empAudit = await db.AuditLogs.SingleAsync(a => a.Module == "EMPLOYEE" && a.Action == "DEACTIVATE" && a.RecordId == empId);
+            Assert.Null(empAudit.CompanyId);
+
+            var singleSupAudit = await db.AuditLogs.SingleAsync(a => a.Module == "USER" && a.Action == "DEACTIVATE" && a.RecordId == singleSup.EmployeeId);
+            Assert.Null(singleSupAudit.CompanyId);
         }
     }
 

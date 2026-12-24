@@ -108,7 +108,7 @@ public class EmployeeDetailsHubModal : BaseModalForm
         });
         textStack.Controls.Add(new Label
         {
-            Text = $"{emp.EmployeeId}  ·  {emp.Position}",
+            Text = $"{emp.EmployeeId}  ·  {emp.Shift} Shift",
             Font = AppTheme.Typography.Body(),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
@@ -157,7 +157,7 @@ public class EmployeeDetailsHubModal : BaseModalForm
         grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         AddField(grid, 0, "Company", emp.Company);
-        AddField(grid, 1, "Employment Type", emp.EmploymentType);
+        AddField(grid, 1, "Shift", emp.Shift);
         AddField(grid, 2, "Date Hired", emp.DateHired.ToString("MMM dd, yyyy"));
 
         section.BodyHost.Controls.Add(grid);
@@ -186,8 +186,8 @@ public class EmployeeDetailsHubModal : BaseModalForm
         grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 22f));
         grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        AddField(grid, 0, "Email Address", emp.Email);
-        AddField(grid, 1, "Contact Number", emp.Phone);
+        AddField(grid, 0, "Email Address", string.IsNullOrWhiteSpace(emp.Email) ? "—" : emp.Email);
+        AddField(grid, 1, "Status", emp.Status);
 
         section.BodyHost.Controls.Add(grid);
         return section;

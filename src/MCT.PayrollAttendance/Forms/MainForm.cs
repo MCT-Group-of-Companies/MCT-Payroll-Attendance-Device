@@ -316,7 +316,7 @@ public partial class MainForm : Form
 
             case "Employees":
                 _header.SetHeader("MCT Staff", AppSession.IsAdmin
-                    ? "Manage regular employee profiles and company assignments across all companies."
+                    ? "Manage employee, supervisor, and admin profiles and company assignments across all companies."
                     : $"Manage employee profiles and salary information.{companySuffix}");
                 ShowPage(pageKey, CreateEmployeesControl);
                 break;
@@ -369,16 +369,16 @@ public partial class MainForm : Form
     private EmployeeManagementControl CreateEmployeesControl()
     {
         var ctrl = new EmployeeManagementControl();
-        ctrl.EmployeePageRequested += (_, args) => OpenEmployeeProfile(args.Employee, args.DestinationKey);
+        ctrl.EmployeePageRequested += (_, args) => OpenEmployeeProfile(args.Employee, args.DestinationKey, args.EmployeeDbId);
         return ctrl;
     }
 
-    private void OpenEmployeeProfile(EmployeeRecord employee, string destinationKey)
+    private void OpenEmployeeProfile(EmployeeRecord employee, string destinationKey, long employeeDbId)
     {
         _sidebar.SetActivePage("Employees");
         _header.SetHeader(employee.FullName, $"Employee Profile · {employee.EmployeeId} · {employee.Company}");
 
-        var host = new EmployeeProfileHostControl(employee, destinationKey);
+        var host = new EmployeeProfileHostControl(employee, destinationKey, employeeDbId);
         host.BackRequested += (_, _) => NavigateTo("Employees");
         ShowOnly(host);
     }

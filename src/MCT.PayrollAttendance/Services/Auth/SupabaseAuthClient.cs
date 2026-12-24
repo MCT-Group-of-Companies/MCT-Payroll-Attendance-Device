@@ -295,6 +295,61 @@ public sealed class SupabaseAuthClient : ISupabaseAuthClient
         }
     }
 
+    public async Task<ServiceResult<bool>> UpdateOwnPasswordAsync(
+        string userAccessToken,
+        string newPassword,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(userAccessToken))
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorCode.ValidationError, "User access token is required.");
+        }
+
+        if (string.IsNullOrEmpty(newPassword))
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorCode.ValidationError, "New password is required.");
+        }
+
+        SupabaseAuthOptions options = _optionsProvider();
+        IReadOnlyList<string> errors = options.ValidateSignIn();
+        if (errors.Count > 0)
+        {
+            return ServiceResult<bool>.Fail(
+                ServiceErrorCode.ValidationError,
+                $"Supabase Auth is not configured: {string.Join(" ", errors)}");
+        }
+
+        string endpoint = $"{options.SupabaseUrl.TrimEnd('/')}/auth/v1/user";
+        using var request = new HttpRequestMessage(HttpMethod.Put, endpoint)
+        {
+            Content = JsonContent.Create(new UpdateOwnPasswordPayload(newPassword))
+        };
+        request.Headers.Add("apikey", options.PublishableKey.Trim());
+        request.Headers.Add("Authorization", $"Bearer {userAccessToken.Trim()}");
+
+        try
+        {
+            using HttpResponseMessage response = await SendAsync(request, options.TimeoutMs, ct);
+            if (response.IsSuccessStatusCode)
+            {
+                return ServiceResult<bool>.Ok(true);
+            }
+
+            string body = await response.Content.ReadAsStringAsync(ct);
+            return ServiceResult<bool>.Fail(
+                ServiceErrorCode.Conflict,
+                ExtractErrorMessage(body) ?? $"Password update failed ({(int)response.StatusCode}).");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorCode.Conflict, $"Unable to reach Supabase Auth: {ex.Message}");
+        }
+    }
+
     private static HttpRequestMessage BuildAdminFunctionRequest(
         SupabaseAuthOptions options,
         string adminAccessToken,
@@ -355,28 +410,22 @@ public sealed class SupabaseAuthClient : ISupabaseAuthClient
             return null;
         }
 
+        string? extracted = null;
         try
         {
             using JsonDocument doc = JsonDocument.Parse(body);
             JsonElement root = doc.RootElement;
-            if (root.TryGetProperty("error_description", out JsonElement desc) && desc.ValueKind == JsonValueKind.String)
+            if (root.ValueKind == JsonValueKind.Object)
             {
-                return desc.GetString();
-            }
-            if (root.TryGetProperty("msg", out JsonElement msg) && msg.ValueKind == JsonValueKind.String)
-            {
-                return msg.GetString();
-            }
-            if (root.TryGetProperty("error", out JsonElement err))
-            {
-                if (err.ValueKind == JsonValueKind.String)
+                if (root.TryGetProperty("detail", out JsonElement detail))
                 {
-                    return err.GetString();
+                    extracted = ExtractDetailMessage(detail);
                 }
-            }
-            if (root.TryGetProperty("message", out JsonElement message) && message.ValueKind == JsonValueKind.String)
-            {
-                return message.GetString();
+
+                extracted ??= TryGetNonEmptyString(root, "error_description")
+                    ?? TryGetNonEmptyString(root, "msg")
+                    ?? TryGetNonEmptyString(root, "error")
+                    ?? TryGetNonEmptyString(root, "message");
             }
         }
         catch (JsonException)
@@ -384,7 +433,46 @@ public sealed class SupabaseAuthClient : ISupabaseAuthClient
             // Fall through to raw body
         }
 
-        return body.Trim();
+        extracted ??= body.Trim();
+        if (string.IsNullOrWhiteSpace(extracted))
+        {
+            return null;
+        }
+
+        const int maxErrorLength = 300;
+        return extracted.Length > maxErrorLength ? extracted[..maxErrorLength] : extracted;
+    }
+
+    private static string? ExtractDetailMessage(JsonElement detail)
+    {
+        if (detail.ValueKind == JsonValueKind.String)
+        {
+            string? value = detail.GetString()?.Trim();
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+
+        if (detail.ValueKind == JsonValueKind.Object)
+        {
+            return TryGetNonEmptyString(detail, "msg")
+                ?? TryGetNonEmptyString(detail, "message")
+                ?? TryGetNonEmptyString(detail, "error_description");
+        }
+
+        return null;
+    }
+
+    private static string? TryGetNonEmptyString(JsonElement obj, string propertyName)
+    {
+        if (obj.TryGetProperty(propertyName, out JsonElement prop) && prop.ValueKind == JsonValueKind.String)
+        {
+            string? value = prop.GetString()?.Trim();
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value;
+            }
+        }
+
+        return null;
     }
 
     private sealed record SignInPayload(
@@ -393,6 +481,9 @@ public sealed class SupabaseAuthClient : ISupabaseAuthClient
 
     private sealed record RecoverPayload(
         [property: JsonPropertyName("email")] string Email);
+
+    private sealed record UpdateOwnPasswordPayload(
+        [property: JsonPropertyName("password")] string Password);
 
     private sealed record SignInResponse(
         [property: JsonPropertyName("access_token")] string? AccessToken,

@@ -19,7 +19,9 @@ public enum AuthFailureReason
     ValidationFailed = 1,
     InvalidCredentials = 2,
     AccountLocked = 3,
-    DatabaseUnavailable = 4
+    DatabaseUnavailable = 4,
+    MustChangePassword = 5,
+    TempPasswordExpired = 6
 }
 
 public sealed record AuthResult(
@@ -53,6 +55,16 @@ public sealed record AuthResult(
 
     public static AuthResult DatabaseUnavailable(string message) =>
         new(false, null, null, AuthFailureReason.DatabaseUnavailable, message, EmptyErrors);
+
+    public static AuthResult MustChangePasswordRequired(
+        AuthenticatedUser user,
+        string supabaseAccessToken,
+        string message = "You must change your temporary password before continuing.") =>
+        new(false, user, null, AuthFailureReason.MustChangePassword, message, EmptyErrors, null, supabaseAccessToken);
+
+    public static AuthResult TempPasswordExpired(
+        string message = "Your temporary password has expired. Please ask your System Administrator to resend your credentials.") =>
+        new(false, null, null, AuthFailureReason.TempPasswordExpired, message, EmptyErrors);
 }
 
 public enum SessionStatusReason

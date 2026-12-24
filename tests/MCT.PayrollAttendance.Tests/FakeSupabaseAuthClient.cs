@@ -55,6 +55,26 @@ internal sealed class FakeSupabaseAuthClient : ISupabaseAuthClient
         CancellationToken ct = default) =>
         Task.FromResult(ServiceResult<bool>.Ok(true));
 
+    public Task<ServiceResult<bool>> UpdateOwnPasswordAsync(
+        string userAccessToken,
+        string newPassword,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(userAccessToken) || !userAccessToken.StartsWith("fake-jwt-", StringComparison.Ordinal))
+        {
+            return Task.FromResult(ServiceResult<bool>.Fail(ServiceErrorCode.ValidationError, "Invalid access token."));
+        }
+
+        string hex = userAccessToken["fake-jwt-".Length..];
+        if (!Guid.TryParseExact(hex, "N", out Guid id) || !_byId.TryGetValue(id, out Entry? entry))
+        {
+            return Task.FromResult(ServiceResult<bool>.Fail(ServiceErrorCode.NotFound, "Auth user not found."));
+        }
+
+        entry.Password = newPassword;
+        return Task.FromResult(ServiceResult<bool>.Ok(true));
+    }
+
     public Task<ServiceResult<Guid>> CreateUserAsync(
         string adminAccessToken,
         string email,

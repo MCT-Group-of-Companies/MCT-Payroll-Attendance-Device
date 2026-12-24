@@ -59,7 +59,7 @@ public sealed class LoanService(
         await using var db = _contextFactory();
         List<LoanDto> rows = await db.EmployeeDeductions
             .AsNoTracking()
-            .Where(d => d.Employee.CompanyId == companyId)
+            .Where(d => d.Employee.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
             .OrderByDescending(d => d.DeductionId)
             .Select(d => new LoanDto(
                 d.DeductionId,
@@ -103,7 +103,7 @@ public sealed class LoanService(
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await using var db = _contextFactory();
         EmployeeEntity? employee = await db.Employees.AsNoTracking().FirstOrDefaultAsync(
-            e => e.EmployeeId == request.EmployeeId && e.CompanyId == companyId && e.Role == AuthRepository.RoleEmployee, ct);
+            e => e.EmployeeId == request.EmployeeId && e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId) && e.Role == AuthRepository.RoleEmployee, ct);
         if (employee is null)
         {
             return ServiceResult<bool>.Fail(ServiceErrorCode.NotFound, "This employee was not found in the active company.");
@@ -177,7 +177,7 @@ public sealed class LoanService(
 
         await using var db = _contextFactory();
         EmployeeDeductionEntity? loan = await db.EmployeeDeductions
-            .FirstOrDefaultAsync(d => d.DeductionId == deductionId && d.Employee.CompanyId == companyId, ct);
+            .FirstOrDefaultAsync(d => d.DeductionId == deductionId && d.Employee.EmployeeCompanies.Any(ec => ec.CompanyId == companyId), ct);
         if (loan is null)
         {
             return ServiceResult<bool>.Fail(ServiceErrorCode.NotFound, "This loan was not found in the active company.");

@@ -8,6 +8,9 @@
 |---|---|---|
 | Role based authorization and multi company access control | in-progress | [0003](../specs/0003-role-based-authorization/index.md) |
 | Company management | in-progress | [0004](../specs/0004-company-management/index.md) |
+| Create user account | in-progress | [0005](../specs/0005-create-user-account/index.md) |
+| Employee form shifts, statutory benefits, and validation | in-progress | [0006](../specs/0006-employee-form-shifts-and-benefits/index.md) |
+| Multi company assignments, withholding tax, editable employee code, and user account payroll fields | in-progress | [0007](../specs/0007-multi-company-withholding-and-account-fields/index.md) |
 
 ---
 
@@ -46,6 +49,63 @@
   - [x] Upgraded `CompanyEditorModal`, `DeleteCompanyConfirmModal`, `SystemAdminControl` error handling/refresh, and SQLite unit tests (AC-7, AC-8)
 - [ ] Verify it: /check verify company-management
 - [ ] Test it: /test company-management
+
+---
+
+## Create user account (in-progress)
+
+**Spec:** [0005](../specs/0005-create-user-account/index.md) · code in `src/MCT.PayrollAttendance/Services/Admin/UserAccountService.cs`, `src/MCT.PayrollAttendance/Services/Auth/`, `src/MCT.PayrollAttendance/Services/Email/`, `src/MCT.PayrollAttendance/Forms/Modals/AdminModals.cs`, `src/MCT.PayrollAttendance/Forms/Modals/UserCreatedSuccessModal.cs`, `src/MCT.PayrollAttendance/Forms/Pages/SystemAdminControl.cs`
+
+**Intent:** Generate strong 12 character temporary passwords emailed via the Supabase Edge Function Brevo relay with 72 hour expiration and first login rotation, while giving Admins clear inline error feedback, a design token success modal, and reliable database persistence with clean failure recovery.
+
+**Done when:** Admins create and edit accounts inside an async modal with busy and inline error states, successful creation persists cleanly to PostgreSQL and displays `UserCreatedSuccessModal` using `AppTheme` tokens without exposing plaintext passwords, database and Supabase Auth errors surface diagnostic messages with compensating cleanup, and unit tests cover all acceptance criteria.
+
+- [x] Design it (spec)
+- [x] Build it: /develop create-user-account
+  - [x] Temporary password lifecycle migration (`AddEmployeeTempPasswordLifecycle`), secure password generator, Brevo HTML email builder, and compensating delete rollback in `UserAccountService` (AC-1, AC-2, AC-3, AC-4, AC-5)
+  - [x] First login forced password rotation (`FirstLoginPasswordModal`, `UpdateOwnPasswordAsync`), Forgot Password wiring, and Admin `Resend Credentials` flow (AC-6, AC-7, AC-8)
+  - [x] Structured PostgreSQL exception handling with Auth cleanup in `UserAccountService.CreateAsync` and nested `detail` error parsing in `SupabaseAuthClient` (AC-11, AC-12)
+  - [x] Async `UserAccountEditorModal` with busy state and inline error banner, design token `UserCreatedSuccessModal`, `SystemAdminControl` refresh guards, migration check, and unit tests (AC-9, AC-10, AC-11, AC-12)
+- [ ] Verify it: /check verify create-user-account
+- [ ] Test it: /test create-user-account
+
+---
+
+## Employee form shifts, statutory benefits, and validation (in-progress)
+
+**Spec:** [0006](../specs/0006-employee-form-shifts-and-benefits/index.md) · code in `src/MCT.PayrollAttendance/Forms/Modals/AddEmployeeModal.cs`, `src/MCT.PayrollAttendance/Forms/Validation/EmployeeFormValidator.cs`, `src/MCT.PayrollAttendance/Services/Employees/`, `src/MCT.PayrollAttendance/Data/Repositories/EmployeeRepository.cs`, `src/MCT.PayrollAttendance/Forms/Pages/EmployeeManagementControl.cs`
+
+**Intent:** Remove Position, Contact Number, and Employment Type from Add and Edit Employee, add Shift (Morning or Night), CashBond, and Others in Statutory Benefits, enforce frontend and backend validations with clean layer separation, and align PostgreSQL and EF Core storage to every form field.
+
+**Done when:** Add and Edit Employee and Employee Management reflect the updated fields, frontend and backend validators enforce all field rules, PostgreSQL stores `date_hired`, `shift`, `working_days`, and all 5 `employee_benefits` flags and amounts with unique non null emails, modal errors display inline without closing, and unit tests cover all acceptance criteria.
+
+- [x] Design it (spec)
+- [x] Build it: /develop employee-form-shifts-and-benefits
+  - [x] PostgreSQL migration, `EmployeeEntity` / `EmployeeBenefitsEntity`, `PayrollDbContext`, `UserAccountService` alignment, and `DbContextModelTests` (AC-2, AC-7)
+  - [x] `IEmployeeRepository` extraction, `EmployeeRecord` / `EmployeeDto` updates, `EmployeeValidator`, and `EmployeeService` business and auth rules (AC-2, AC-5, AC-7, AC-8)
+  - [x] `EmployeeFormValidator` and async `AddEmployeeModal` refactor with Shift, CashBond, Others, busy state, and inline error banner (AC-1, AC-2, AC-4, AC-6)
+  - [x] `EmployeeManagementControl` columns/filters, remaining caller alignment, and unit tests (AC-3, AC-4, AC-5, AC-6, AC-7, AC-8)
+- [ ] Verify it: /check verify employee-form-shifts-and-benefits
+- [ ] Test it: /test employee-form-shifts-and-benefits
+
+---
+
+## Multi company assignments, withholding tax, editable employee code, and user account payroll fields (in-progress)
+
+**Spec:** [0007](../specs/0007-multi-company-withholding-and-account-fields/index.md) · code in `src/MCT.PayrollAttendance/Data/`, `src/MCT.PayrollAttendance/Services/`, `src/MCT.PayrollAttendance/Forms/`
+
+**Intent:** Move all company assignments for Employees, Supervisors, and Admins into `employee_companies` (dropping `employees.company_id`), add Withholding Tax to Statutory Benefits, make Employee Code system generated on create and editable on edit, and add payroll and benefit fields to the User Account modal.
+
+**Done when:** PostgreSQL and EF Core use `employee_companies` as the sole company link with `withholding_tax` on `employee_benefits` and `ux_employees_code_lower`; Add/Edit Employee, Reassign Employee Company, and Create/Edit User Account support multi company selection, editable Employee Code on edit, and all 6 Statutory Benefits; Supervisor and Company inactivation guards hold; and unit tests cover all acceptance criteria.
+
+- [x] Design it (spec)
+- [ ] Build it: /develop multi-company-withholding-and-account-fields
+  - [ ] Migration to backfill and drop `employees.company_id`, add `withholding_tax` columns, add `ux_employees_code_lower`, and align `PayrollDbContext`, entities, session/auth models, `DatabaseSeeder`, and `docs/payroll_schema_v4.sql` (AC-1, AC-2, AC-6)
+  - [ ] Repository and service updates (`EmployeeRepository`, `CompanyRepository`, `AttendanceRepository`, `EmployeeService`, `CompanyService`, `AuthorizationService`) for `employee_companies`, editable `EmployeeCode`, Withholding Tax, and `FOR UPDATE` guards (AC-1, AC-2, AC-3, AC-4, AC-6, AC-7)
+  - [ ] `UserAccountService` and `EmployeeFormValidator` updates for User Account payroll/benefit fields and pre Auth validation (AC-1, AC-2, AC-5, AC-8)
+  - [ ] Shared `EmployeePayrollFieldsControl`, `AddEmployeeModal`, `ReassignEmployeeCompanyModal`, `UserAccountEditorModal`, management grid updates, and unit tests (AC-1, AC-2, AC-3, AC-4, AC-5, AC-7, AC-8)
+- [ ] Verify it: /check verify multi-company-withholding-and-account-fields
+- [x] Test it: /test multi-company-withholding-and-account-fields
 
 ## Deferred
 

@@ -664,16 +664,21 @@ public sealed class PayrollRunService(
     private static EmployeeRecord ToEmployee(EmployeeEntity e, CompanyEntity company) =>
         CompanyScopeLoader.ToEmployeeRecord(new EmployeeDto(
             e.EmployeeId,
-            company.CompanyId,
+            [new AssignedCompanyInfo(company.CompanyId, company.CompanyName)],
             company.CompanyName,
             e.EmployeeCode,
             e.EmployeeName,
             e.EmployeeEmail,
             e.Status,
+            e.Salary?.SalaryType ?? "DAILY",
             e.Salary?.BasicSalary ?? 0m,
             e.CreatedAt,
             e.UpdatedAt,
-            e.RestDays));
+            DateHired: e.DateHired,
+            Shift: e.Shift,
+            WorkingDays: e.WorkingDays,
+            RestDays: e.RestDays,
+            ShiftId: e.ShiftId));
 
     private Task<AuthorizationResult> AuthorizeAsync(string? sessionToken, long companyId, CancellationToken ct) =>
         authorization.AuthorizeAsync(sessionToken, Permission.ManagePayroll, targetCompanyId: companyId, ct: ct);

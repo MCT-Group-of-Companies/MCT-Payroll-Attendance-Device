@@ -130,7 +130,7 @@ public sealed class ShiftService(
             if (hoursChanged)
             {
                 List<long> employees = await db.Employees
-                    .Where(e => e.CompanyId == companyId
+                    .Where(e => e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId)
                         && e.Role == AuthRepository.RoleEmployee
                         && (e.ShiftId == shift.ShiftId || (shift.IsDefault && e.ShiftId == null)))
                     .Select(e => e.EmployeeId)

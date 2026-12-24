@@ -62,17 +62,23 @@ public sealed class CompanyService : ICompanyService
     private readonly Func<PayrollDbContext> _contextFactory;
     private readonly TimeProvider _timeProvider;
     private readonly ICompanyRepository _companyRepository;
+    private readonly ISupabaseAuthClient? _supabaseAuthClient;
+    private readonly Func<string?> _accessTokenProvider;
 
     public CompanyService(
         IAuthorizationService authorizationService,
         Func<PayrollDbContext>? contextFactory = null,
         TimeProvider? timeProvider = null,
-        ICompanyRepository? companyRepository = null)
+        ICompanyRepository? companyRepository = null,
+        ISupabaseAuthClient? supabaseAuthClient = null,
+        Func<string?>? accessTokenProvider = null)
     {
         _authorizationService = authorizationService ?? throw new ArgumentNullException(nameof(authorizationService));
         _contextFactory = contextFactory ?? DbContextFactory.Create;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _companyRepository = companyRepository ?? new CompanyRepository(_contextFactory);
+        _supabaseAuthClient = supabaseAuthClient;
+        _accessTokenProvider = accessTokenProvider ?? (() => AppSession.SupabaseAccessToken);
     }
 
     public async Task<ServiceResult<IReadOnlyList<CompanyDto>>> ListAsync(
@@ -319,6 +325,26 @@ public sealed class CompanyService : ICompanyService
             is_active = entity.IsActive
         });
 
+        List<Guid> inactivatedAdminAuthIds = [];
+        if (!isActive)
+        {
+            var adminCheckError = await ValidateAndInactivateAdminsAsync(
+                db,
+                companyId,
+                entity.CompanyName,
+                auth.Actor.EmployeeId,
+                clearCompanyIdOnAudit: false,
+                reason: "company_deactivated",
+                now,
+                inactivatedAdminAuthIds,
+                ct);
+            if (adminCheckError is not null)
+            {
+                await tx.RollbackAsync(ct);
+                return ServiceResult<CompanyDto>.Fail(ServiceErrorCode.ValidationError, adminCheckError);
+            }
+        }
+
         entity.IsActive = isActive;
         entity.UpdatedAt = now;
         await db.SaveChangesAsync(ct);
@@ -333,7 +359,10 @@ public sealed class CompanyService : ICompanyService
                 companyId,
                 clearCompanyId: false,
                 now,
-                ct);
+                actorEmployeeId: auth.Actor.EmployeeId,
+                companyName: entity.CompanyName,
+                reason: "company_deactivated",
+                ct: ct);
 
             inactivatedSupervisors = await _companyRepository.ReassignOrInactivateSupervisorsAsync(
                 db,
@@ -341,7 +370,10 @@ public sealed class CompanyService : ICompanyService
                 candidateSupervisorIds: null,
                 clearCompanyIdOnInactivate: false,
                 now,
-                ct);
+                actorEmployeeId: auth.Actor.EmployeeId,
+                lostCompanyName: entity.CompanyName,
+                reason: "company_deactivated",
+                ct: ct);
         }
 
         _companyRepository.AddAuditLog(db, new AuditLogEntity
@@ -367,6 +399,8 @@ public sealed class CompanyService : ICompanyService
         await db.SaveChangesAsync(ct);
         CompanyDto dto = await _companyRepository.BuildDtoAsync(db, entity.CompanyId, ct);
         await tx.CommitAsync(ct);
+
+        await SyncInactivatedAdminAuthAsync(inactivatedAdminAuthIds, ct);
 
         return ServiceResult<CompanyDto>.Ok(dto, auth);
     }
@@ -411,6 +445,23 @@ public sealed class CompanyService : ICompanyService
             is_active = entity.IsActive
         });
 
+        List<Guid> inactivatedAdminAuthIds = [];
+        var adminCheckError = await ValidateAndInactivateAdminsAsync(
+            db,
+            companyId,
+            companyName,
+            auth.Actor.EmployeeId,
+            clearCompanyIdOnAudit: true,
+            reason: "company_deleted",
+            now,
+            inactivatedAdminAuthIds,
+            ct);
+        if (adminCheckError is not null)
+        {
+            await tx.RollbackAsync(ct);
+            return ServiceResult<DeleteCompanyResult>.Fail(ServiceErrorCode.ValidationError, adminCheckError);
+        }
+
         await _companyRepository.EnableCascadeDeleteAsync(db, ct);
 
         // Identify affected employees and supervisors before cascading deletes remove employee_companies / null out company_id.
@@ -426,7 +477,11 @@ public sealed class CompanyService : ICompanyService
             affectedEmployeeIds,
             clearCompanyId: true,
             now,
-            ct);
+            actorEmployeeId: auth.Actor.EmployeeId,
+            sourceCompanyId: companyId,
+            sourceCompanyName: companyName,
+            reason: "company_deleted",
+            ct: ct);
 
         int inactivatedSupervisors = await _companyRepository.ReassignOrInactivateSupervisorsAsync(
             db,
@@ -434,7 +489,10 @@ public sealed class CompanyService : ICompanyService
             affectedSupervisorIds,
             clearCompanyIdOnInactivate: true,
             now,
-            ct);
+            actorEmployeeId: auth.Actor.EmployeeId,
+            lostCompanyName: companyName,
+            reason: "company_deleted",
+            ct: ct);
 
         _companyRepository.AddAuditLog(db, new AuditLogEntity
         {
@@ -456,9 +514,129 @@ public sealed class CompanyService : ICompanyService
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 
+        await SyncInactivatedAdminAuthAsync(inactivatedAdminAuthIds, ct);
+
         return ServiceResult<DeleteCompanyResult>.Ok(
             new DeleteCompanyResult(companyId, companyName, inactivatedEmployees, inactivatedSupervisors),
             auth);
+    }
+
+    private async Task<string?> ValidateAndInactivateAdminsAsync(
+        PayrollDbContext db,
+        long targetCompanyId,
+        string targetCompanyName,
+        long actorEmployeeId,
+        bool clearCompanyIdOnAudit,
+        string reason,
+        DateTimeOffset now,
+        List<Guid> inactivatedAdminAuthIds,
+        CancellationToken ct)
+    {
+        List<EmployeeEntity> activeAdmins = await _companyRepository.GetActiveAdminsForUpdateAsync(db, ct);
+        if (activeAdmins.Count == 0)
+        {
+            return null;
+        }
+
+        EmployeeEntity? actingAdmin = activeAdmins.FirstOrDefault(a => a.EmployeeId == actorEmployeeId);
+        if (actingAdmin is not null && actingAdmin.EmployeeCompanies.Count > 0)
+        {
+            int actorRemaining = actingAdmin.EmployeeCompanies
+                .Count(ec => ec.Company is not null && ec.Company.IsActive && ec.CompanyId != targetCompanyId);
+            if (actorRemaining == 0)
+            {
+                return "You cannot deactivate or delete this company because it would leave your Administrator account with no active companies.";
+            }
+        }
+
+        var adminsWithLinks = activeAdmins.Where(a => a.EmployeeCompanies.Count > 0).ToList();
+        if (adminsWithLinks.Count > 0)
+        {
+            int remainingActiveAdmins = adminsWithLinks.Count(a =>
+                a.EmployeeCompanies.Any(ec => ec.Company is not null && ec.Company.IsActive && ec.CompanyId != targetCompanyId));
+
+            if (remainingActiveAdmins == 0)
+            {
+                return "Cannot deactivate or delete this company because it would leave the last active Administrator with no active companies.";
+            }
+        }
+
+        foreach (var admin in adminsWithLinks)
+        {
+            if (admin.EmployeeId == actorEmployeeId)
+            {
+                continue;
+            }
+
+            bool losesLastCompany = admin.EmployeeCompanies.Any(ec => ec.CompanyId == targetCompanyId)
+                && !admin.EmployeeCompanies.Any(ec => ec.Company is not null && ec.Company.IsActive && ec.CompanyId != targetCompanyId);
+
+            if (!losesLastCompany)
+            {
+                continue;
+            }
+
+            string oldStatus = admin.Status;
+            admin.Status = "INACTIVE";
+            admin.UpdatedAt = now;
+
+            var openSessions = await db.AuthSessions
+                .Where(s => s.EmployeeId == admin.EmployeeId && s.RevokedAt == null)
+                .ToListAsync(ct);
+
+            foreach (var session in openSessions)
+            {
+                session.RevokedAt = now;
+            }
+
+            if (admin.AuthUserId.HasValue)
+            {
+                inactivatedAdminAuthIds.Add(admin.AuthUserId.Value);
+            }
+
+            _companyRepository.AddAuditLog(db, new AuditLogEntity
+            {
+                EmployeeId = actorEmployeeId,
+                CompanyId = clearCompanyIdOnAudit ? null : targetCompanyId,
+                Module = "USER",
+                Action = "DEACTIVATE",
+                TableName = "employees",
+                RecordId = admin.EmployeeId,
+                OldValues = JsonSerializer.Serialize(new { status = oldStatus }),
+                NewValues = JsonSerializer.Serialize(new
+                {
+                    status = admin.Status,
+                    reason,
+                    source_company_id = targetCompanyId,
+                    source_company_name = targetCompanyName
+                }),
+                CreatedAt = now
+            });
+        }
+
+        return null;
+    }
+
+    private async Task SyncInactivatedAdminAuthAsync(List<Guid> authUserIds, CancellationToken ct)
+    {
+        if (_supabaseAuthClient is null || authUserIds.Count == 0)
+        {
+            return;
+        }
+
+        string token = _accessTokenProvider() ?? string.Empty;
+        foreach (Guid authUserId in authUserIds)
+        {
+            await _supabaseAuthClient.UpdateUserAsync(
+                token,
+                authUserId,
+                email: null,
+                password: null,
+                role: null,
+                fullName: null,
+                isActive: false,
+                ct: ct);
+        }
     }
 
     private static bool IsUniqueConstraintViolation(DbUpdateException ex)

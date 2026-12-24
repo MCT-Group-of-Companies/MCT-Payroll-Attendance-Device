@@ -227,7 +227,10 @@ public sealed class ShiftServiceTests : PayrollTestBase
         long target = Assert.Single(await ShiftsAsync(w.SupB, w.CompanyB)).ShiftId;
         Ok(await _employees.ReassignCompanyAsync(w.Admin, w.EmployeeA, w.CompanyB, false));
         await using var db = NewDb();
-        Assert.Equal((w.CompanyB, target), await db.Employees.Where(e => e.EmployeeId == w.EmployeeA).Select(e => new ValueTuple<long, long>(e.CompanyId!.Value, e.ShiftId!.Value)).SingleAsync());
+        Assert.Equal((w.CompanyB, target), await db.Employees
+            .Where(e => e.EmployeeId == w.EmployeeA)
+            .Select(e => new ValueTuple<long, long>(e.EmployeeCompanies.Select(ec => ec.CompanyId).Single(), e.ShiftId!.Value))
+            .SingleAsync());
     }
 
     [Fact]
@@ -237,7 +240,7 @@ public sealed class ShiftServiceTests : PayrollTestBase
         Ok(await _companies.DeleteAsync(w.Admin, w.CompanyA));
         await using var db = NewDb();
         Assert.Equal(w.CompanyB, (await db.Shifts.SingleAsync()).CompanyId);
-        Assert.False(await db.Employees.AnyAsync(e => e.CompanyId == w.CompanyA));
+        Assert.False(await db.Employees.AnyAsync(e => e.EmployeeCompanies.Any(ec => ec.CompanyId == w.CompanyA)));
     }
 
     [Fact]

@@ -84,7 +84,6 @@ public sealed class AuthenticationServiceTests : IDisposable
 
         var emp = new EmployeeEntity
         {
-            CompanyId = company.CompanyId,
             EmployeeCode = code,
             EmployeeName = "Payroll Admin",
             EmployeeEmail = email,
@@ -124,7 +123,7 @@ public sealed class AuthenticationServiceTests : IDisposable
         Assert.Equal(admin.EmployeeId, result.User!.EmployeeId);
         Assert.Equal("admin@mct.local", result.User.Email);
         Assert.True(result.User.IsAdmin);
-        Assert.Contains(admin.CompanyId!.Value, result.User.AssignedCompanyIds);
+        Assert.NotEmpty(result.User.AssignedCompanyIds);
 
         await using var db = CreateContext();
         var session = await db.AuthSessions.SingleAsync();
@@ -139,7 +138,7 @@ public sealed class AuthenticationServiceTests : IDisposable
         Assert.Equal("LOGIN_SUCCESS", audit.Action);
         Assert.Equal("employees", audit.TableName);
         Assert.Equal(admin.EmployeeId, audit.RecordId);
-        Assert.Equal(admin.CompanyId, audit.CompanyId);
+        Assert.NotNull(audit.CompanyId);
         Assert.DoesNotContain("PayrollPass123!", audit.NewValues ?? string.Empty);
         Assert.DoesNotContain(result.SessionToken!, audit.NewValues ?? string.Empty);
     }
@@ -345,7 +344,7 @@ public sealed class AuthenticationServiceTests : IDisposable
         Assert.Equal("AUTH", logoutAudit.Module);
         Assert.Equal("auth_sessions", logoutAudit.TableName);
         Assert.Equal(admin.EmployeeId, logoutAudit.EmployeeId);
-        Assert.Equal(admin.CompanyId, logoutAudit.CompanyId);
+        Assert.Null(logoutAudit.CompanyId);
     }
 
     [Fact]
@@ -389,6 +388,10 @@ public sealed class AuthenticationServiceTests : IDisposable
             Task.FromException<FailedAttemptUpdateResult>(_ex);
 
         public Task<bool> RecordSuccessfulLoginAsync(
+            long employeeId, DateTimeOffset now, Guid? authUserId = null, CancellationToken ct = default) =>
+            Task.FromException<bool>(_ex);
+
+        public Task<bool> CompleteFirstLoginPasswordChangeAsync(
             long employeeId, DateTimeOffset now, Guid? authUserId = null, CancellationToken ct = default) =>
             Task.FromException<bool>(_ex);
     }

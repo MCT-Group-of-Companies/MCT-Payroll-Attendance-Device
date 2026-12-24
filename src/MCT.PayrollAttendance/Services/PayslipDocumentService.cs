@@ -164,7 +164,7 @@ public static class PayslipDocumentService
         g.DrawString("Employee Name", subFont, secBrush, x + 16, y + 12);
         g.DrawString($"{employee.FullName} ({employee.EmployeeId})", boldFont, darkBrush, x + 16, y + 28);
         g.DrawString("Company", subFont, secBrush, x + 16, y + 50);
-        g.DrawString($"{employee.Company} ({employee.Position})", bodyFont, darkBrush, x + 16, y + 65);
+        g.DrawString($"{employee.Company} ({employee.Shift} Shift)", bodyFont, darkBrush, x + 16, y + 65);
 
         float midX = x + w * 0.58f;
         g.DrawString("Pay Period", subFont, secBrush, midX, y + 12);
@@ -273,7 +273,7 @@ public static class PayslipDocumentService
             <td><div class=""lbl"">Pay Period</div><div class=""val"">{E(period)}</div></td>
           </tr>
           <tr>
-            <td><div class=""lbl"">Company &amp; Role</div><div class=""val"">{E(employee.Company)} ({E(employee.Position)})</div></td>
+            <td><div class=""lbl"">Company &amp; Shift</div><div class=""val"">{E(employee.Company)} ({E(employee.Shift)} Shift)</div></td>
             <td><div class=""lbl"">Status</div><div class=""val"" style=""color:{statusColor}"">{E(status)}</div></td>
           </tr>
         </table>
@@ -313,7 +313,7 @@ public static class PayslipDocumentService
         Text("Employee ID", employee.EmployeeId);
         Text("Employee Name", employee.FullName);
         Text("Company", employee.Company);
-        Text("Position", employee.Position);
+        Text("Shift", employee.Shift);
         Text("Pay Period", slip.Period.Label);
         Text("Pay Date", slip.Period.PayDateLabel);
         sb.AppendLine();

@@ -33,17 +33,16 @@ namespace MCT.PayrollAttendance.Data.Migrations
                 ON CONFLICT (employee_id, company_id) DO NOTHING;
                 """);
 
-            migrationBuilder.DropForeignKey(
-                name: "FK_employees_companies_company_id",
-                table: "employees");
-
-            migrationBuilder.DropIndex(
-                name: "ix_employees_company_status",
-                table: "employees");
-
-            migrationBuilder.DropIndex(
-                name: "IX_employees_employee_code",
-                table: "employees");
+            migrationBuilder.Sql(
+                """
+                ALTER TABLE employees DROP CONSTRAINT IF EXISTS "FK_employees_companies_company_id";
+                ALTER TABLE employees DROP CONSTRAINT IF EXISTS fk_employees_company_id;
+                DROP INDEX IF EXISTS ix_employees_company_status;
+                DROP INDEX IF EXISTS ix_employees_company_shift;
+                DROP INDEX IF EXISTS "IX_employees_employee_code";
+                ALTER TABLE employees DROP CONSTRAINT IF EXISTS employees_employee_code_key;
+                DROP INDEX IF EXISTS employees_employee_code_key;
+                """);
 
             migrationBuilder.Sql(
                 """

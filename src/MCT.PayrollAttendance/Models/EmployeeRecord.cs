@@ -1,3 +1,5 @@
+using MCT.PayrollAttendance.Data.Repositories;
+
 namespace MCT.PayrollAttendance.Models;
 
 /// <summary>
@@ -7,7 +9,7 @@ public sealed record EmployeeRecord(
     string EmployeeId,
     string Initials,
     string FullName,
-    string Company,
+    string CompanyNames,
     string Shift,
     string Status,
     DateTime DateHired,
@@ -24,7 +26,17 @@ public sealed record EmployeeRecord(
     decimal? PhilHealthAmount = null,
     decimal? PagIbigAmount = null,
     decimal? CashBondAmount = null,
-    decimal? OthersAmount = null);
+    decimal? OthersAmount = null,
+    bool HasWithholdingTax = false,
+    decimal? WithholdingTaxAmount = null,
+    IReadOnlyList<AssignedCompanyInfo>? AssignedCompanies = null,
+    long? DbEmployeeId = null)
+{
+    public string Company => CompanyNames;
+
+    public IReadOnlyList<long> CompanyIds =>
+        AssignedCompanies?.Select(c => c.CompanyId).ToList() ?? [];
+}
 
 public sealed record EmployeeFilterCriteria(
     string Query = "",
@@ -32,7 +44,8 @@ public sealed record EmployeeFilterCriteria(
     string Status = "All Statuses",
     string Shift = "All Shifts",
     DateTime? HiredFrom = null,
-    DateTime? HiredTo = null);
+    DateTime? HiredTo = null,
+    long? CompanyId = null);
 
 public sealed record EmployeeSummaryStats(
     int TotalEmployees,
@@ -79,7 +92,12 @@ public static class EmployeeDirectoryService
              e.EmployeeId.Contains(q, StringComparison.OrdinalIgnoreCase) ||
              e.Shift.Contains(q, StringComparison.OrdinalIgnoreCase) ||
              e.Email.Contains(q, StringComparison.OrdinalIgnoreCase)) &&
-            (criteria.Company == "All Companies" || e.Company.Equals(criteria.Company, StringComparison.OrdinalIgnoreCase)) &&
+            (!criteria.CompanyId.HasValue || e.CompanyIds.Contains(criteria.CompanyId.Value)) &&
+            (criteria.CompanyId.HasValue || criteria.Company == "All Companies" ||
+             (e.AssignedCompanies is { Count: > 0 }
+                 ? e.AssignedCompanies.Any(c => c.CompanyName.Equals(criteria.Company, StringComparison.OrdinalIgnoreCase))
+                 : e.CompanyNames.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                     .Any(name => name.Equals(criteria.Company, StringComparison.OrdinalIgnoreCase)))) &&
             (criteria.Status == "All Statuses" || e.Status.Equals(criteria.Status, StringComparison.OrdinalIgnoreCase)) &&
             (criteria.Shift == "All Shifts" || e.Shift.Equals(criteria.Shift, StringComparison.OrdinalIgnoreCase)) &&
             (!criteria.HiredFrom.HasValue || e.DateHired.Date >= criteria.HiredFrom.Value.Date) &&
@@ -115,6 +133,9 @@ public static class EmployeeDirectoryService
 
     public static decimal GetOthersContribution(EmployeeRecord employee) =>
         !employee.HasOthers ? 0m : (employee.OthersAmount ?? 0m);
+
+    public static decimal GetWithholdingTaxContribution(EmployeeRecord employee) =>
+        !employee.HasWithholdingTax ? 0m : (employee.WithholdingTaxAmount ?? 0m);
 
     public static string FormatWorkingDays(bool[]? workingDays)
     {

@@ -51,6 +51,7 @@ public class DbContextModelTests
         Assert.DoesNotContain("username", employeeColumns);
         Assert.DoesNotContain("password_hash", employeeColumns);
         Assert.DoesNotContain("department", employeeColumns);
+        Assert.DoesNotContain("company_id", employeeColumns);
         Assert.Contains("employee_email", employeeColumns);
         Assert.Contains("role", employeeColumns);
         Assert.Contains("auth_user_id", employeeColumns);
@@ -60,6 +61,11 @@ public class DbContextModelTests
         Assert.Contains("date_hired", employeeColumns);
         Assert.Contains("shift", employeeColumns);
         Assert.Contains("working_days", employeeColumns);
+
+        var benefitsEntity = entityTypes.Single(e => e.GetTableName() == "employee_benefits");
+        var benefitColumns = benefitsEntity.GetProperties().Select(p => p.GetColumnName()).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("has_withholding_tax", benefitColumns);
+        Assert.Contains("withholding_tax_amount", benefitColumns);
 
         // auth_sessions columns
         var sessionsEntity = entityTypes.Single(e => e.GetTableName() == "auth_sessions");
@@ -139,7 +145,7 @@ public class DbContextModelTests
         Assert.Equal(18, employeeFks.Count);
         Assert.Equal(expectedEmployeeFks, employeeFks);
 
-        // Verify employees.company_id is nullable and ON DELETE SET NULL, and audit_logs.company_id is ON DELETE SET NULL.
+        // Verify audit_logs.company_id is ON DELETE SET NULL and employees.company_id is removed.
         var companyFks = entityTypes
             .SelectMany(e => e.GetForeignKeys())
             .Where(fk => fk.PrincipalEntityType.GetTableName() == "companies")
@@ -158,13 +164,11 @@ public class DbContextModelTests
                 ("attendance_files", "company_id", DeleteBehavior.Cascade),
                 ("audit_logs", "company_id", DeleteBehavior.SetNull),
                 ("employee_companies", "company_id", DeleteBehavior.Cascade),
-                ("employees", "company_id", DeleteBehavior.SetNull),
                 ("payrolls", "company_id", DeleteBehavior.Cascade),
             },
             companyFks);
 
-        var employeesCompanyProp = entityTypes.Single(e => e.GetTableName() == "employees").FindProperty(nameof(EmployeeEntity.CompanyId))!;
-        Assert.True(employeesCompanyProp.IsNullable);
+        Assert.Null(entityTypes.Single(e => e.GetTableName() == "employees").FindProperty("CompanyId"));
     }
 
     [Fact]
@@ -184,6 +188,8 @@ public class DbContextModelTests
 
         // ux_employees_email is replaced by raw SQL functional unique index ux_employees_email_all in migration
         Assert.DoesNotContain(employeesEntity.GetIndexes(), i => i.GetDatabaseName() == "ux_employees_email");
+        // IX_employees_employee_code is replaced by raw SQL functional unique index ux_employees_code_lower in migration
+        Assert.DoesNotContain(employeesEntity.GetIndexes(), i => i.GetDatabaseName() == "IX_employees_employee_code");
 
         var sessionsEntity = designTimeModel.FindEntityType(typeof(AuthSessionEntity))!;
         var sessionTokenIndex = sessionsEntity.GetIndexes()
@@ -225,7 +231,6 @@ public class DbContextModelTests
         var employee = new EmployeeEntity
         {
             EmployeeId = 1,
-            CompanyId = hasActiveCompany ? 1 : null,
             EmployeeCode = "EMP-001",
             EmployeeName = "Test User",
             EmployeeEmail = email,
@@ -242,8 +247,8 @@ public class DbContextModelTests
     [Fact]
     public void AuthenticatedUser_IsAdmin_ComputedFromRole()
     {
-        var admin = new AuthenticatedUser(1, "Admin User", "admin@mct.local", "ADMIN", 1, [1, 2]);
-        var supervisor = new AuthenticatedUser(2, "Supervisor User", "sup@mct.local", "SUPERVISOR", 1, [1]);
+        var admin = new AuthenticatedUser(1, "Admin User", "admin@mct.local", "ADMIN", [1, 2]);
+        var supervisor = new AuthenticatedUser(2, "Supervisor User", "sup@mct.local", "SUPERVISOR", [1]);
 
         Assert.True(admin.IsAdmin);
         Assert.False(supervisor.IsAdmin);

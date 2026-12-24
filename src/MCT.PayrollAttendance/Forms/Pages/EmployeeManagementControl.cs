@@ -396,7 +396,13 @@ public class EmployeeManagementControl : UserControl
 
         if (AppSession.IsAdmin && !string.Equals(companySel, "All Companies", StringComparison.OrdinalIgnoreCase))
         {
-            filtered = filtered.Where(e => string.Equals(e.CompanyName, companySel, StringComparison.OrdinalIgnoreCase));
+            long? selectedCompanyId = _adminCompanies
+                .FirstOrDefault(c => string.Equals(c.CompanyName, companySel, StringComparison.OrdinalIgnoreCase))
+                ?.CompanyId;
+            if (selectedCompanyId.HasValue)
+            {
+                filtered = filtered.Where(e => e.AssignedCompanies.Any(c => c.CompanyId == selectedCompanyId.Value));
+            }
         }
 
         if (!string.Equals(shiftSel, "All Shifts", StringComparison.OrdinalIgnoreCase))
@@ -422,7 +428,7 @@ public class EmployeeManagementControl : UserControl
             EmployeeId = emp.EmployeeCode,
             FullName = emp.EmployeeName,
             Role = MctTableHelper.CreateStatusTag(FormatRoleLabel(emp.Role)),
-            Company = emp.CompanyName,
+            Company = emp.CompanyNames,
             Shift = EmployeeDirectoryService.FormatShiftDisplay(emp.Shift),
             Status = MctTableHelper.CreateStatusTag(FormatStatusLabel(emp.Status)),
             BasicSalary = $"₱{emp.BasicSalary:N2}",
@@ -447,15 +453,13 @@ public class EmployeeManagementControl : UserControl
 
     private async Task OpenAddEmployeeModalAsync()
     {
-        var activeCompanies = AppSession.IsAdmin
-            ? _adminCompanies.Where(c => c.IsActive).ToList()
-            : [];
+        IReadOnlyList<AssignedCompanyInfo> availableCompanies = AppSession.IsAdmin
+            ? _adminCompanies.Where(c => c.IsActive).Select(c => new AssignedCompanyInfo(c.CompanyId, c.CompanyName)).ToList()
+            : (AppSession.ActiveCompanyId.HasValue && !string.IsNullOrWhiteSpace(AppSession.ActiveCompanyName)
+                ? [new AssignedCompanyInfo(AppSession.ActiveCompanyId.Value, AppSession.ActiveCompanyName!)]
+                : []);
 
-        IReadOnlyList<string> companyNames = AppSession.IsAdmin
-            ? activeCompanies.Select(c => c.CompanyName).ToList()
-            : (string.IsNullOrWhiteSpace(AppSession.ActiveCompanyName) ? [] : [AppSession.ActiveCompanyName!]);
-
-        if (companyNames.Count == 0)
+        if (availableCompanies.Count == 0)
         {
             MessageBox.Show(FindForm(), "No active company is available to assign a new employee.", "No Active Company", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
@@ -465,38 +469,35 @@ public class EmployeeManagementControl : UserControl
         using var modal = new AddEmployeeModal(
             nextCode,
             null,
-            companyNames,
+            availableCompanies,
             lockCompany: AppSession.IsSupervisor,
-            onSubmitAsync: input =>
-            {
-                long? targetCompanyId = AppSession.IsSupervisor
-                    ? AppSession.ActiveCompanyId
-                    : activeCompanies.FirstOrDefault(c => c.CompanyName.Equals(input.Company, StringComparison.OrdinalIgnoreCase))?.CompanyId;
-
-                return AppServices.Employees.CreateAsync(
-                    AppSession.SessionToken,
-                    new CreateEmployeeRequest(
-                        CompanyId: targetCompanyId,
-                        EmployeeCode: string.Empty,
-                        EmployeeName: input.FullName,
-                        Email: input.Email,
-                        SalaryType: "MONTHLY",
-                        BasicSalary: input.BasicSalary,
-                        Status: input.Status.ToUpperInvariant(),
-                        DateHired: input.DateHired,
-                        Shift: input.Shift.ToUpperInvariant(),
-                        WorkingDays: EmployeeDirectoryService.FormatWorkingDays(input.WorkingDays),
-                        HasSss: input.HasSss,
-                        SssAmount: input.SssAmount,
-                        HasPhilHealth: input.HasPhilHealth,
-                        PhilHealthAmount: input.PhilHealthAmount,
-                        HasPagIbig: input.HasPagIbig,
-                        PagIbigAmount: input.PagIbigAmount,
-                        HasCashBond: input.HasCashBond,
-                        CashBondAmount: input.CashBondAmount,
-                        HasOthers: input.HasOthers,
-                        OthersAmount: input.OthersAmount));
-            });
+            onSubmitAsync: input => AppServices.Employees.CreateAsync(
+                AppSession.SessionToken,
+                new CreateEmployeeRequest(
+                    CompanyIds: input.CompanyIds,
+                    EmployeeCode: string.Empty,
+                    EmployeeName: input.FullName,
+                    Email: input.Email,
+                    SalaryType: "MONTHLY",
+                    BasicSalary: input.BasicSalary,
+                    Status: input.Status.ToUpperInvariant(),
+                    DateHired: input.DateHired,
+                    Shift: input.Shift.ToUpperInvariant(),
+                    WorkingDays: EmployeeDirectoryService.FormatWorkingDays(input.WorkingDays),
+                    HasSss: input.HasSss,
+                    SssAmount: input.SssAmount,
+                    HasPhilHealth: input.HasPhilHealth,
+                    PhilHealthAmount: input.PhilHealthAmount,
+                    HasPagIbig: input.HasPagIbig,
+                    PagIbigAmount: input.PagIbigAmount,
+                    HasCashBond: input.HasCashBond,
+                    CashBondAmount: input.CashBondAmount,
+                    HasOthers: input.HasOthers,
+                    OthersAmount: input.OthersAmount,
+                    HasWithholdingTax: input.HasWithholdingTax,
+                    WithholdingTaxAmount: input.WithholdingTaxAmount)),
+            supervisorAssignedCompanyIds: AppSession.IsSupervisor ? AppSession.AssignedCompanies.Select(c => c.CompanyId).ToList() : null,
+            activeCompanyId: AppSession.ActiveCompanyId);
 
         DialogResult dialogResult = modal.ShowDialog(FindForm());
         if (dialogResult == DialogResult.Abort && modal.LastResult is not null)
@@ -514,50 +515,44 @@ public class EmployeeManagementControl : UserControl
     private async Task OpenEditEmployeeModalAsync(EmployeeDto dto, EmployeeRecord record)
     {
         bool isAdminTarget = string.Equals(dto.Role, AuthRepository.RoleAdmin, StringComparison.OrdinalIgnoreCase);
-        var activeCompanies = AppSession.IsAdmin ? _adminCompanies.Where(c => c.IsActive).ToList() : [];
-        IReadOnlyList<string> companyNames = isAdminTarget && !dto.CompanyId.HasValue
-            ? ["Unassigned"]
-            : AppSession.IsAdmin
-                ? activeCompanies.Select(c => c.CompanyName).ToList()
-                : [dto.CompanyName];
+        IReadOnlyList<AssignedCompanyInfo> availableCompanies = AppSession.IsAdmin
+            ? _adminCompanies.Where(c => c.IsActive).Select(c => new AssignedCompanyInfo(c.CompanyId, c.CompanyName)).ToList()
+            : AppSession.AssignedCompanies;
 
         using var modal = new AddEmployeeModal(
             dto.EmployeeCode,
             record,
-            companyNames,
-            lockCompany: AppSession.IsSupervisor || isAdminTarget,
-            onSubmitAsync: input =>
-            {
-                long? targetCompanyId = AppSession.IsAdmin
-                    ? activeCompanies.FirstOrDefault(c => c.CompanyName.Equals(input.Company, StringComparison.OrdinalIgnoreCase))?.CompanyId
-                    : dto.CompanyId;
-
-                return AppServices.Employees.UpdateAsync(
-                    AppSession.SessionToken,
-                    dto.EmployeeId,
-                    new UpdateEmployeeRequest(
-                        ActiveCompanyId: AppSession.IsSupervisor ? AppSession.ActiveCompanyId : targetCompanyId,
-                        EmployeeCode: dto.EmployeeCode,
-                        EmployeeName: input.FullName,
-                        Email: input.Email,
-                        SalaryType: dto.SalaryType,
-                        BasicSalary: input.BasicSalary,
-                        Status: input.Status.ToUpperInvariant(),
-                        TargetCompanyId: targetCompanyId,
-                        DateHired: input.DateHired,
-                        Shift: input.Shift.ToUpperInvariant(),
-                        WorkingDays: EmployeeDirectoryService.FormatWorkingDays(input.WorkingDays),
-                        HasSss: input.HasSss,
-                        SssAmount: input.SssAmount,
-                        HasPhilHealth: input.HasPhilHealth,
-                        PhilHealthAmount: input.PhilHealthAmount,
-                        HasPagIbig: input.HasPagIbig,
-                        PagIbigAmount: input.PagIbigAmount,
-                        HasCashBond: input.HasCashBond,
-                        CashBondAmount: input.CashBondAmount,
-                        HasOthers: input.HasOthers,
-                        OthersAmount: input.OthersAmount));
-            });
+            availableCompanies,
+            lockCompany: isAdminTarget,
+            onSubmitAsync: input => AppServices.Employees.UpdateAsync(
+                AppSession.SessionToken,
+                dto.EmployeeId,
+                new UpdateEmployeeRequest(
+                    ActiveCompanyId: AppSession.IsSupervisor ? AppSession.ActiveCompanyId : input.CompanyIds.FirstOrDefault(),
+                    EmployeeCode: input.EmployeeCode,
+                    EmployeeName: input.FullName,
+                    Email: input.Email,
+                    SalaryType: dto.SalaryType,
+                    BasicSalary: input.BasicSalary,
+                    Status: input.Status.ToUpperInvariant(),
+                    CompanyIds: input.CompanyIds,
+                    DateHired: input.DateHired,
+                    Shift: input.Shift.ToUpperInvariant(),
+                    WorkingDays: EmployeeDirectoryService.FormatWorkingDays(input.WorkingDays),
+                    HasSss: input.HasSss,
+                    SssAmount: input.SssAmount,
+                    HasPhilHealth: input.HasPhilHealth,
+                    PhilHealthAmount: input.PhilHealthAmount,
+                    HasPagIbig: input.HasPagIbig,
+                    PagIbigAmount: input.PagIbigAmount,
+                    HasCashBond: input.HasCashBond,
+                    CashBondAmount: input.CashBondAmount,
+                    HasOthers: input.HasOthers,
+                    OthersAmount: input.OthersAmount,
+                    HasWithholdingTax: input.HasWithholdingTax,
+                    WithholdingTaxAmount: input.WithholdingTaxAmount)),
+            supervisorAssignedCompanyIds: AppSession.IsSupervisor ? AppSession.AssignedCompanies.Select(c => c.CompanyId).ToList() : null,
+            activeCompanyId: AppSession.ActiveCompanyId);
 
         DialogResult dialogResult = modal.ShowDialog(FindForm());
         if (dialogResult == DialogResult.Abort && modal.LastResult is not null)
@@ -579,7 +574,7 @@ public class EmployeeManagementControl : UserControl
             AppSession.SessionToken,
             dto.EmployeeId,
             nextActive,
-            AppSession.IsSupervisor ? AppSession.ActiveCompanyId : dto.CompanyId);
+            AppSession.IsSupervisor ? AppSession.ActiveCompanyId : dto.AssignedCompanies.FirstOrDefault()?.CompanyId);
 
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
@@ -602,7 +597,7 @@ public class EmployeeManagementControl : UserControl
         var result = await AppServices.Employees.ReassignCompanyAsync(
             AppSession.SessionToken,
             dto.EmployeeId,
-            modal.SelectedCompanyId,
+            modal.SelectedCompanyIds,
             modal.KeepInactive);
 
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
@@ -626,7 +621,7 @@ public class EmployeeManagementControl : UserControl
         var result = await AppServices.Employees.DeleteAsync(
             AppSession.SessionToken,
             dto.EmployeeId,
-            AppSession.IsSupervisor ? AppSession.ActiveCompanyId : dto.CompanyId);
+            AppSession.IsSupervisor ? AppSession.ActiveCompanyId : dto.AssignedCompanies.FirstOrDefault()?.CompanyId);
 
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
@@ -664,7 +659,7 @@ public class EmployeeManagementControl : UserControl
         sb.AppendLine("Employee Code,Full Name,Company,Shift,Status,Basic Salary,Date Hired");
         foreach (var e in _lastFiltered)
         {
-            sb.AppendLine($"\"{e.EmployeeCode}\",\"{e.EmployeeName}\",\"{e.CompanyName}\",\"{EmployeeDirectoryService.FormatShiftDisplay(e.Shift)}\",\"{e.Status}\",{e.BasicSalary:F2},\"{e.DateHired:yyyy-MM-dd}\"");
+            sb.AppendLine($"\"{e.EmployeeCode}\",\"{e.EmployeeName}\",\"{e.CompanyNames}\",\"{EmployeeDirectoryService.FormatShiftDisplay(e.Shift)}\",\"{e.Status}\",{e.BasicSalary:F2},\"{e.DateHired:yyyy-MM-dd}\"");
         }
         File.WriteAllText(sfd.FileName, sb.ToString(), Encoding.UTF8);
         MessageBox.Show(FindForm(), $"Exported {_lastFiltered.Count} employee record(s) to CSV.", "Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -674,7 +669,7 @@ public class EmployeeManagementControl : UserControl
         EmployeeId: dto.EmployeeCode,
         Initials: ComputeInitials(dto.EmployeeName),
         FullName: dto.EmployeeName,
-        Company: dto.CompanyName,
+        CompanyNames: dto.CompanyNames,
         Shift: EmployeeDirectoryService.FormatShiftDisplay(dto.Shift),
         Status: FormatStatusLabel(dto.Status),
         DateHired: dto.DateHired.ToDateTime(TimeOnly.MinValue),
@@ -691,7 +686,11 @@ public class EmployeeManagementControl : UserControl
         PhilHealthAmount: dto.PhilHealthAmount,
         PagIbigAmount: dto.PagIbigAmount,
         CashBondAmount: dto.CashBondAmount,
-        OthersAmount: dto.OthersAmount);
+        OthersAmount: dto.OthersAmount,
+        HasWithholdingTax: dto.HasWithholdingTax,
+        WithholdingTaxAmount: dto.WithholdingTaxAmount,
+        AssignedCompanies: dto.AssignedCompanies,
+        DbEmployeeId: dto.EmployeeId);
 
     private static string ComputeInitials(string fullName)
     {

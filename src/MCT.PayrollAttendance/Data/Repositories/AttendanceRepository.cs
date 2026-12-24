@@ -49,6 +49,7 @@ public sealed class AttendanceRepository
     public async Task UpsertBatchAsync(
         IEnumerable<AttendanceRecord> records,
         long recordedByEmployeeId,
+        long companyId,
         CancellationToken ct = default)
     {
         await using var db = _contextFactory();
@@ -76,15 +77,10 @@ public sealed class AttendanceRepository
 
             if (existing is null)
             {
-                if (!emp.CompanyId.HasValue)
-                {
-                    continue;
-                }
-
                 db.AttendanceRecords.Add(new AttendanceEntity
                 {
                     EmployeeId = emp.EmployeeId,
-                    CompanyId = emp.CompanyId.Value,
+                    CompanyId = companyId,
                     AttendanceDate = date,
                     AttendanceStatus = dbStatus,
                     IsProjected = false,

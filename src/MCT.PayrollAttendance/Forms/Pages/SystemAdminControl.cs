@@ -221,7 +221,8 @@ public class SystemAdminControl : UserControl
                 bool isActive = string.Equals(row.Source.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase);
                 var items = new List<(string Text, Action Callback)>
                 {
-                    ("Edit / Assign Companies", () => _ = EditUserAsync(row.Source))
+                    ("Edit / Assign Companies", () => _ = EditUserAsync(row.Source)),
+                    ("Reassign Companies", () => _ = ReassignUserCompaniesAsync(row.Source))
                 };
                 if (isActive && row.Source.MustChangePassword)
                 {
@@ -373,76 +374,96 @@ public class SystemAdminControl : UserControl
 
     private async Task LoadUsersAsync()
     {
-        var result = await AppServices.Users.ListAsync(AppSession.SessionToken);
-        if (AppServices.HandleAuthorizationFailure(result, FindForm()))
+        try
         {
-            return;
-        }
+            var result = await AppServices.Users.ListAsync(AppSession.SessionToken);
+            if (AppServices.HandleAuthorizationFailure(result, FindForm()))
+            {
+                return;
+            }
 
-        _users = result.Data ?? [];
-        _cardUsers.Value = _users.Count.ToString();
-        _cardSupervisors.Value = _users.Count(u => u.Role == "SUPERVISOR" && u.Status == "ACTIVE").ToString();
+            _users = result.Data ?? [];
+            _cardUsers.Value = _users.Count.ToString();
+            _cardSupervisors.Value = _users.Count(u => u.Role == "SUPERVISOR" && u.Status == "ACTIVE").ToString();
 
-        _usersGrid.DataSource = _users.Select(u => new UserRow
-        {
-            Source = u,
-            Code = u.EmployeeCode,
-            Account = $"{u.FullName} ({u.Email})",
-            Role = MctTableHelper.CreateStatusTag(u.Role == "ADMIN" ? "Admin" : "Supervisor"),
-            Companies = u.Role == "ADMIN"
-                ? "All Companies (Global)"
-                : (u.AssignedCompanies.Count == 0
+            _usersGrid.DataSource = _users.Select(u => new UserRow
+            {
+                Source = u,
+                Code = u.EmployeeCode,
+                Account = $"{u.FullName} ({u.Email})",
+                Role = MctTableHelper.CreateStatusTag(u.Role == "ADMIN" ? "Admin" : "Supervisor"),
+                Companies = u.AssignedCompanies.Count == 0
                     ? "None assigned"
-                    : string.Join(", ", u.AssignedCompanies.Select(c => c.CompanyName))),
-            Status = MctTableHelper.CreateStatusTag(
-                u.Status == "ACTIVE"
-                    ? (u.MustChangePassword ? "Pending Setup" : "Active")
-                    : "Inactive"),
-            Action = new AntdUI.CellLink("manage", "Manage")
-        }).ToList();
+                    : string.Join(", ", u.AssignedCompanies.Select(c => c.CompanyName)),
+                Status = MctTableHelper.CreateStatusTag(
+                    u.Status == "ACTIVE"
+                        ? (u.MustChangePassword ? "Pending Setup" : "Active")
+                        : "Inactive"),
+                Action = new AntdUI.CellLink("manage", "Manage")
+            }).ToList();
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or DbUpdateException)
+        {
+            ShowTransientDatabaseError("load user accounts");
+        }
+        catch (Exception)
+        {
+            ShowFriendlyError("Unable to load user accounts right now. Please try again.");
+        }
     }
 
     private async Task LoadAuditLogsAsync()
     {
-        string? mod = _cboAuditModule.SelectedIndex > 0 ? _cboAuditModule.SelectedItem?.ToString() : null;
-        string? act = _cboAuditAction.SelectedIndex > 0 ? _cboAuditAction.SelectedItem?.ToString() : null;
-        long? companyId = null;
-        if (_cboAuditCompany.SelectedIndex > 0)
+        try
         {
-            string? selectedName = _cboAuditCompany.SelectedItem?.ToString();
-            companyId = _companies.FirstOrDefault(c => c.CompanyName == selectedName)?.CompanyId;
+            string? mod = _cboAuditModule.SelectedIndex > 0 ? _cboAuditModule.SelectedItem?.ToString() : null;
+            string? act = _cboAuditAction.SelectedIndex > 0 ? _cboAuditAction.SelectedItem?.ToString() : null;
+            long? companyId = null;
+            if (_cboAuditCompany.SelectedIndex > 0)
+            {
+                string? selectedName = _cboAuditCompany.SelectedItem?.ToString();
+                companyId = _companies.FirstOrDefault(c => c.CompanyName == selectedName)?.CompanyId;
+            }
+
+            DateTimeOffset? fromUtc = _dtAuditFrom.Checked
+                ? new DateTimeOffset(_dtAuditFrom.Value.Date, TimeSpan.Zero)
+                : null;
+            DateTimeOffset? toUtc = _dtAuditTo.Checked
+                ? new DateTimeOffset(_dtAuditTo.Value.Date.AddDays(1).AddTicks(-1), TimeSpan.Zero)
+                : null;
+
+            var result = await AppServices.AuditLogs.QueryAsync(
+                AppSession.SessionToken,
+                new AuditLogQueryFilter(mod, act, companyId, fromUtc, toUtc, _auditPage, AuditPageSize));
+
+            if (AppServices.HandleAuthorizationFailure(result, FindForm()) || result.Data is null)
+            {
+                return;
+            }
+
+            _cardAuditEvents.Value = result.Data.TotalCount.ToString("N0");
+
+            _auditGrid.DataSource = result.Data.Items.Select(a => new AuditRow
+            {
+                Timestamp = a.CreatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss"),
+                Actor = a.ActorName,
+                Company = a.CompanyName,
+                Module = a.Module,
+                Action = a.Action,
+                Target = a.RecordId.HasValue ? $"{a.TableName} #{a.RecordId}" : a.TableName,
+                Details = a.NewValues ?? a.OldValues ?? "-"
+            }).ToList();
+
+            _auditPagination.SetPageInfo(result.Data.Items.Count, result.Data.TotalCount, result.Data.Page, result.Data.TotalPages);
         }
-
-        DateTimeOffset? fromUtc = _dtAuditFrom.Checked
-            ? new DateTimeOffset(_dtAuditFrom.Value.Date, TimeSpan.Zero)
-            : null;
-        DateTimeOffset? toUtc = _dtAuditTo.Checked
-            ? new DateTimeOffset(_dtAuditTo.Value.Date.AddDays(1).AddTicks(-1), TimeSpan.Zero)
-            : null;
-
-        var result = await AppServices.AuditLogs.QueryAsync(
-            AppSession.SessionToken,
-            new AuditLogQueryFilter(mod, act, companyId, fromUtc, toUtc, _auditPage, AuditPageSize));
-
-        if (AppServices.HandleAuthorizationFailure(result, FindForm()) || result.Data is null)
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or DbUpdateException)
         {
-            return;
+            ShowTransientDatabaseError("load audit logs");
         }
-
-        _cardAuditEvents.Value = result.Data.TotalCount.ToString("N0");
-
-        _auditGrid.DataSource = result.Data.Items.Select(a => new AuditRow
+        catch (Exception)
         {
-            Timestamp = a.CreatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss"),
-            Actor = a.ActorName,
-            Company = a.CompanyName,
-            Module = a.Module,
-            Action = a.Action,
-            Target = a.RecordId.HasValue ? $"{a.TableName} #{a.RecordId}" : a.TableName,
-            Details = a.NewValues ?? a.OldValues ?? "-"
-        }).ToList();
-
-        _auditPagination.SetPageInfo(result.Data.Items.Count, result.Data.TotalCount, result.Data.Page, result.Data.TotalPages);
+            ShowFriendlyError("Unable to load audit logs right now. Please try again.");
+        }
     }
 
     private async Task CreateCompanyAsync()
@@ -628,6 +649,33 @@ public class SystemAdminControl : UserControl
         catch (Exception)
         {
             ShowFriendlyError("Changes were saved, but the list could not be refreshed right now.");
+        }
+    }
+
+    private async Task ReassignUserCompaniesAsync(UserAccountDto user)
+    {
+        var activeCompanies = _companies.Where(c => c.IsActive).ToList();
+        if (activeCompanies.Count == 0)
+        {
+            ShowFriendlyError("No active companies exist to reassign this user.");
+            return;
+        }
+
+        using var modal = new ReassignEmployeeCompanyModal(user, activeCompanies);
+        if (modal.ShowDialog(FindForm()) != DialogResult.OK)
+        {
+            return;
+        }
+
+        var result = await AppServices.Employees.ReassignCompanyAsync(
+            AppSession.SessionToken,
+            user.EmployeeId,
+            modal.SelectedCompanyIds,
+            modal.KeepInactive);
+
+        if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
+        {
+            await RefreshAllAsync();
         }
     }
 

@@ -16,6 +16,8 @@ public interface IEmployeeRepository
 
     Task<string> GetNextEmployeeCodeAsync(PayrollDbContext db, int year, CancellationToken ct = default);
 
+    Task<string> GetNextStaffCodeAsync(PayrollDbContext db, string prefix, CancellationToken ct = default);
+
     Task<bool> ExistsByEmailAsync(
         PayrollDbContext db,
         string normalizedEmail,
@@ -49,7 +51,8 @@ public sealed class EmployeeRepository : IEmployeeRepository
         await using var db = _contextFactory();
         var query = db.Employees
             .AsNoTracking()
-            .Include(e => e.Company)
+            .Include(e => e.EmployeeCompanies)
+                .ThenInclude(ec => ec.Company)
             .Include(e => e.Salary)
             .Include(e => e.Benefits)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
@@ -57,7 +60,7 @@ public sealed class EmployeeRepository : IEmployeeRepository
 
         if (companyId.HasValue)
         {
-            query = query.Where(e => e.CompanyId == companyId.Value);
+            query = query.Where(e => e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId.Value));
         }
 
         var entities = await query
@@ -69,21 +72,27 @@ public sealed class EmployeeRepository : IEmployeeRepository
 
     public async Task<EmployeeRecord?> GetByCodeAsync(string employeeCode, CancellationToken ct = default)
     {
+        string normalized = employeeCode.Trim().ToLowerInvariant();
         await using var db = _contextFactory();
         var entity = await db.Employees
             .AsNoTracking()
-            .Include(e => e.Company)
+            .Include(e => e.EmployeeCompanies)
+                .ThenInclude(ec => ec.Company)
             .Include(e => e.Salary)
             .Include(e => e.Benefits)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
-            .FirstOrDefaultAsync(e => e.EmployeeCode == employeeCode, ct);
+            .FirstOrDefaultAsync(e => e.EmployeeCode.ToLower() == normalized, ct);
 
         return entity is null ? null : MapToRecord(entity);
     }
 
     public async Task<string> GetNextEmployeeCodeAsync(PayrollDbContext db, int year, CancellationToken ct = default)
     {
-        string prefix = $"EMP-{year}-";
+        return await GetNextStaffCodeAsync(db, $"EMP-{year}-", ct);
+    }
+
+    public async Task<string> GetNextStaffCodeAsync(PayrollDbContext db, string prefix, CancellationToken ct = default)
+    {
         List<string> existingCodes = await db.Employees
             .AsNoTracking()
             .Where(e => e.EmployeeCode.StartsWith(prefix))
@@ -134,24 +143,53 @@ public sealed class EmployeeRepository : IEmployeeRepository
     public async Task UpsertAsync(EmployeeRecord record, CancellationToken ct = default)
     {
         await using var db = _contextFactory();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
 
-        var company = await db.Companies
-            .FirstOrDefaultAsync(c => c.CompanyName == record.Company, ct);
-        if (company is null)
+        var targetCompanyIds = new List<long>();
+        if (record.AssignedCompanies is { Count: > 0 })
         {
-            company = new CompanyEntity
+            targetCompanyIds.AddRange(record.AssignedCompanies.Select(c => c.CompanyId).Distinct());
+        }
+        else if (!string.IsNullOrWhiteSpace(record.CompanyNames) && !string.Equals(record.CompanyNames, "Unassigned", StringComparison.OrdinalIgnoreCase))
+        {
+            var names = record.CompanyNames
+                .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            foreach (string name in names)
             {
-                CompanyName = record.Company,
-                IsActive = true
-            };
-            db.Companies.Add(company);
-            await db.SaveChangesAsync(ct);
+                var company = await db.Companies.FirstOrDefaultAsync(c => c.CompanyName == name, ct);
+                if (company is null)
+                {
+                    company = new CompanyEntity
+                    {
+                        CompanyName = name,
+                        IsActive = true,
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    };
+                    db.Companies.Add(company);
+                    await db.SaveChangesAsync(ct);
+                }
+
+                targetCompanyIds.Add(company.CompanyId);
+            }
         }
 
-        var entity = await db.Employees
-            .Include(e => e.Salary)
-            .Include(e => e.Benefits)
-            .FirstOrDefaultAsync(e => e.EmployeeCode == record.EmployeeId, ct);
+        string normalizedCode = record.EmployeeId.Trim().ToUpperInvariant();
+        string normalizedCodeLower = normalizedCode.ToLowerInvariant();
+        EmployeeEntity? entity = record.DbEmployeeId is > 0
+            ? await db.Employees
+                .Include(e => e.Salary)
+                .Include(e => e.Benefits)
+                .Include(e => e.EmployeeCompanies)
+                .FirstOrDefaultAsync(e => e.EmployeeId == record.DbEmployeeId.Value, ct)
+            : await db.Employees
+                .Include(e => e.Salary)
+                .Include(e => e.Benefits)
+                .Include(e => e.EmployeeCompanies)
+                .FirstOrDefaultAsync(e => e.EmployeeCode.ToLower() == normalizedCodeLower, ct);
 
         string normalizedStatus = record.Status.Trim().ToUpperInvariant() switch
         {
@@ -168,14 +206,12 @@ public sealed class EmployeeRepository : IEmployeeRepository
         string workingDays = EmployeeDirectoryService.FormatWorkingDays(record.WorkingDays);
         DateOnly dateHired = DateOnly.FromDateTime(record.DateHired.Date);
         string? normalizedEmail = string.IsNullOrWhiteSpace(record.Email) ? null : record.Email.Trim().ToLowerInvariant();
-        DateTimeOffset now = DateTimeOffset.UtcNow;
 
         if (entity is null)
         {
             entity = new EmployeeEntity
             {
-                CompanyId = company.CompanyId,
-                EmployeeCode = record.EmployeeId.Trim(),
+                EmployeeCode = normalizedCode,
                 EmployeeName = record.FullName.Trim(),
                 EmployeeEmail = normalizedEmail,
                 Status = normalizedStatus,
@@ -207,15 +243,27 @@ public sealed class EmployeeRepository : IEmployeeRepository
                     CashBondAmount = record.HasCashBond ? (record.CashBondAmount ?? 0m) : 0m,
                     HasOthers = record.HasOthers,
                     OthersAmount = record.HasOthers ? (record.OthersAmount ?? 0m) : 0m,
+                    HasWithholdingTax = record.HasWithholdingTax,
+                    WithholdingTaxAmount = record.HasWithholdingTax ? (record.WithholdingTaxAmount ?? 0m) : 0m,
                     CreatedAt = now,
                     UpdatedAt = now
                 }
             };
+
+            foreach (long cid in targetCompanyIds.Distinct())
+            {
+                entity.EmployeeCompanies.Add(new EmployeeCompanyEntity
+                {
+                    CompanyId = cid,
+                    CreatedAt = now
+                });
+            }
+
             db.Employees.Add(entity);
         }
         else
         {
-            entity.CompanyId = company.CompanyId;
+            entity.EmployeeCode = normalizedCode;
             entity.EmployeeName = record.FullName.Trim();
             entity.EmployeeEmail = normalizedEmail;
             entity.Status = normalizedStatus;
@@ -223,6 +271,26 @@ public sealed class EmployeeRepository : IEmployeeRepository
             entity.Shift = normalizedShift;
             entity.WorkingDays = workingDays;
             entity.UpdatedAt = now;
+
+            var targetSet = targetCompanyIds.ToHashSet();
+            var toRemove = entity.EmployeeCompanies.Where(ec => !targetSet.Contains(ec.CompanyId)).ToList();
+            if (toRemove.Count > 0)
+            {
+                db.EmployeeCompanies.RemoveRange(toRemove);
+            }
+
+            foreach (long cid in targetSet)
+            {
+                if (!entity.EmployeeCompanies.Any(ec => ec.CompanyId == cid))
+                {
+                    db.EmployeeCompanies.Add(new EmployeeCompanyEntity
+                    {
+                        EmployeeId = entity.EmployeeId,
+                        CompanyId = cid,
+                        CreatedAt = now
+                    });
+                }
+            }
 
             if (entity.Salary is null)
             {
@@ -256,6 +324,8 @@ public sealed class EmployeeRepository : IEmployeeRepository
                     CashBondAmount = record.HasCashBond ? (record.CashBondAmount ?? 0m) : 0m,
                     HasOthers = record.HasOthers,
                     OthersAmount = record.HasOthers ? (record.OthersAmount ?? 0m) : 0m,
+                    HasWithholdingTax = record.HasWithholdingTax,
+                    WithholdingTaxAmount = record.HasWithholdingTax ? (record.WithholdingTaxAmount ?? 0m) : 0m,
                     CreatedAt = now,
                     UpdatedAt = now
                 };
@@ -272,6 +342,8 @@ public sealed class EmployeeRepository : IEmployeeRepository
                 entity.Benefits.CashBondAmount = record.HasCashBond ? (record.CashBondAmount ?? 0m) : 0m;
                 entity.Benefits.HasOthers = record.HasOthers;
                 entity.Benefits.OthersAmount = record.HasOthers ? (record.OthersAmount ?? 0m) : 0m;
+                entity.Benefits.HasWithholdingTax = record.HasWithholdingTax;
+                entity.Benefits.WithholdingTaxAmount = record.HasWithholdingTax ? (record.WithholdingTaxAmount ?? 0m) : 0m;
                 entity.Benefits.UpdatedAt = now;
             }
         }
@@ -286,12 +358,21 @@ public sealed class EmployeeRepository : IEmployeeRepository
         decimal allowances = e.Allowances.Sum(a => a.Amount);
         string status = char.ToUpperInvariant(e.Status[0]) + e.Status[1..].ToLowerInvariant();
         EmployeeBenefitsEntity? b = e.Benefits;
+        List<AssignedCompanyInfo> assignedCompanies = e.EmployeeCompanies
+            .Where(ec => ec.Company is not null && ec.Company.IsActive)
+            .Select(ec => new AssignedCompanyInfo(ec.CompanyId, ec.Company!.CompanyName))
+            .DistinctBy(c => c.CompanyId)
+            .OrderBy(c => c.CompanyName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        string companyNames = assignedCompanies.Count > 0
+            ? string.Join(", ", assignedCompanies.Select(c => c.CompanyName))
+            : "Unassigned";
 
         return new EmployeeRecord(
             EmployeeId: e.EmployeeCode,
             Initials: initials,
             FullName: e.EmployeeName,
-            Company: e.Company?.CompanyName ?? "Unassigned",
+            CompanyNames: companyNames,
             Shift: EmployeeDirectoryService.FormatShiftDisplay(e.Shift),
             Status: status,
             DateHired: e.DateHired.ToDateTime(TimeOnly.MinValue),
@@ -308,7 +389,11 @@ public sealed class EmployeeRepository : IEmployeeRepository
             PhilHealthAmount: b?.PhilHealthAmount ?? 0m,
             PagIbigAmount: b?.PagIbigAmount ?? 0m,
             CashBondAmount: b?.CashBondAmount ?? 0m,
-            OthersAmount: b?.OthersAmount ?? 0m);
+            OthersAmount: b?.OthersAmount ?? 0m,
+            HasWithholdingTax: b?.HasWithholdingTax ?? false,
+            WithholdingTaxAmount: b?.WithholdingTaxAmount ?? 0m,
+            AssignedCompanies: assignedCompanies,
+            DbEmployeeId: e.EmployeeId);
     }
 
     private static string BuildInitials(string fullName)

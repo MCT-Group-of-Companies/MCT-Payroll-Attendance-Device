@@ -144,7 +144,6 @@ public sealed class AuthorizationService : IAuthorizationService
             employee.EmployeeEmail ?? string.Empty,
             employee.Role,
             employee.Status,
-            employee.CompanyId,
             activeAssignedCompanies,
             resolvedActiveCompanyId);
 

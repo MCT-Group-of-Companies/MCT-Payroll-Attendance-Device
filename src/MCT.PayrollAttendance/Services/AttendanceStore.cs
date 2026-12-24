@@ -238,17 +238,19 @@ public sealed class AttendanceStore
     public async Task<bool> PersistToDatabaseAsync(
         IEnumerable<AttendanceRecord> records,
         long recordedByUserId,
+        long? companyId = null,
         CancellationToken ct = default)
     {
         try
         {
-            if (!await Data.DbContextFactory.CanConnectAsync(ct))
+            long? resolvedCompanyId = companyId ?? AppSession.ActiveCompanyId;
+            if (!resolvedCompanyId.HasValue || !await Data.DbContextFactory.CanConnectAsync(ct))
             {
                 return false;
             }
 
             var repo = new Data.Repositories.AttendanceRepository();
-            await repo.UpsertBatchAsync(records, recordedByUserId, ct);
+            await repo.UpsertBatchAsync(records, recordedByUserId, resolvedCompanyId.Value, ct);
             return true;
         }
         catch

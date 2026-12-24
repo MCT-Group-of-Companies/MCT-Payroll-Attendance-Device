@@ -130,7 +130,8 @@ public sealed class CreateUserAccountTests : IDisposable
             "Jane.Doe@mct.local",
             "SUPERVISOR",
             [company.CompanyId],
-            IsActive: true));
+            IsActive: true,
+            BasicSalary: 25000m));
 
         Assert.True(result.IsSuccess);
         Assert.True(result.Data!.MustChangePassword);
@@ -165,7 +166,8 @@ public sealed class CreateUserAccountTests : IDisposable
             "fail@mct.local",
             "SUPERVISOR",
             [company.CompanyId],
-            IsActive: true));
+            IsActive: true,
+            BasicSalary: 25000m));
 
         Assert.False(result.IsSuccess);
         Assert.Equal(ServiceErrorCode.Conflict, result.ErrorCode);
@@ -193,7 +195,8 @@ public sealed class CreateUserAccountTests : IDisposable
             "orphan@mct.local",
             "SUPERVISOR",
             [company.CompanyId],
-            IsActive: true));
+            IsActive: true,
+            BasicSalary: 25000m));
 
         Assert.False(result.IsSuccess);
         Assert.Equal(ServiceErrorCode.Conflict, result.ErrorCode);
@@ -218,7 +221,8 @@ public sealed class CreateUserAccountTests : IDisposable
             "inactive@mct.local",
             "SUPERVISOR",
             [],
-            IsActive: false));
+            IsActive: false,
+            BasicSalary: 25000m));
 
         Assert.True(result.IsSuccess);
         Assert.Equal("INACTIVE", result.Data!.Status);
@@ -236,7 +240,7 @@ public sealed class CreateUserAccountTests : IDisposable
         var service = CreateUserService(new FixedGenerator(tempPw));
 
         var created = await service.CreateAsync(adminToken, new CreateUserRequest(
-            null, "New Sup", "newsup@mct.local", "SUPERVISOR", [company.CompanyId], IsActive: true));
+            null, "New Sup", "newsup@mct.local", "SUPERVISOR", [company.CompanyId], IsActive: true, BasicSalary: 25000m));
         Assert.True(created.IsSuccess);
 
         // First sign-in returns MustChangePassword with no auth_sessions row
@@ -286,7 +290,7 @@ public sealed class CreateUserAccountTests : IDisposable
         var service = CreateUserService(generator);
 
         var created = await service.CreateAsync(adminToken, new CreateUserRequest(
-            null, "Expiring Sup", "exp@mct.local", "SUPERVISOR", [company.CompanyId], IsActive: true));
+            null, "Expiring Sup", "exp@mct.local", "SUPERVISOR", [company.CompanyId], IsActive: true, BasicSalary: 25000m));
         Assert.True(created.IsSuccess);
 
         // Advance clock past 72 hours (and re-authenticate admin since admin's 2h session also expired)
@@ -342,7 +346,8 @@ public sealed class CreateUserAccountTests : IDisposable
             "dbfail@mct.local",
             "SUPERVISOR",
             [company.CompanyId],
-            IsActive: true));
+            IsActive: true,
+            BasicSalary: 25000m));
 
         Assert.False(result.IsSuccess);
         Assert.Equal(ServiceErrorCode.Conflict, result.ErrorCode);
@@ -387,7 +392,8 @@ public sealed class CreateUserAccountTests : IDisposable
             "timeout@mct.local",
             "SUPERVISOR",
             [company.CompanyId],
-            IsActive: true));
+            IsActive: true,
+            BasicSalary: 25000m));
 
         Assert.False(result.IsSuccess);
         Assert.Equal(ServiceErrorCode.Conflict, result.ErrorCode);
@@ -458,7 +464,6 @@ public sealed class CreateUserAccountTests : IDisposable
             Email: "maria.santos@mct.local",
             Role: "SUPERVISOR",
             Status: "ACTIVE",
-            HomeCompanyId: 1,
             AssignedCompanies: [new AssignedCompanyInfo(1, "MCT Holdings")],
             LastLoginAt: null,
             CreatedAt: _clock.GetUtcNow(),
@@ -485,7 +490,6 @@ public sealed class CreateUserAccountTests : IDisposable
             Email: "carlos.reyes@mct.local",
             Role: "ADMIN",
             Status: "INACTIVE",
-            HomeCompanyId: null,
             AssignedCompanies: [],
             LastLoginAt: null,
             CreatedAt: _clock.GetUtcNow(),

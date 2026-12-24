@@ -34,7 +34,9 @@ public static class PayslipDocumentService
             + EmployeeDirectoryService.GetCashBondContribution(employee)
             + EmployeeDirectoryService.GetOthersContribution(employee)) / 2m, 2);
 
-        decimal deductionsSemi = Math.Max(0m, defaultDeductions - (defaultBenefitsSemi - actualBenefitsSemi));
+        decimal deductionsSemi = employee.HasWithholdingTax
+            ? Math.Max(0m, actualBenefitsSemi + Math.Round(EmployeeDirectoryService.GetWithholdingTaxContribution(employee) / 2m, 2))
+            : Math.Max(0m, defaultDeductions - (defaultBenefitsSemi - actualBenefitsSemi));
         decimal netSemi = Math.Max(0m, grossSemi - deductionsSemi);
         return new SemiMonthlyBreakdown(basicSemi, allowSemi, grossSemi, deductionsSemi, netSemi);
     }

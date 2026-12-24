@@ -3,6 +3,7 @@ using MCT.PayrollAttendance.Services.Auth;
 namespace MCT.PayrollAttendance.Services.Employees;
 
 public sealed record ValidatedEmployeeInput(
+    string EmployeeCode,
     string EmployeeName,
     string? Email,
     string Status,
@@ -20,13 +21,17 @@ public sealed record ValidatedEmployeeInput(
     bool HasCashBond,
     decimal CashBondAmount,
     bool HasOthers,
-    decimal OthersAmount);
+    decimal OthersAmount,
+    bool HasWithholdingTax,
+    decimal WithholdingTaxAmount);
 
 /// <summary>
 /// Backend domain validator and normalizer for employee create and update requests.
 /// </summary>
 public static class EmployeeValidator
 {
+    public const int MinCodeLength = 2;
+    public const int MaxCodeLength = 50;
     public const int MinNameLength = 2;
     public const int MaxNameLength = 100;
     public const int MaxEmailLength = 100;
@@ -35,11 +40,16 @@ public static class EmployeeValidator
         CreateEmployeeRequest request,
         DateOnly localToday,
         out ValidatedEmployeeInput? validated,
-        out string? errorMessage)
+        out string? errorMessage,
+        bool requireEmail = false,
+        bool requireEmployeeCode = false)
     {
         return TryValidateCore(
+            request.EmployeeCode,
+            requireEmployeeCode,
             request.EmployeeName,
             request.Email,
+            requireEmail,
             request.Status,
             allowResignedOrTerminated: true,
             request.Shift,
@@ -57,6 +67,8 @@ public static class EmployeeValidator
             request.CashBondAmount,
             request.HasOthers,
             request.OthersAmount,
+            request.HasWithholdingTax,
+            request.WithholdingTaxAmount,
             localToday,
             out validated,
             out errorMessage);
@@ -66,11 +78,16 @@ public static class EmployeeValidator
         UpdateEmployeeRequest request,
         DateOnly localToday,
         out ValidatedEmployeeInput? validated,
-        out string? errorMessage)
+        out string? errorMessage,
+        bool requireEmail = false,
+        bool requireEmployeeCode = true)
     {
         return TryValidateCore(
+            request.EmployeeCode,
+            requireEmployeeCode,
             request.EmployeeName,
             request.Email,
+            requireEmail,
             request.Status,
             allowResignedOrTerminated: true,
             request.Shift,
@@ -88,14 +105,19 @@ public static class EmployeeValidator
             request.CashBondAmount,
             request.HasOthers,
             request.OthersAmount,
+            request.HasWithholdingTax,
+            request.WithholdingTaxAmount,
             localToday,
             out validated,
             out errorMessage);
     }
 
-    private static bool TryValidateCore(
+    public static bool TryValidateFields(
+        string? rawEmployeeCode,
+        bool requireEmployeeCode,
         string? rawName,
         string? rawEmail,
+        bool requireEmail,
         string? rawStatus,
         bool allowResignedOrTerminated,
         string? rawShift,
@@ -113,11 +135,123 @@ public static class EmployeeValidator
         decimal cashBondAmount,
         bool hasOthers,
         decimal othersAmount,
+        bool hasWithholdingTax,
+        decimal withholdingTaxAmount,
+        DateOnly localToday,
+        out ValidatedEmployeeInput? validated,
+        out string? errorMessage)
+    {
+        return TryValidateCore(
+            rawEmployeeCode,
+            requireEmployeeCode,
+            rawName,
+            rawEmail,
+            requireEmail,
+            rawStatus,
+            allowResignedOrTerminated,
+            rawShift,
+            rawSalaryType,
+            rawBasicSalary,
+            dateHired,
+            rawWorkingDays,
+            hasSss,
+            sssAmount,
+            hasPhilHealth,
+            philHealthAmount,
+            hasPagIbig,
+            pagIbigAmount,
+            hasCashBond,
+            cashBondAmount,
+            hasOthers,
+            othersAmount,
+            hasWithholdingTax,
+            withholdingTaxAmount,
+            localToday,
+            out validated,
+            out errorMessage);
+    }
+
+    public static bool TryNormalizeEmployeeCode(
+        string? rawCode,
+        bool required,
+        out string normalizedCode,
+        out string? errorMessage)
+    {
+        normalizedCode = string.Empty;
+        if (ContainsControlChars(rawCode))
+        {
+            errorMessage = "Employee Code contains unsupported control characters.";
+            return false;
+        }
+
+        string trimmed = (rawCode ?? string.Empty).Trim().ToUpperInvariant();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            if (required)
+            {
+                errorMessage = "Employee Code is required.";
+                return false;
+            }
+
+            errorMessage = null;
+            return true;
+        }
+
+        if (trimmed.Length < MinCodeLength || trimmed.Length > MaxCodeLength)
+        {
+            errorMessage = $"Employee Code must be between {MinCodeLength} and {MaxCodeLength} characters.";
+            return false;
+        }
+
+        foreach (char c in trimmed)
+        {
+            if (!char.IsLetterOrDigit(c) && c != '-' && c != '_')
+            {
+                errorMessage = "Employee Code may only contain letters, digits, '-' and '_' (no spaces or commas).";
+                return false;
+            }
+        }
+
+        normalizedCode = trimmed;
+        errorMessage = null;
+        return true;
+    }
+
+    private static bool TryValidateCore(
+        string? rawEmployeeCode,
+        bool requireEmployeeCode,
+        string? rawName,
+        string? rawEmail,
+        bool requireEmail,
+        string? rawStatus,
+        bool allowResignedOrTerminated,
+        string? rawShift,
+        string? rawSalaryType,
+        decimal rawBasicSalary,
+        DateOnly dateHired,
+        string? rawWorkingDays,
+        bool hasSss,
+        decimal sssAmount,
+        bool hasPhilHealth,
+        decimal philHealthAmount,
+        bool hasPagIbig,
+        decimal pagIbigAmount,
+        bool hasCashBond,
+        decimal cashBondAmount,
+        bool hasOthers,
+        decimal othersAmount,
+        bool hasWithholdingTax,
+        decimal withholdingTaxAmount,
         DateOnly localToday,
         out ValidatedEmployeeInput? validated,
         out string? errorMessage)
     {
         validated = null;
+
+        if (!TryNormalizeEmployeeCode(rawEmployeeCode, requireEmployeeCode, out string normalizedCode, out errorMessage))
+        {
+            return false;
+        }
 
         if (ContainsControlChars(rawName))
         {
@@ -139,7 +273,15 @@ public static class EmployeeValidator
         }
 
         string? normalizedEmail = null;
-        if (!string.IsNullOrWhiteSpace(rawEmail))
+        if (string.IsNullOrWhiteSpace(rawEmail))
+        {
+            if (requireEmail)
+            {
+                errorMessage = "Email Address is required.";
+                return false;
+            }
+        }
+        else
         {
             if (ContainsControlChars(rawEmail))
             {
@@ -211,12 +353,14 @@ public static class EmployeeValidator
             || !TryNormalizeBenefit("PhilHealth", hasPhilHealth, philHealthAmount, out decimal normalizedPhilHealth, out errorMessage)
             || !TryNormalizeBenefit("Pag-IBIG", hasPagIbig, pagIbigAmount, out decimal normalizedPagIbig, out errorMessage)
             || !TryNormalizeBenefit("CashBond", hasCashBond, cashBondAmount, out decimal normalizedCashBond, out errorMessage)
-            || !TryNormalizeBenefit("Others", hasOthers, othersAmount, out decimal normalizedOthers, out errorMessage))
+            || !TryNormalizeBenefit("Others", hasOthers, othersAmount, out decimal normalizedOthers, out errorMessage)
+            || !TryNormalizeBenefit("Withholding Tax", hasWithholdingTax, withholdingTaxAmount, out decimal normalizedWithholdingTax, out errorMessage))
         {
             return false;
         }
 
         validated = new ValidatedEmployeeInput(
+            EmployeeCode: normalizedCode,
             EmployeeName: name,
             Email: normalizedEmail,
             Status: statusUpper,
@@ -234,7 +378,9 @@ public static class EmployeeValidator
             HasCashBond: hasCashBond,
             CashBondAmount: normalizedCashBond,
             HasOthers: hasOthers,
-            OthersAmount: normalizedOthers);
+            OthersAmount: normalizedOthers,
+            HasWithholdingTax: hasWithholdingTax,
+            WithholdingTaxAmount: normalizedWithholdingTax);
 
         errorMessage = null;
         return true;

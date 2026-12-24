@@ -4,9 +4,10 @@ using MCT.PayrollAttendance.Services.Employees;
 namespace MCT.PayrollAttendance.Forms.Validation;
 
 public sealed record EmployeeFormInput(
+    string EmployeeCode,
     string FullName,
     string? Email,
-    string Company,
+    IReadOnlyList<long> CompanyIds,
     string Shift,
     string Status,
     decimal BasicSalary,
@@ -21,10 +22,13 @@ public sealed record EmployeeFormInput(
     bool HasCashBond,
     decimal CashBondAmount,
     bool HasOthers,
-    decimal OthersAmount);
+    decimal OthersAmount,
+    bool HasWithholdingTax,
+    decimal WithholdingTaxAmount);
 
 public sealed record EmployeeFormValidationResult(
     bool IsValid,
+    string? EmployeeCodeError,
     string? FullNameError,
     string? EmailError,
     string? CompanyError,
@@ -38,17 +42,19 @@ public sealed record EmployeeFormValidationResult(
     string? PagIbigAmountError,
     string? CashBondAmountError,
     string? OthersAmountError,
+    string? WithholdingTaxAmountError,
     EmployeeFormInput? Input);
 
 /// <summary>
-/// Frontend input validator for Add and Edit Employee forms before any database call.
+/// Frontend input validator for Add/Edit Employee and User Account payroll forms before any database call.
 /// </summary>
 public static class EmployeeFormValidator
 {
     public static EmployeeFormValidationResult Validate(
+        string? rawEmployeeCode,
         string? rawFullName,
         string? rawEmail,
-        string? selectedCompany,
+        IReadOnlyList<long>? selectedCompanyIds,
         string? selectedShift,
         string? selectedStatus,
         string? rawBasicSalary,
@@ -64,16 +70,32 @@ public static class EmployeeFormValidator
         string? rawCashBondAmount,
         bool hasOthers,
         string? rawOthersAmount,
+        bool hasWithholdingTax = false,
+        string? rawWithholdingTaxAmount = null,
         bool isEditMode = false,
+        bool requireEmployeeCode = false,
+        bool requireEmail = false,
         DateOnly? localTodayOverride = null)
     {
         DateOnly localToday = localTodayOverride ?? DateOnly.FromDateTime(DateTime.Today);
 
+        string? employeeCodeError = EmployeeValidator.TryNormalizeEmployeeCode(
+            rawEmployeeCode,
+            requireEmployeeCode,
+            out string normalizedCode,
+            out string? codeMsg)
+            ? null
+            : codeMsg;
         string? fullNameError = ValidateFullName(rawFullName, out string normalizedName);
-        string? emailError = ValidateOptionalEmail(rawEmail, out string? normalizedEmail);
-        string? companyError = string.IsNullOrWhiteSpace(selectedCompany) ? "Company is required." : null;
+        string? emailError = ValidateEmail(rawEmail, requireEmail, out string? normalizedEmail);
         string? shiftError = ValidateShift(selectedShift, out string normalizedShift);
         string? statusError = ValidateStatus(selectedStatus, isEditMode, out string normalizedStatus);
+        List<long> companyIds = (selectedCompanyIds ?? []).Where(id => id > 0).Distinct().ToList();
+        bool requiresCompany = string.Equals(normalizedStatus, "Active", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrEmpty(normalizedStatus);
+        string? companyError = requiresCompany && companyIds.Count == 0
+            ? "Select at least one active company."
+            : null;
         string? salaryError = ValidateBasicSalary(rawBasicSalary, out decimal parsedSalary);
         string? dateHiredError = dateHired > localToday ? "Date Hired cannot be in the future." : null;
         string? workingDaysError = ValidateWorkingDays(workingDays, out bool[] normalizedDays);
@@ -83,8 +105,10 @@ public static class EmployeeFormValidator
         string? pagIbigError = ValidateBenefitAmount("Pag-IBIG", hasPagIbig, rawPagIbigAmount, out decimal pagIbigAmount);
         string? cashBondError = ValidateBenefitAmount("CashBond", hasCashBond, rawCashBondAmount, out decimal cashBondAmount);
         string? othersError = ValidateBenefitAmount("Others", hasOthers, rawOthersAmount, out decimal othersAmount);
+        string? withholdingTaxError = ValidateBenefitAmount("Withholding Tax", hasWithholdingTax, rawWithholdingTaxAmount, out decimal withholdingTaxAmount);
 
-        bool isValid = fullNameError is null
+        bool isValid = employeeCodeError is null
+            && fullNameError is null
             && emailError is null
             && companyError is null
             && shiftError is null
@@ -96,13 +120,15 @@ public static class EmployeeFormValidator
             && philHealthError is null
             && pagIbigError is null
             && cashBondError is null
-            && othersError is null;
+            && othersError is null
+            && withholdingTaxError is null;
 
         EmployeeFormInput? input = isValid
             ? new EmployeeFormInput(
+                EmployeeCode: normalizedCode,
                 FullName: normalizedName,
                 Email: normalizedEmail,
-                Company: selectedCompany!.Trim(),
+                CompanyIds: companyIds,
                 Shift: normalizedShift,
                 Status: normalizedStatus,
                 BasicSalary: parsedSalary,
@@ -117,11 +143,14 @@ public static class EmployeeFormValidator
                 HasCashBond: hasCashBond,
                 CashBondAmount: cashBondAmount,
                 HasOthers: hasOthers,
-                OthersAmount: othersAmount)
+                OthersAmount: othersAmount,
+                HasWithholdingTax: hasWithholdingTax,
+                WithholdingTaxAmount: withholdingTaxAmount)
             : null;
 
         return new EmployeeFormValidationResult(
             isValid,
+            employeeCodeError,
             fullNameError,
             emailError,
             companyError,
@@ -135,6 +164,7 @@ public static class EmployeeFormValidator
             pagIbigError,
             cashBondError,
             othersError,
+            withholdingTaxError,
             input);
     }
 
@@ -160,12 +190,12 @@ public static class EmployeeFormValidator
         return null;
     }
 
-    private static string? ValidateOptionalEmail(string? raw, out string? normalized)
+    private static string? ValidateEmail(string? raw, bool requireEmail, out string? normalized)
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
             normalized = null;
-            return null;
+            return requireEmail ? "Email Address is required." : null;
         }
 
         if (EmployeeValidator.ContainsControlChars(raw))

@@ -84,7 +84,7 @@ public sealed class AuthenticationService : IAuthenticationService
                 await TryWriteAuditAsync(new AuditLogEntity
                 {
                     EmployeeId = employee?.EmployeeId,
-                    CompanyId = employee?.CompanyId,
+                    CompanyId = GetAuditCompanyId(employee),
                     Module = AuditModuleAuth,
                     Action = "LOGIN_FAILED",
                     TableName = "employees",
@@ -135,7 +135,7 @@ public sealed class AuthenticationService : IAuthenticationService
                         await TryWriteAuditAsync(new AuditLogEntity
                         {
                             EmployeeId = employee.EmployeeId,
-                            CompanyId = employee.CompanyId,
+                            CompanyId = GetAuditCompanyId(employee),
                             Module = AuditModuleAuth,
                             Action = "LOGIN_LOCKED",
                             TableName = "employees",
@@ -151,7 +151,7 @@ public sealed class AuthenticationService : IAuthenticationService
                 await TryWriteAuditAsync(new AuditLogEntity
                 {
                     EmployeeId = employee.EmployeeId,
-                    CompanyId = employee.CompanyId,
+                    CompanyId = GetAuditCompanyId(employee),
                     Module = AuditModuleAuth,
                     Action = "LOGIN_FAILED",
                     TableName = "employees",
@@ -212,7 +212,7 @@ public sealed class AuthenticationService : IAuthenticationService
                 await _auditLogRepository.WriteAsync(new AuditLogEntity
                 {
                     EmployeeId = employee.EmployeeId,
-                    CompanyId = employee.CompanyId,
+                    CompanyId = GetAuditCompanyId(employee),
                     Module = AuditModuleAuth,
                     Action = "LOGIN_SUCCESS",
                     TableName = "employees",
@@ -340,7 +340,7 @@ public sealed class AuthenticationService : IAuthenticationService
                 await _auditLogRepository.WriteAsync(new AuditLogEntity
                 {
                     EmployeeId = employee.EmployeeId,
-                    CompanyId = employee.CompanyId,
+                    CompanyId = GetAuditCompanyId(employee),
                     Module = AuditModuleAuth,
                     Action = "FIRST_LOGIN_PASSWORD_CHANGED",
                     TableName = "employees",
@@ -399,7 +399,6 @@ public sealed class AuthenticationService : IAuthenticationService
             employee.EmployeeName,
             employee.EmployeeEmail!,
             employee.Role,
-            employee.CompanyId,
             assignedCompanyIds,
             assignedCompanies);
     }
@@ -495,7 +494,7 @@ public sealed class AuthenticationService : IAuthenticationService
         await TryWriteAuditAsync(new AuditLogEntity
         {
             EmployeeId = session.EmployeeId,
-            CompanyId = session.Employee?.CompanyId,
+            CompanyId = AppSession.ActiveCompanyId ?? GetAuditCompanyId(session.Employee),
             Module = AuditModuleAuth,
             Action = isInactivityTimeout ? "SESSION_EXPIRED" : "LOGOUT",
             TableName = "auth_sessions",
@@ -506,6 +505,11 @@ public sealed class AuthenticationService : IAuthenticationService
             CreatedAt = now
         }, ct);
     }
+
+    private static long? GetAuditCompanyId(EmployeeEntity? employee) =>
+        employee is not null && employee.EmployeeCompanies.Count == 1
+            ? employee.EmployeeCompanies.First().CompanyId
+            : null;
 
     private static SessionStatusResult EvaluateSessionStatus(AuthSessionEntity? session, DateTimeOffset now)
     {

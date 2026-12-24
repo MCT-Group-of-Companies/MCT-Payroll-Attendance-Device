@@ -76,7 +76,6 @@ public sealed class OperationalAuditTests : IDisposable
                 AuthUserId = authId,
                 Role = AuthRepository.RoleSupervisor,
                 Status = "ACTIVE",
-                CompanyId = companyId,
                 CreatedAt = now,
                 UpdatedAt = now
             };

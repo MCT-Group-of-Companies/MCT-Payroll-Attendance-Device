@@ -24,7 +24,6 @@ public class CompanyEntity
     public DateTimeOffset UpdatedAt { get; set; }
 
     public ICollection<EmployeeCompanyEntity> EmployeeCompanies { get; set; } = new List<EmployeeCompanyEntity>();
-    public ICollection<EmployeeEntity> Employees { get; set; } = new List<EmployeeEntity>();
 }
 
 [Table("employee_companies")]
@@ -49,9 +48,6 @@ public class EmployeeEntity
     [Key]
     [Column("employee_id")]
     public long EmployeeId { get; set; }
-
-    [Column("company_id")]
-    public long? CompanyId { get; set; }
 
     [Required, MaxLength(50)]
     [Column("employee_code")]
@@ -108,7 +104,6 @@ public class EmployeeEntity
     [Column("updated_at")]
     public DateTimeOffset UpdatedAt { get; set; }
 
-    public CompanyEntity? Company { get; set; }
     public EmployeeSalaryEntity? Salary { get; set; }
     public EmployeeBenefitsEntity? Benefits { get; set; }
     public ICollection<EmployeeCompanyEntity> EmployeeCompanies { get; set; } = new List<EmployeeCompanyEntity>();
@@ -183,6 +178,12 @@ public class EmployeeBenefitsEntity
 
     [Column("others_amount", TypeName = "numeric(15,2)")]
     public decimal OthersAmount { get; set; }
+
+    [Column("has_withholding_tax")]
+    public bool HasWithholdingTax { get; set; }
+
+    [Column("withholding_tax_amount", TypeName = "numeric(15,2)")]
+    public decimal WithholdingTaxAmount { get; set; }
 
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }

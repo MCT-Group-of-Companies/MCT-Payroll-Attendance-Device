@@ -12,7 +12,6 @@ public sealed record AuthenticatedUser(
     string FullName,
     string Email,
     string Role,
-    long? HomeCompanyId,
     IReadOnlyList<long> AssignedCompanyIds,
     IReadOnlyList<AssignedCompanyInfo>? AssignedCompanies = null)
 {

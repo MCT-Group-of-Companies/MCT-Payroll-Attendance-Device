@@ -153,6 +153,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
 
         var employeesByCode = await db.Employees
             .AsNoTracking()
+            .Include(e => e.EmployeeCompanies)
             .Where(e => distinctCodes.Contains(e.EmployeeCode.ToLower()))
             .ToDictionaryAsync(e => e.EmployeeCode.Trim().ToLowerInvariant(), ct);
 
@@ -183,7 +184,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
             {
                 errorReason = $"Employee '{codeRaw}' is not a regular EMPLOYEE record.";
             }
-            else if (matched.CompanyId != companyId)
+            else if (!matched.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
             {
                 errorReason = $"Employee '{codeRaw}' belongs to a different company.";
             }

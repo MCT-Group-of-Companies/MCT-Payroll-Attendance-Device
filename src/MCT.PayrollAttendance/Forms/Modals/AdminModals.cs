@@ -1,6 +1,8 @@
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Data.Repositories;
+using MCT.PayrollAttendance.Forms.Validation;
+using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Admin;
 using MCT.PayrollAttendance.Services.Employees;
@@ -78,6 +80,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
     private readonly ComboBox _cboRole;
     private readonly CheckedListBox _chkCompanies;
     private readonly CheckBox _chkActive;
+    private readonly EmployeePayrollFieldsControl _payrollFields;
     private readonly Panel _errorBanner;
     private readonly Label _lblErrorBanner;
     private readonly AppButton _btnCancel;
@@ -122,8 +125,8 @@ public sealed class UserAccountEditorModal : BaseModalForm
         _primaryText = _isEdit ? "Save Changes" : "Create Account";
         _busyText = _isEdit ? "Saving..." : "Creating...";
 
-        Size = new Size(580, _isEdit ? 570 : 620);
-        MinimumSize = new Size(540, _isEdit ? 540 : 580);
+        Size = new Size(780, 920);
+        MinimumSize = new Size(660, 680);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var header = BuildUnifiedHeader(_isEdit ? "Edit User Account" : "Create User Account");
@@ -178,7 +181,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
-            MaximumSize = new Size(500, 0),
+            MaximumSize = new Size(690, 0),
             Font = AppTheme.Typography.CreateFont(9.2f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.ErrorText,
             UseCompatibleTextRendering = true,
@@ -204,7 +207,8 @@ public sealed class UserAccountEditorModal : BaseModalForm
             Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular),
             PlaceholderText = "Auto (ADM-001 / SUP-001)",
             Text = existing?.EmployeeCode ?? string.Empty,
-            ReadOnly = _isEdit
+            ReadOnly = !_isEdit,
+            Enabled = _isEdit
         };
         _txtCode.TextChanged += (_, _) => ClearError();
 
@@ -232,6 +236,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
         };
         _cboRole.Items.AddRange([AuthRepository.RoleSupervisor, AuthRepository.RoleAdmin]);
         _cboRole.SelectedItem = existing?.Role ?? AuthRepository.RoleSupervisor;
+        _cboRole.SelectedIndexChanged += (_, _) => ClearError();
 
         _chkActive = new CheckBox
         {
@@ -248,7 +253,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
         {
             Dock = DockStyle.Fill,
             CheckOnClick = true,
-            Height = 128,
+            Height = 110,
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
             BorderStyle = BorderStyle.FixedSingle
         };
@@ -260,14 +265,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
             _chkCompanies.Items.Add(_companies[i].CompanyName, existingSet.Contains(_companies[i].CompanyId));
         }
 
-        _cboRole.SelectedIndexChanged += (_, _) =>
-        {
-            ClearError();
-            UpdateCompanySelectionEnabled();
-        };
-        UpdateCompanySelectionEnabled();
-
-        grid.Controls.Add(MakeField("Employee Code (Optional)", _txtCode), 0, 0);
+        grid.Controls.Add(MakeField(_isEdit ? "Employee Code *" : "Employee Code (Auto-generated)", _txtCode), 0, 0);
         grid.Controls.Add(MakeField("Role *", _cboRole), 1, 0);
         grid.Controls.Add(MakeField("Full Name *", _txtName), 0, 1);
         grid.Controls.Add(MakeField("Email Address *", _txtEmail), 1, 1);
@@ -295,10 +293,33 @@ public sealed class UserAccountEditorModal : BaseModalForm
             grid.Controls.Add(_chkActive, 0, 2);
         }
 
-        var companiesField = MakeField("Assigned Companies (Supervisors only)", _chkCompanies);
+        var companiesField = MakeField("Assigned Companies *", _chkCompanies);
         grid.SetColumnSpan(companiesField, 2);
         grid.Controls.Add(companiesField, 0, _isEdit ? 3 : 4);
 
+        _payrollFields = new EmployeePayrollFieldsControl();
+        _payrollFields.FieldsChanged += (_, _) => ClearError();
+
+        if (existing is not null)
+        {
+            _payrollFields.LoadValues(
+                existing.BasicSalary,
+                existing.Shift,
+                existing.DateHired == default ? DateTime.Today : existing.DateHired.ToDateTime(TimeOnly.MinValue),
+                EmployeeDirectoryService.ParseWorkingDays(existing.WorkingDays),
+                existing.HasSss, existing.SssAmount,
+                existing.HasPhilHealth, existing.PhilHealthAmount,
+                existing.HasPagIbig, existing.PagIbigAmount,
+                existing.HasCashBond, existing.CashBondAmount,
+                existing.HasOthers, existing.OthersAmount,
+                existing.HasWithholdingTax, existing.WithholdingTaxAmount);
+        }
+        else
+        {
+            _payrollFields.LoadDefaults();
+        }
+
+        body.Controls.Add(_payrollFields);
         body.Controls.Add(grid);
         body.Controls.Add(_errorBanner);
 
@@ -341,29 +362,57 @@ public sealed class UserAccountEditorModal : BaseModalForm
 
         ClearError();
 
-        if (string.IsNullOrWhiteSpace(FullNameValue) || string.IsNullOrWhiteSpace(EmailValue))
+        EmployeeFormValidationResult validation = EmployeeFormValidator.Validate(
+            rawEmployeeCode: _isEdit ? _txtCode.Text : string.Empty,
+            rawFullName: FullNameValue,
+            rawEmail: EmailValue,
+            selectedCompanyIds: SelectedCompanyIds,
+            selectedShift: _payrollFields.SelectedShift,
+            selectedStatus: IsActiveValue ? "Active" : "Inactive",
+            rawBasicSalary: _payrollFields.BasicSalaryText,
+            dateHired: _payrollFields.DateHired,
+            workingDays: _payrollFields.WorkingDays,
+            hasSss: _payrollFields.HasSss,
+            rawSssAmount: _payrollFields.SssAmountText,
+            hasPhilHealth: _payrollFields.HasPhilHealth,
+            rawPhilHealthAmount: _payrollFields.PhilHealthAmountText,
+            hasPagIbig: _payrollFields.HasPagIbig,
+            rawPagIbigAmount: _payrollFields.PagIbigAmountText,
+            hasCashBond: _payrollFields.HasCashBond,
+            rawCashBondAmount: _payrollFields.CashBondAmountText,
+            hasOthers: _payrollFields.HasOthers,
+            rawOthersAmount: _payrollFields.OthersAmountText,
+            hasWithholdingTax: _payrollFields.HasWithholdingTax,
+            rawWithholdingTaxAmount: _payrollFields.WithholdingTaxAmountText,
+            isEditMode: _isEdit,
+            requireEmployeeCode: _isEdit,
+            requireEmail: true);
+
+        _payrollFields.ApplyValidationErrors(validation);
+
+        if (!validation.IsValid || validation.Input is null)
         {
-            ShowError("Full name and email are required.");
-            if (string.IsNullOrWhiteSpace(FullNameValue))
-            {
-                _txtName.Focus();
-            }
-            else
-            {
-                _txtEmail.Focus();
-            }
+            string? firstError = validation.EmployeeCodeError
+                ?? validation.FullNameError
+                ?? validation.EmailError
+                ?? validation.CompanyError
+                ?? validation.BasicSalaryError
+                ?? validation.ShiftError
+                ?? validation.DateHiredError
+                ?? validation.WorkingDaysError
+                ?? validation.SssAmountError
+                ?? validation.PhilHealthAmountError
+                ?? validation.PagIbigAmountError
+                ?? validation.CashBondAmountError
+                ?? validation.OthersAmountError
+                ?? validation.WithholdingTaxAmountError
+                ?? "Please check the required fields.";
+
+            ShowError(firstError);
             return;
         }
 
-        if (string.Equals(RoleValue, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase)
-            && IsActiveValue
-            && SelectedCompanyIds.Count == 0)
-        {
-            ShowError("An active Supervisor account must be assigned to at least one active company.");
-            _chkCompanies.Focus();
-            return;
-        }
-
+        EmployeeFormInput input = validation.Input;
         bool hasAsyncHandler = _isEdit ? _onUpdateAsync is not null : _onCreateAsync is not null;
         if (!hasAsyncHandler)
         {
@@ -375,20 +424,56 @@ public sealed class UserAccountEditorModal : BaseModalForm
         SetBusy(true);
         try
         {
+            string workingDaysStr = EmployeeDirectoryService.FormatWorkingDays(input.WorkingDays);
+            string shiftUpper = input.Shift.ToUpperInvariant();
+
             ServiceResult<UserAccountDto> result = _isEdit
                 ? await _onUpdateAsync!(new UpdateUserRequest(
-                    FullNameValue,
-                    EmailValue,
-                    RoleValue,
-                    SelectedCompanyIds,
-                    IsActiveValue))
+                    FullName: input.FullName,
+                    Email: input.Email!,
+                    Role: RoleValue,
+                    AssignedCompanyIds: input.CompanyIds,
+                    IsActive: IsActiveValue,
+                    EmployeeCode: input.EmployeeCode,
+                    BasicSalary: input.BasicSalary,
+                    Shift: shiftUpper,
+                    DateHired: input.DateHired,
+                    WorkingDays: workingDaysStr,
+                    HasSss: input.HasSss,
+                    SssAmount: input.SssAmount,
+                    HasPhilHealth: input.HasPhilHealth,
+                    PhilHealthAmount: input.PhilHealthAmount,
+                    HasPagIbig: input.HasPagIbig,
+                    PagIbigAmount: input.PagIbigAmount,
+                    HasCashBond: input.HasCashBond,
+                    CashBondAmount: input.CashBondAmount,
+                    HasOthers: input.HasOthers,
+                    OthersAmount: input.OthersAmount,
+                    HasWithholdingTax: input.HasWithholdingTax,
+                    WithholdingTaxAmount: input.WithholdingTaxAmount))
                 : await _onCreateAsync!(new CreateUserRequest(
-                    EmployeeCodeValue,
-                    FullNameValue,
-                    EmailValue,
-                    RoleValue,
-                    SelectedCompanyIds,
-                    IsActiveValue));
+                    EmployeeCode: string.Empty,
+                    FullName: input.FullName,
+                    Email: input.Email!,
+                    Role: RoleValue,
+                    AssignedCompanyIds: input.CompanyIds,
+                    IsActive: IsActiveValue,
+                    BasicSalary: input.BasicSalary,
+                    Shift: shiftUpper,
+                    DateHired: input.DateHired,
+                    WorkingDays: workingDaysStr,
+                    HasSss: input.HasSss,
+                    SssAmount: input.SssAmount,
+                    HasPhilHealth: input.HasPhilHealth,
+                    PhilHealthAmount: input.PhilHealthAmount,
+                    HasPagIbig: input.HasPagIbig,
+                    PagIbigAmount: input.PagIbigAmount,
+                    HasCashBond: input.HasCashBond,
+                    CashBondAmount: input.CashBondAmount,
+                    HasOthers: input.HasOthers,
+                    OthersAmount: input.OthersAmount,
+                    HasWithholdingTax: input.HasWithholdingTax,
+                    WithholdingTaxAmount: input.WithholdingTaxAmount));
 
             LastResult = result;
 
@@ -431,23 +516,16 @@ public sealed class UserAccountEditorModal : BaseModalForm
     private void SetBusy(bool busy)
     {
         _isSubmitting = busy;
-        _txtCode.Enabled = !busy;
+        _txtCode.Enabled = !busy && _isEdit;
         _txtName.Enabled = !busy;
         _txtEmail.Enabled = !busy;
         _cboRole.Enabled = !busy;
         _chkActive.Enabled = !busy;
-        _chkCompanies.Enabled = !busy && IsSupervisorSelected();
+        _chkCompanies.Enabled = !busy;
+        _payrollFields.SetBusy(busy);
         _btnCancel.Enabled = !busy;
         _btnPrimary.Enabled = !busy;
         _btnPrimary.Text = busy ? _busyText : _primaryText;
-    }
-
-    private bool IsSupervisorSelected() =>
-        string.Equals(RoleValue, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase);
-
-    private void UpdateCompanySelectionEnabled()
-    {
-        _chkCompanies.Enabled = !_isSubmitting && IsSupervisorSelected();
     }
 
     private void ShowError(string message)
@@ -458,6 +536,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
 
     private void ClearError()
     {
+        _payrollFields.ClearErrors();
         if (!_errorBanner.Visible && string.IsNullOrEmpty(_lblErrorBanner.Text))
         {
             return;
@@ -469,7 +548,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
 
     private static Panel MakeField(string label, Control input)
     {
-        var panel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(4, 2, 4, 6), Height = input is CheckedListBox ? 160 : 62 };
+        var panel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(4, 2, 4, 6), Height = input is CheckedListBox ? 142 : 62 };
         var lbl = new Label
         {
             Text = label,
@@ -485,24 +564,67 @@ public sealed class UserAccountEditorModal : BaseModalForm
 }
 
 /// <summary>
-/// Admin-only modal for reassigning an ACTIVE or INACTIVE regular employee to an active company.
+/// Admin-only modal for reassigning an EMPLOYEE, SUPERVISOR, or ADMIN to one or more active companies.
 /// </summary>
 public sealed class ReassignEmployeeCompanyModal : BaseModalForm
 {
-    private readonly ComboBox _cboCompany;
+    private readonly CheckedListBox _chkCompanies;
     private readonly CheckBox _chkKeepInactive;
     private readonly IReadOnlyList<CompanyDto> _companies;
 
-    public long SelectedCompanyId => _cboCompany.SelectedIndex >= 0 && _cboCompany.SelectedIndex < _companies.Count
-        ? _companies[_cboCompany.SelectedIndex].CompanyId
-        : 0;
+    public IReadOnlyList<long> SelectedCompanyIds
+    {
+        get
+        {
+            var ids = new List<long>();
+            foreach (int idx in _chkCompanies.CheckedIndices)
+            {
+                if (idx >= 0 && idx < _companies.Count)
+                {
+                    ids.Add(_companies[idx].CompanyId);
+                }
+            }
+            return ids;
+        }
+    }
 
     public bool KeepInactive => _chkKeepInactive.Checked;
 
     public ReassignEmployeeCompanyModal(EmployeeDto employee, IReadOnlyList<CompanyDto> activeCompanies)
+        : this(
+            employee.EmployeeName,
+            employee.EmployeeCode,
+            employee.Role,
+            employee.Status,
+            employee.CompanyNames,
+            employee.AssignedCompanies.Select(c => c.CompanyId).ToHashSet(),
+            activeCompanies)
+    {
+    }
+
+    public ReassignEmployeeCompanyModal(UserAccountDto user, IReadOnlyList<CompanyDto> activeCompanies)
+        : this(
+            user.FullName,
+            user.EmployeeCode,
+            user.Role,
+            user.Status,
+            user.AssignedCompanies.Count > 0 ? string.Join(", ", user.AssignedCompanies.Select(c => c.CompanyName)) : "Unassigned",
+            user.AssignedCompanies.Select(c => c.CompanyId).ToHashSet(),
+            activeCompanies)
+    {
+    }
+
+    private ReassignEmployeeCompanyModal(
+        string employeeName,
+        string employeeCode,
+        string role,
+        string status,
+        string currentCompaniesText,
+        HashSet<long> currentCompanyIds,
+        IReadOnlyList<CompanyDto> activeCompanies)
     {
         _companies = activeCompanies;
-        Size = new Size(480, 310);
+        Size = new Size(520, 410);
 
         var header = BuildUnifiedHeader("Reassign Employee Company");
 
@@ -518,42 +640,39 @@ public sealed class ReassignEmployeeCompanyModal : BaseModalForm
 
         var lblInfo = new Label
         {
-            Text = $"{employee.EmployeeName} ({employee.EmployeeCode}) · Current: {employee.CompanyName}",
+            Text = $"{employeeName} ({employeeCode}) · Current: {currentCompaniesText}",
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             AutoSize = true,
+            MaximumSize = new Size(460, 0),
             Margin = new Padding(0, 0, 0, 10)
         };
 
         var lbl = new Label
         {
-            Text = "Target Active Company *",
+            Text = "Target Active Companies *",
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
             ForeColor = AppTheme.Colors.TextDark,
             AutoSize = true,
             Margin = new Padding(0, 4, 0, 6)
         };
 
-        _cboCompany = new ComboBox
+        _chkCompanies = new CheckedListBox
         {
             Dock = DockStyle.Top,
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular)
+            CheckOnClick = true,
+            Height = 150,
+            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular),
+            BorderStyle = BorderStyle.FixedSingle
         };
 
-        int selectedIdx = 0;
         for (int i = 0; i < _companies.Count; i++)
         {
-            _cboCompany.Items.Add(_companies[i].CompanyName);
-            if (employee.CompanyId.HasValue && _companies[i].CompanyId == employee.CompanyId.Value)
-            {
-                selectedIdx = i;
-            }
+            _chkCompanies.Items.Add(_companies[i].CompanyName, currentCompanyIds.Contains(_companies[i].CompanyId));
         }
-        if (_cboCompany.Items.Count > 0)
-        {
-            _cboCompany.SelectedIndex = selectedIdx;
-        }
+
+        bool showKeepInactive = string.Equals(role, AuthRepository.RoleEmployee, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(status, "INACTIVE", StringComparison.OrdinalIgnoreCase);
 
         _chkKeepInactive = new CheckBox
         {
@@ -562,20 +681,20 @@ public sealed class ReassignEmployeeCompanyModal : BaseModalForm
             ForeColor = AppTheme.Colors.TextSecondary,
             AutoSize = true,
             Checked = false,
-            Visible = string.Equals(employee.Status, "INACTIVE", StringComparison.OrdinalIgnoreCase),
+            Visible = showKeepInactive,
             Margin = new Padding(0, 12, 0, 0)
         };
 
         body.Controls.Add(lblInfo, 0, 0);
         body.Controls.Add(lbl, 0, 1);
-        body.Controls.Add(_cboCompany, 0, 2);
+        body.Controls.Add(_chkCompanies, 0, 2);
         body.Controls.Add(_chkKeepInactive, 0, 3);
 
         var footer = AdminModalLayoutHelper.BuildFooterBar(this, "Reassign Company", () =>
         {
-            if (SelectedCompanyId <= 0)
+            if (SelectedCompanyIds.Count == 0)
             {
-                MessageBox.Show(this, "Select an active company.", "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "Select at least one active company.", "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             DialogResult = DialogResult.OK;

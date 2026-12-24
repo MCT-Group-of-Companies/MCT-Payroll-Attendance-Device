@@ -19,9 +19,10 @@ public class EmployeeFormShiftsAndBenefitsTests
     public void EmployeeFormValidator_ValidAddInput_NormalizesFieldsAndZeroesUncheckedBenefits()
     {
         var result = EmployeeFormValidator.Validate(
+            rawEmployeeCode: "",
             rawFullName: "  Juan Dela Cruz  ",
             rawEmail: "   ",
-            selectedCompany: "MCT Corp",
+            selectedCompanyIds: [1],
             selectedShift: "Night",
             selectedStatus: "Active",
             rawBasicSalary: "25000.555",
@@ -37,13 +38,17 @@ public class EmployeeFormShiftsAndBenefitsTests
             rawCashBondAmount: "500.5",
             hasOthers: true,
             rawOthersAmount: "250",
+            hasWithholdingTax: true,
+            rawWithholdingTaxAmount: "1500",
             isEditMode: false,
+            requireEmployeeCode: false,
             localTodayOverride: FixedToday);
 
         Assert.True(result.IsValid);
         Assert.NotNull(result.Input);
         Assert.Equal("Juan Dela Cruz", result.Input!.FullName);
         Assert.Null(result.Input.Email);
+        Assert.Equal([1], result.Input.CompanyIds);
         Assert.Equal("Night", result.Input.Shift);
         Assert.Equal(25000.56m, result.Input.BasicSalary);
         Assert.Equal(1125m, result.Input.SssAmount);
@@ -51,15 +56,18 @@ public class EmployeeFormShiftsAndBenefitsTests
         Assert.Equal(0m, result.Input.PagIbigAmount);
         Assert.Equal(500.5m, result.Input.CashBondAmount);
         Assert.Equal(250m, result.Input.OthersAmount);
+        Assert.True(result.Input.HasWithholdingTax);
+        Assert.Equal(1500m, result.Input.WithholdingTaxAmount);
     }
 
     [Fact]
     public void EmployeeFormValidator_RejectsInvalidInputs()
     {
         var result = EmployeeFormValidator.Validate(
+            rawEmployeeCode: "bad code!",
             rawFullName: "A",
             rawEmail: "not-an-email",
-            selectedCompany: "",
+            selectedCompanyIds: [],
             selectedShift: "Graveyard",
             selectedStatus: "Resigned",
             rawBasicSalary: "0",
@@ -75,10 +83,14 @@ public class EmployeeFormShiftsAndBenefitsTests
             rawCashBondAmount: "-5",
             hasOthers: false,
             rawOthersAmount: "0",
+            hasWithholdingTax: true,
+            rawWithholdingTaxAmount: "-1",
             isEditMode: false,
+            requireEmployeeCode: true,
             localTodayOverride: FixedToday);
 
         Assert.False(result.IsValid);
+        Assert.NotNull(result.EmployeeCodeError);
         Assert.NotNull(result.FullNameError);
         Assert.NotNull(result.EmailError);
         Assert.NotNull(result.CompanyError);
@@ -89,13 +101,14 @@ public class EmployeeFormShiftsAndBenefitsTests
         Assert.NotNull(result.WorkingDaysError);
         Assert.NotNull(result.SssAmountError);
         Assert.NotNull(result.CashBondAmountError);
+        Assert.NotNull(result.WithholdingTaxAmountError);
     }
 
     [Fact]
     public void EmployeeValidator_NormalizesEmailAndZeroesUncheckedBenefits()
     {
         var request = new CreateEmployeeRequest(
-            CompanyId: 1,
+            CompanyIds: [1],
             EmployeeCode: "",
             EmployeeName: "  Maria Santos  ",
             Email: "  MARIA.SANTOS@MCT.COM  ",
@@ -144,7 +157,6 @@ public class EmployeeFormShiftsAndBenefitsTests
 
             var admin = new EmployeeEntity
             {
-                CompanyId = mctCorp.CompanyId,
                 EmployeeCode = "ADM-001",
                 EmployeeName = "System Admin",
                 EmployeeEmail = "admin@mct.local",
@@ -156,7 +168,6 @@ public class EmployeeFormShiftsAndBenefitsTests
             };
             var supervisor = new EmployeeEntity
             {
-                CompanyId = mctHotel.CompanyId,
                 EmployeeCode = "SUP-001",
                 EmployeeName = "Hotel Supervisor",
                 EmployeeEmail = "sup@mct.local",
@@ -169,11 +180,17 @@ public class EmployeeFormShiftsAndBenefitsTests
             setupDb.Employees.AddRange(admin, supervisor);
             await setupDb.SaveChangesAsync();
 
-            setupDb.EmployeeCompanies.Add(new EmployeeCompanyEntity
-            {
-                EmployeeId = supervisor.EmployeeId,
-                CompanyId = mctHotel.CompanyId
-            });
+            setupDb.EmployeeCompanies.AddRange(
+                new EmployeeCompanyEntity
+                {
+                    EmployeeId = admin.EmployeeId,
+                    CompanyId = mctCorp.CompanyId
+                },
+                new EmployeeCompanyEntity
+                {
+                    EmployeeId = supervisor.EmployeeId,
+                    CompanyId = mctHotel.CompanyId
+                });
 
             setupDb.AuthSessions.AddRange(
                 new AuthSessionEntity
@@ -209,7 +226,7 @@ public class EmployeeFormShiftsAndBenefitsTests
         var createRes = await employeeService.CreateAsync(
             "admin-token",
             new CreateEmployeeRequest(
-                CompanyId: corpId,
+                CompanyIds: [corpId],
                 EmployeeCode: "",
                 EmployeeName: "Juan Dela Cruz",
                 Email: "Juan@MCT.com",
@@ -261,7 +278,7 @@ public class EmployeeFormShiftsAndBenefitsTests
                 SalaryType: "MONTHLY",
                 BasicSalary: 28000m,
                 Status: "ACTIVE",
-                TargetCompanyId: corpId,
+                CompanyIds: [corpId],
                 DateHired: new DateOnly(2026, 12, 1),
                 Shift: "MORNING",
                 WorkingDays: "0111110",
@@ -281,7 +298,7 @@ public class EmployeeFormShiftsAndBenefitsTests
         var dupRes = await employeeService.CreateAsync(
             "admin-token",
             new CreateEmployeeRequest(
-                CompanyId: corpId,
+                CompanyIds: [corpId],
                 EmployeeCode: "",
                 EmployeeName: "Second Staff",
                 Email: "JUAN@MCT.COM",
@@ -295,7 +312,7 @@ public class EmployeeFormShiftsAndBenefitsTests
         var supDenied = await employeeService.CreateAsync(
             "sup-token",
             new CreateEmployeeRequest(
-                CompanyId: corpId,
+                CompanyIds: [corpId],
                 EmployeeCode: "",
                 EmployeeName: "Unauthorized Staff",
                 Email: null,

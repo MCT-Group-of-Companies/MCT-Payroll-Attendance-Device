@@ -66,18 +66,10 @@ public sealed class PayrollDbContext : DbContext
                 }
             });
 
-            entity.HasIndex(e => e.EmployeeCode).IsUnique();
-            entity.HasIndex(e => new { e.CompanyId, e.Status })
-                .HasDatabaseName("ix_employees_company_status");
-
             entity.HasIndex(e => e.AuthUserId)
                 .HasDatabaseName("ux_employees_auth_user_id")
                 .IsUnique()
                 .HasFilter("auth_user_id IS NOT NULL");
-
-            entity.HasOne(e => e.Company)
-                .WithMany(c => c.Employees)
-                .HasForeignKey(e => e.CompanyId);
 
             entity.HasOne(e => e.Salary)
                 .WithOne(s => s.Employee)
@@ -144,6 +136,7 @@ public sealed class PayrollDbContext : DbContext
                 t.HasCheckConstraint("ck_employee_benefits_pagibig_amount", "pagibig_amount >= 0");
                 t.HasCheckConstraint("ck_employee_benefits_cash_bond_amount", "cash_bond_amount >= 0");
                 t.HasCheckConstraint("ck_employee_benefits_others_amount", "others_amount >= 0");
+                t.HasCheckConstraint("ck_employee_benefits_withholding_tax_amount", "withholding_tax_amount >= 0");
             });
 
             entity.HasIndex(b => b.EmployeeId).IsUnique();
@@ -157,6 +150,8 @@ public sealed class PayrollDbContext : DbContext
             entity.Property(b => b.CashBondAmount).HasDefaultValue(0m);
             entity.Property(b => b.HasOthers).HasDefaultValue(false);
             entity.Property(b => b.OthersAmount).HasDefaultValue(0m);
+            entity.Property(b => b.HasWithholdingTax).HasDefaultValue(false);
+            entity.Property(b => b.WithholdingTaxAmount).HasDefaultValue(0m);
         });
 
         // Payroll lookups & configuration
@@ -298,12 +293,6 @@ public sealed class PayrollDbContext : DbContext
         }
 
         // Explicit CASCADE and SET NULL delete behaviors per spec 0003.
-        modelBuilder.Entity<EmployeeEntity>()
-            .HasOne(e => e.Company)
-            .WithMany(c => c.Employees)
-            .HasForeignKey(e => e.CompanyId)
-            .OnDelete(DeleteBehavior.SetNull);
-
         modelBuilder.Entity<EmployeeCompanyEntity>()
             .HasOne(ec => ec.Employee)
             .WithMany(e => e.EmployeeCompanies)

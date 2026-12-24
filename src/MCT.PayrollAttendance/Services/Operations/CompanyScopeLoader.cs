@@ -103,7 +103,7 @@ public static class CompanyScopeLoader
             EmployeeId: dto.EmployeeCode,
             Initials: EmployeeDirectoryService.ComputeInitials(dto.EmployeeName),
             FullName: dto.EmployeeName,
-            Company: dto.CompanyName,
+            CompanyNames: dto.CompanyNames,
             Shift: EmployeeDirectoryService.FormatShiftDisplay(dto.Shift),
             Status: status,
             DateHired: dto.DateHired.ToDateTime(TimeOnly.MinValue),
@@ -120,6 +120,10 @@ public static class CompanyScopeLoader
             PhilHealthAmount: dto.PhilHealthAmount,
             PagIbigAmount: dto.PagIbigAmount,
             CashBondAmount: dto.CashBondAmount,
-            OthersAmount: dto.OthersAmount);
+            OthersAmount: dto.OthersAmount,
+            HasWithholdingTax: dto.HasWithholdingTax,
+            WithholdingTaxAmount: dto.WithholdingTaxAmount,
+            AssignedCompanies: dto.AssignedCompanies,
+            DbEmployeeId: dto.EmployeeId);
     }
 }

@@ -303,7 +303,7 @@ public partial class MainForm : Form
 
             case "Employees":
                 _header.SetHeader("MCT Staff", AppSession.IsAdmin
-                    ? "Manage regular employee profiles and company assignments across all companies."
+                    ? "Manage employee, supervisor, and admin profiles and company assignments across all companies."
                     : $"Manage employee profiles and salary information.{companySuffix}");
                 var employees = CreateEmployeesControl();
                 _contentHost.Controls.Add(employees);

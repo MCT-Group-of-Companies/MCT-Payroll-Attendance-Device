@@ -1,6 +1,7 @@
 using System.Text;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
@@ -22,6 +23,7 @@ public class EmployeeManagementControl : UserControl
         public required EmployeeRecord SourceRecord { get; init; }
         public required string EmployeeId { get; init; }
         public required string FullName { get; init; }
+        public required AntdUI.CellTag Role { get; init; }
         public required string Company { get; init; }
         public required string Shift { get; init; }
         public required AntdUI.CellTag Status { get; init; }
@@ -126,7 +128,7 @@ public class EmployeeManagementControl : UserControl
             summaryRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
         }
 
-        _cardTotal = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 9, 0), Title = "Total Employees", Subtext = "Regular staff in scope", Icon = StatCardIcon.Employees, AccentColor = AppTheme.Colors.PrimarySolid };
+        _cardTotal = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 9, 0), Title = "Total Employees", Subtext = "All staff in scope", Icon = StatCardIcon.Employees, AccentColor = AppTheme.Colors.PrimarySolid };
         _cardActive = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(3, 0, 6, 0), Title = "Active Employees", Subtext = "Currently active", Icon = StatCardIcon.Present, AccentColor = AppTheme.Colors.StatusActiveFg };
         _cardInactive = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(6, 0, 3, 0), Title = "Inactive Employees", Subtext = "Inactive / Resigned / Terminated", Icon = StatCardIcon.Alert, AccentColor = AppTheme.Colors.ErrorBorder };
         _cardRecent = new StatCard { Dock = DockStyle.Fill, Margin = new Padding(9, 0, 0, 0), Title = "Recently Hired", Subtext = "Joined within last 90 days", Icon = StatCardIcon.Payroll, AccentColor = AppTheme.Colors.PrimaryDeep };
@@ -192,14 +194,15 @@ public class EmployeeManagementControl : UserControl
         _grid = MctTableHelper.CreateTable(rowHeight: 44, headerHeight: 38);
         _grid.Columns =
         [
-            new AntdUI.Column("EmployeeId", "EMPLOYEE ID", AntdUI.ColumnAlign.Left) { Width = "13%" },
+            new AntdUI.Column("EmployeeId", "EMPLOYEE ID", AntdUI.ColumnAlign.Left) { Width = "12%" },
             new AntdUI.Column("FullName", "FULL NAME", AntdUI.ColumnAlign.Left) { Ellipsis = true },
-            new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "16%", Ellipsis = true },
-            new AntdUI.Column("Shift", "SHIFT", AntdUI.ColumnAlign.Center) { Width = "10%" },
-            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "11%" },
-            new AntdUI.Column("BasicSalary", "BASIC SALARY", AntdUI.ColumnAlign.Right) { Width = "13%" },
-            new AntdUI.Column("DateHired", "DATE HIRED", AntdUI.ColumnAlign.Center) { Width = "12%" },
-            new AntdUI.Column("Action", "ACTIONS", AntdUI.ColumnAlign.Center) { Width = "9%" }
+            new AntdUI.Column("Role", "ROLE", AntdUI.ColumnAlign.Center) { Width = "10%" },
+            new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "15%", Ellipsis = true },
+            new AntdUI.Column("Shift", "SHIFT", AntdUI.ColumnAlign.Center) { Width = "9%" },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "10%" },
+            new AntdUI.Column("BasicSalary", "BASIC SALARY", AntdUI.ColumnAlign.Right) { Width = "12%" },
+            new AntdUI.Column("DateHired", "DATE HIRED", AntdUI.ColumnAlign.Center) { Width = "11%" },
+            new AntdUI.Column("Action", "ACTIONS", AntdUI.ColumnAlign.Center) { Width = "8%" }
         ];
 
         _grid.CellButtonClick += (_, e) =>
@@ -207,19 +210,30 @@ public class EmployeeManagementControl : UserControl
             if (e.Record is EmployeeTableRow row)
             {
                 bool isActive = string.Equals(row.SourceDto.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase);
-                var actions = new List<(string Label, Action Handler)>
-                {
-                    ("Edit Employee", () => _ = OpenEditEmployeeModalAsync(row.SourceDto, row.SourceRecord)),
-                    ("View Profile", () => OpenDetailsHub(row.SourceRecord, row.SourceDto.EmployeeId)),
-                    (isActive ? "Deactivate" : "Reactivate", () => _ = ToggleEmployeeActiveAsync(row.SourceDto))
-                };
+                bool isAdminRow = string.Equals(row.SourceDto.Role, AuthRepository.RoleAdmin, StringComparison.OrdinalIgnoreCase);
+                bool isSupervisorRow = string.Equals(row.SourceDto.Role, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase);
+                bool canManageLifecycle = !isAdminRow && (AppSession.IsAdmin || !isSupervisorRow);
 
-                if (AppSession.IsAdmin)
+                var actions = new List<(string Label, Action Handler)>();
+
+                if (AppSession.IsAdmin || !isSupervisorRow)
                 {
-                    actions.Add(("Reassign Company", () => _ = OpenReassignModalAsync(row.SourceDto)));
+                    actions.Add(("Edit Employee", () => _ = OpenEditEmployeeModalAsync(row.SourceDto, row.SourceRecord)));
                 }
 
-                actions.Add(("Delete Permanently", () => _ = DeleteEmployeeAsync(row.SourceDto)));
+                actions.Add(("View Profile", () => OpenDetailsHub(row.SourceRecord, row.SourceDto.EmployeeId)));
+
+                if (canManageLifecycle)
+                {
+                    actions.Add((isActive ? "Deactivate" : "Reactivate", () => _ = ToggleEmployeeActiveAsync(row.SourceDto)));
+
+                    if (AppSession.IsAdmin)
+                    {
+                        actions.Add(("Reassign Company", () => _ = OpenReassignModalAsync(row.SourceDto)));
+                    }
+
+                    actions.Add(("Delete Permanently", () => _ = DeleteEmployeeAsync(row.SourceDto)));
+                }
 
                 PopupMenuHelper.Show(_grid, new Point(e.Rect.Left, e.Rect.Bottom), actions.ToArray());
             }
@@ -236,7 +250,7 @@ public class EmployeeManagementControl : UserControl
         _emptyState = new EmptyState
         {
             Title = "No employees found",
-            Description = "Try adjusting your filters or add a new regular employee.",
+            Description = "Try adjusting your filters or add a new employee.",
             ActionText = "Reset filters",
             Visible = false
         };
@@ -407,6 +421,7 @@ public class EmployeeManagementControl : UserControl
             SourceRecord = ToEmployeeRecord(emp),
             EmployeeId = emp.EmployeeCode,
             FullName = emp.EmployeeName,
+            Role = MctTableHelper.CreateStatusTag(FormatRoleLabel(emp.Role)),
             Company = emp.CompanyName,
             Shift = EmployeeDirectoryService.FormatShiftDisplay(emp.Shift),
             Status = MctTableHelper.CreateStatusTag(FormatStatusLabel(emp.Status)),
@@ -498,16 +513,19 @@ public class EmployeeManagementControl : UserControl
 
     private async Task OpenEditEmployeeModalAsync(EmployeeDto dto, EmployeeRecord record)
     {
+        bool isAdminTarget = string.Equals(dto.Role, AuthRepository.RoleAdmin, StringComparison.OrdinalIgnoreCase);
         var activeCompanies = AppSession.IsAdmin ? _adminCompanies.Where(c => c.IsActive).ToList() : [];
-        IReadOnlyList<string> companyNames = AppSession.IsAdmin
-            ? activeCompanies.Select(c => c.CompanyName).ToList()
-            : [dto.CompanyName];
+        IReadOnlyList<string> companyNames = isAdminTarget && !dto.CompanyId.HasValue
+            ? ["Unassigned"]
+            : AppSession.IsAdmin
+                ? activeCompanies.Select(c => c.CompanyName).ToList()
+                : [dto.CompanyName];
 
         using var modal = new AddEmployeeModal(
             dto.EmployeeCode,
             record,
             companyNames,
-            lockCompany: AppSession.IsSupervisor,
+            lockCompany: AppSession.IsSupervisor || isAdminTarget,
             onSubmitAsync: input =>
             {
                 long? targetCompanyId = AppSession.IsAdmin
@@ -695,4 +713,11 @@ public class EmployeeManagementControl : UserControl
         string.IsNullOrWhiteSpace(status)
             ? "Active"
             : char.ToUpperInvariant(status[0]) + status[1..].ToLowerInvariant();
+
+    private static string FormatRoleLabel(string role) => role?.Trim().ToUpperInvariant() switch
+    {
+        AuthRepository.RoleAdmin => "Admin",
+        AuthRepository.RoleSupervisor => "Supervisor",
+        _ => "Employee"
+    };
 }

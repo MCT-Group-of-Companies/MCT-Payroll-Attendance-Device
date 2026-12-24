@@ -375,23 +375,31 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
     }
 
     [Fact]
-    public async Task EmployeeList_FiltersToRegularEmployeesOnly()
+    public async Task EmployeeList_IncludesAllRolesForAdmin_AndExcludesAdminForSupervisor()
     {
         var (admin, adminToken) = await SeedAdminAndLoginAsync();
         var compA = (await _companyService.CreateAsync(adminToken, "Company A")).Data!;
 
         var sup = (await _userService.CreateAsync(adminToken, new CreateUserRequest(
             "SUP-001", "Sup One", "sup1@mct.local", "SUPERVISOR", [compA.CompanyId]))).Data!;
+        var supLogin = await LoginSupervisorAsync("sup1@mct.local");
+        Assert.True(supLogin.Succeeded);
 
         var emp = (await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest(
             compA.CompanyId, "EMP-001", "Regular Worker", null, "MONTHLY", 25000m, "ACTIVE"))).Data!;
 
         var listRes = await _employeeService.ListAsync(adminToken);
         Assert.True(listRes.IsSuccess);
-        Assert.Single(listRes.Data!);
-        Assert.DoesNotContain(listRes.Data, e => e.EmployeeId == admin.EmployeeId);
-        Assert.DoesNotContain(listRes.Data, e => e.EmployeeId == sup.EmployeeId);
-        Assert.Contains(listRes.Data, e => e.EmployeeId == emp.EmployeeId);
+        Assert.Equal(3, listRes.Data!.Count);
+        Assert.Contains(listRes.Data, e => e.EmployeeId == admin.EmployeeId && e.Role == AuthRepository.RoleAdmin);
+        Assert.Contains(listRes.Data, e => e.EmployeeId == sup.EmployeeId && e.Role == AuthRepository.RoleSupervisor);
+        Assert.Contains(listRes.Data, e => e.EmployeeId == emp.EmployeeId && e.Role == AuthRepository.RoleEmployee);
+
+        var supListRes = await _employeeService.ListAsync(supLogin.SessionToken!, compA.CompanyId, isActiveCompanyContext: true);
+        Assert.True(supListRes.IsSuccess);
+        Assert.DoesNotContain(supListRes.Data!, e => e.EmployeeId == admin.EmployeeId);
+        Assert.Contains(supListRes.Data!, e => e.EmployeeId == sup.EmployeeId);
+        Assert.Contains(supListRes.Data!, e => e.EmployeeId == emp.EmployeeId);
 
         var supProfileRes = await _employeeService.GetProfileAsync(adminToken, sup.EmployeeId);
         Assert.True(supProfileRes.IsSuccess);
@@ -421,11 +429,16 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
         Assert.False(supToggleAttempt.IsSuccess);
         Assert.Equal(ServiceErrorCode.Forbidden, supToggleAttempt.ErrorCode);
 
-        // Admin cannot edit, toggle, reassign, or delete an ADMIN account via EmployeeService
+        // Admin CAN update an ADMIN's payroll/profile details via EmployeeService, while Admin lifecycle remains protected
         var adminEditAttempt = await _employeeService.UpdateAsync(adminToken, admin.EmployeeId, new UpdateEmployeeRequest(
-            null, "ADM-001", "Changed Admin", "admin@mct.local", "MONTHLY", 50000m, "ACTIVE"));
-        Assert.False(adminEditAttempt.IsSuccess);
-        Assert.Equal(ServiceErrorCode.Forbidden, adminEditAttempt.ErrorCode);
+            null, "ADM-001", "System Admin", "admin@mct.local", "MONTHLY", 50000m, "ACTIVE"));
+        Assert.True(adminEditAttempt.IsSuccess);
+        Assert.Equal(50000m, adminEditAttempt.Data!.BasicSalary);
+
+        var adminDeactivateViaEdit = await _employeeService.UpdateAsync(adminToken, admin.EmployeeId, new UpdateEmployeeRequest(
+            null, "ADM-001", "System Admin", "admin@mct.local", "MONTHLY", 50000m, "INACTIVE"));
+        Assert.False(adminDeactivateViaEdit.IsSuccess);
+        Assert.Equal(ServiceErrorCode.Forbidden, adminDeactivateViaEdit.ErrorCode);
 
         var adminToggleAttempt = await _employeeService.SetActiveAsync(adminToken, admin.EmployeeId, false);
         Assert.False(adminToggleAttempt.IsSuccess);

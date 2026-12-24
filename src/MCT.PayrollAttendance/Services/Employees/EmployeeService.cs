@@ -33,7 +33,8 @@ public sealed record EmployeeDto(
     bool HasCashBond = false,
     decimal CashBondAmount = 0m,
     bool HasOthers = false,
-    decimal OthersAmount = 0m);
+    decimal OthersAmount = 0m,
+    string Role = AuthRepository.RoleEmployee);
 
 public sealed record EmployeeAttendanceRowDto(
     DateOnly AttendanceDate,
@@ -95,7 +96,8 @@ public sealed record CreateEmployeeRequest(
     bool HasCashBond = false,
     decimal CashBondAmount = 0m,
     bool HasOthers = false,
-    decimal OthersAmount = 0m);
+    decimal OthersAmount = 0m,
+    string Role = AuthRepository.RoleEmployee);
 
 public sealed record UpdateEmployeeRequest(
     long? ActiveCompanyId,
@@ -120,7 +122,8 @@ public sealed record UpdateEmployeeRequest(
     bool HasCashBond = false,
     decimal CashBondAmount = 0m,
     bool HasOthers = false,
-    decimal OthersAmount = 0m);
+    decimal OthersAmount = 0m,
+    string Role = AuthRepository.RoleEmployee);
 
 public interface IEmployeeService
 {
@@ -222,14 +225,15 @@ public sealed class EmployeeService : IEmployeeService
             .Include(e => e.Company)
             .Include(e => e.Salary)
             .Include(e => e.Benefits)
-            .Where(e => e.Role == AuthRepository.RoleEmployee);
+            .AsQueryable();
 
         if (auth.Actor.IsSupervisor)
         {
             long scopedCompanyId = companyIdFilter!.Value;
             query = query.Where(e =>
-                e.CompanyId == scopedCompanyId
-                || e.EmployeeCompanies.Any(ec => ec.CompanyId == scopedCompanyId));
+                e.Role != AuthRepository.RoleAdmin
+                && (e.CompanyId == scopedCompanyId
+                    || e.EmployeeCompanies.Any(ec => ec.CompanyId == scopedCompanyId)));
         }
         else if (companyIdFilter.HasValue)
         {
@@ -268,7 +272,8 @@ public sealed class EmployeeService : IEmployeeService
                 e.Benefits != null && e.Benefits.HasCashBond,
                 e.Benefits != null ? e.Benefits.CashBondAmount : 0m,
                 e.Benefits != null && e.Benefits.HasOthers,
-                e.Benefits != null ? e.Benefits.OthersAmount : 0m))
+                e.Benefits != null ? e.Benefits.OthersAmount : 0m,
+                e.Role))
             .ToListAsync(ct);
 
         return ServiceResult<IReadOnlyList<EmployeeDto>>.Ok(list, auth);
@@ -341,7 +346,8 @@ public sealed class EmployeeService : IEmployeeService
             employeeEntity.Benefits?.HasCashBond ?? false,
             employeeEntity.Benefits?.CashBondAmount ?? 0m,
             employeeEntity.Benefits?.HasOthers ?? false,
-            employeeEntity.Benefits?.OthersAmount ?? 0m);
+            employeeEntity.Benefits?.OthersAmount ?? 0m,
+            employeeEntity.Role);
 
         var attendance = await db.AttendanceRecords
             .AsNoTracking()
@@ -641,6 +647,7 @@ public sealed class EmployeeService : IEmployeeService
         }
 
         bool isSupervisor = string.Equals(employee.Role, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase);
+        bool isAdminTarget = string.Equals(employee.Role, AuthRepository.RoleAdmin, StringComparison.OrdinalIgnoreCase);
 
         if (auth.Actor.IsSupervisor)
         {
@@ -699,6 +706,13 @@ public sealed class EmployeeService : IEmployeeService
                 $"Another employee or account already uses email '{validated.Email}'.");
         }
 
+        if (isAdminTarget && !string.Equals(validated.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+        {
+            return ServiceResult<EmployeeDto>.Fail(
+                ServiceErrorCode.Forbidden,
+                "System Administrator accounts cannot be deactivated here.");
+        }
+
         long? nextCompanyId = employee.CompanyId;
         if (auth.Actor.IsAdmin && request.TargetCompanyId.HasValue && request.TargetCompanyId.Value != employee.CompanyId)
         {
@@ -727,7 +741,7 @@ public sealed class EmployeeService : IEmployeeService
             basic_salary = employee.Salary?.BasicSalary
         });
 
-        bool supervisorIdentityOrStatusChanged = isSupervisor && (
+        bool authIdentityOrStatusChanged = (isSupervisor || isAdminTarget) && (
             !string.Equals(employee.EmployeeEmail, validated.Email, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(employee.EmployeeName, validated.EmployeeName, StringComparison.Ordinal)
             || !string.Equals(employee.Status, validated.Status, StringComparison.OrdinalIgnoreCase));
@@ -736,7 +750,7 @@ public sealed class EmployeeService : IEmployeeService
         {
             await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-            if (isSupervisor && employee.AuthUserId.HasValue && supervisorIdentityOrStatusChanged && _supabaseAuthClient is not null)
+            if ((isSupervisor || isAdminTarget) && employee.AuthUserId.HasValue && authIdentityOrStatusChanged && _supabaseAuthClient is not null)
             {
                 ServiceResult<bool> authUpdate = await _supabaseAuthClient.UpdateUserAsync(
                     _accessTokenProvider() ?? string.Empty,
@@ -906,6 +920,7 @@ public sealed class EmployeeService : IEmployeeService
         }
 
         bool isSupervisor = string.Equals(employee.Role, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase);
+        bool isAdminTarget = string.Equals(employee.Role, AuthRepository.RoleAdmin, StringComparison.OrdinalIgnoreCase);
 
         if (auth.Actor.IsSupervisor && employee.CompanyId != activeCompanyId)
         {
@@ -1030,6 +1045,7 @@ public sealed class EmployeeService : IEmployeeService
         }
 
         bool isSupervisor = string.Equals(employee.Role, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase);
+        bool isAdminTarget = string.Equals(employee.Role, AuthRepository.RoleAdmin, StringComparison.OrdinalIgnoreCase);
 
         CompanyEntity? targetCompany = await db.Companies
             .AsNoTracking()
@@ -1142,6 +1158,7 @@ public sealed class EmployeeService : IEmployeeService
         }
 
         bool isSupervisor = string.Equals(employee.Role, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase);
+        bool isAdminTarget = string.Equals(employee.Role, AuthRepository.RoleAdmin, StringComparison.OrdinalIgnoreCase);
 
         if (auth.Actor.IsSupervisor && employee.CompanyId != activeCompanyId)
         {
@@ -1228,7 +1245,16 @@ public sealed class EmployeeService : IEmployeeService
                 return false;
             }
 
-            errorMessage = operation switch
+            if (string.Equals(target.Role, AuthRepository.RoleAdmin, StringComparison.OrdinalIgnoreCase)
+            && actor.IsAdmin
+            && string.Equals(operation, "edit", StringComparison.OrdinalIgnoreCase))
+        {
+            errorMessage = null;
+            auditReason = null;
+            return false;
+        }
+
+        errorMessage = operation switch
             {
                 "edit" => "Supervisors cannot modify Supervisor accounts.",
                 "toggle" => "Supervisors cannot toggle Supervisor accounts.",
@@ -1238,6 +1264,15 @@ public sealed class EmployeeService : IEmployeeService
             };
             auditReason = $"attempt_{operation}_supervisor_account_as_supervisor";
             return true;
+        }
+
+        if (string.Equals(target.Role, AuthRepository.RoleAdmin, StringComparison.OrdinalIgnoreCase)
+            && actor.IsAdmin
+            && string.Equals(operation, "edit", StringComparison.OrdinalIgnoreCase))
+        {
+            errorMessage = null;
+            auditReason = null;
+            return false;
         }
 
         errorMessage = operation switch
@@ -1333,7 +1368,8 @@ public sealed class EmployeeService : IEmployeeService
                 e.Benefits != null && e.Benefits.HasCashBond,
                 e.Benefits != null ? e.Benefits.CashBondAmount : 0m,
                 e.Benefits != null && e.Benefits.HasOthers,
-                e.Benefits != null ? e.Benefits.OthersAmount : 0m))
+                e.Benefits != null ? e.Benefits.OthersAmount : 0m,
+                e.Role))
             .SingleAsync(ct);
     }
 

@@ -241,10 +241,13 @@ public class EmployeeFormShiftsAndBenefitsTests
         Assert.Equal(500m, createRes.Data.CashBondAmount);
         Assert.Equal(250m, createRes.Data.OthersAmount);
 
-        // 2. ListAsync returns only Role == EMPLOYEE (excludes Admin & Supervisor)
+        // 2. ListAsync for Admin returns all roles (Admin, Supervisor, and Employee)
         var listRes = await employeeService.ListAsync("admin-token");
         Assert.True(listRes.IsSuccess);
-        Assert.Single(listRes.Data!);
+        Assert.Equal(3, listRes.Data!.Count);
+        Assert.Contains(listRes.Data, e => e.EmployeeCode == "ADM-001");
+        Assert.Contains(listRes.Data, e => e.EmployeeCode == "SUP-001");
+        Assert.Contains(listRes.Data, e => e.EmployeeCode == createRes.Data.EmployeeCode);
 
         // 3. Unchecked benefit reset on update
         var updateRes = await employeeService.UpdateAsync(

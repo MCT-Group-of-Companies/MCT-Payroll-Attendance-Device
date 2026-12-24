@@ -53,7 +53,6 @@ public sealed class EmployeeRepository : IEmployeeRepository
             .Include(e => e.Salary)
             .Include(e => e.Benefits)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
-            .Where(e => e.Role == AuthRepository.RoleEmployee)
             .AsQueryable();
 
         if (companyId.HasValue)

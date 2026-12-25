@@ -57,7 +57,7 @@ public class AppTextBox : UserControl
             Font = AppTheme.Typography.Label(),
             ForeColor = AppTheme.Colors.TextPrimary,
             Location = new Point(0, 0),
-            Text = "Field Label"
+            Text = "Enter New Password"
         };
 
         _innerTextBox = new TextBox

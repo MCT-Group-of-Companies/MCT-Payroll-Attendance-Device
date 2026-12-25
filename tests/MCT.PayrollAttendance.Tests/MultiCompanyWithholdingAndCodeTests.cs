@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Data.Repositories;
+using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Forms.Validation;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
@@ -607,6 +608,165 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
             .Where(s => s.EmployeeId == admin2Id && s.RevokedAt == null)
             .CountAsync();
         Assert.Equal(0, openSessions);
+    }
+
+    [Fact]
+    public void AddEmployeeModal_WhenLockedForSupervisor_KeepsActiveCompanyCheckedAndDisabled()
+    {
+        UiThread.Run(() =>
+        {
+            var activeCompany = new AssignedCompanyInfo(10, "MCT Alpha");
+            using var modal = new AddEmployeeModal(
+                "EMP-2026-001",
+                existingEmployee: null,
+                availableCompanies: [activeCompany],
+                lockCompany: true,
+                activeCompanyId: 10);
+
+            var checkedList = FindCheckedListBox(modal);
+            Assert.NotNull(checkedList);
+            Assert.False(checkedList!.Enabled);
+            Assert.Single(checkedList.Items);
+            Assert.True(checkedList.GetItemChecked(0));
+        });
+    }
+
+    [Fact]
+    public async Task Supervisor_CanAddEditDeleteOnlyWithinActiveCompany_AndCannotChangeAssignedCompanies()
+    {
+        var (_, adminToken, compA, compB) = await SeedAdminAndCompaniesAsync();
+
+        var supRes = await _userService.CreateAsync(adminToken, new CreateUserRequest(
+            null, "Multi Sup", "multisup@mct.local", "SUPERVISOR", [compA, compB], IsActive: true, BasicSalary: 30000m));
+        Assert.True(supRes.IsSuccess);
+        string supToken = await LoginSupervisorAsync("multisup@mct.local");
+
+        // Supervisor can add an employee in active company compA
+        var addedInA = await _employeeService.CreateAsync(supToken, new CreateEmployeeRequest(
+            CompanyIds: [compA],
+            EmployeeCode: "",
+            EmployeeName: "Alpha Worker",
+            Email: null,
+            SalaryType: "DAILY",
+            BasicSalary: 800m));
+        Assert.True(addedInA.IsSuccess);
+        long empAId = addedInA.Data!.EmployeeId;
+
+        // Supervisor cannot add an employee to multiple companies at once
+        var addMultiDenied = await _employeeService.CreateAsync(supToken, new CreateEmployeeRequest(
+            CompanyIds: [compA, compB],
+            EmployeeCode: "",
+            EmployeeName: "Multi Worker",
+            Email: null,
+            SalaryType: "DAILY",
+            BasicSalary: 800m));
+        Assert.False(addMultiDenied.IsSuccess);
+        Assert.Equal(ServiceErrorCode.Forbidden, addMultiDenied.ErrorCode);
+
+        // Employee in compB only
+        var empB = (await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest(
+            CompanyIds: [compB],
+            EmployeeCode: "",
+            EmployeeName: "Beta Worker",
+            Email: null,
+            SalaryType: "DAILY",
+            BasicSalary: 800m))).Data!;
+
+        // Supervisor with active company compA cannot edit or delete employee in compB
+        var editOtherCompanyDenied = await _employeeService.UpdateAsync(supToken, empB.EmployeeId, new UpdateEmployeeRequest(
+            ActiveCompanyId: compA,
+            EmployeeCode: empB.EmployeeCode,
+            EmployeeName: "Beta Worker Edited",
+            Email: null,
+            SalaryType: "DAILY",
+            BasicSalary: 900m,
+            Status: "ACTIVE",
+            CompanyIds: [compA],
+            DateHired: new DateOnly(2026, 12, 1),
+            Shift: "MORNING",
+            WorkingDays: "0111110"));
+        Assert.Equal(ServiceErrorCode.Forbidden, editOtherCompanyDenied.ErrorCode);
+
+        var deleteOtherCompanyDenied = await _employeeService.DeleteAsync(supToken, empB.EmployeeId, compA);
+        Assert.Equal(ServiceErrorCode.Forbidden, deleteOtherCompanyDenied.ErrorCode);
+
+        // Supervisor editing employee in compA CANNOT check another company (compB) or transfer them
+        var addCompBDenied = await _employeeService.UpdateAsync(supToken, empAId, new UpdateEmployeeRequest(
+            ActiveCompanyId: compA,
+            EmployeeCode: addedInA.Data.EmployeeCode,
+            EmployeeName: "Alpha Worker",
+            Email: null,
+            SalaryType: "DAILY",
+            BasicSalary: 850m,
+            Status: "ACTIVE",
+            CompanyIds: [compA, compB],
+            DateHired: new DateOnly(2026, 12, 1),
+            Shift: "MORNING",
+            WorkingDays: "0111110"));
+        Assert.Equal(ServiceErrorCode.Forbidden, addCompBDenied.ErrorCode);
+
+        var transferCompBDenied = await _employeeService.UpdateAsync(supToken, empAId, new UpdateEmployeeRequest(
+            ActiveCompanyId: compA,
+            EmployeeCode: addedInA.Data.EmployeeCode,
+            EmployeeName: "Alpha Worker",
+            Email: null,
+            SalaryType: "DAILY",
+            BasicSalary: 850m,
+            Status: "ACTIVE",
+            CompanyIds: [compB],
+            DateHired: new DateOnly(2026, 12, 1),
+            Shift: "MORNING",
+            WorkingDays: "0111110"));
+        Assert.Equal(ServiceErrorCode.Forbidden, transferCompBDenied.ErrorCode);
+
+        // Supervisor CAN edit employee in compA when keeping compA unchanged
+        var editInAOk = await _employeeService.UpdateAsync(supToken, empAId, new UpdateEmployeeRequest(
+            ActiveCompanyId: compA,
+            EmployeeCode: addedInA.Data.EmployeeCode,
+            EmployeeName: "Alpha Worker Updated",
+            Email: null,
+            SalaryType: "DAILY",
+            BasicSalary: 850m,
+            Status: "ACTIVE",
+            CompanyIds: [compA],
+            DateHired: new DateOnly(2026, 12, 1),
+            Shift: "MORNING",
+            WorkingDays: "0111110"));
+        Assert.True(editInAOk.IsSuccess);
+        Assert.Equal("Alpha Worker Updated", editInAOk.Data!.EmployeeName);
+
+        // Supervisor CAN delete employee belonging only to compA
+        var deleteInAOk = await _employeeService.DeleteAsync(supToken, empAId, compA);
+        Assert.True(deleteInAOk.IsSuccess);
+
+        // Shared employee in [compA, compB] cannot be deleted from compA context alone
+        var sharedEmp = (await _employeeService.CreateAsync(adminToken, new CreateEmployeeRequest(
+            CompanyIds: [compA, compB],
+            EmployeeCode: "",
+            EmployeeName: "Shared AB Worker",
+            Email: null,
+            SalaryType: "DAILY",
+            BasicSalary: 850m))).Data!;
+        var deleteSharedDenied = await _employeeService.DeleteAsync(supToken, sharedEmp.EmployeeId, compA);
+        Assert.Equal(ServiceErrorCode.Forbidden, deleteSharedDenied.ErrorCode);
+    }
+
+    private static CheckedListBox? FindCheckedListBox(Control root)
+    {
+        foreach (Control child in root.Controls)
+        {
+            if (child is CheckedListBox clb)
+            {
+                return clb;
+            }
+
+            var nested = FindCheckedListBox(child);
+            if (nested is not null)
+            {
+                return nested;
+            }
+        }
+        return null;
     }
 
     private sealed class TestClock(DateTimeOffset utcNow) : TimeProvider

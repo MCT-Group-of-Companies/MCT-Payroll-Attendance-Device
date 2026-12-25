@@ -869,27 +869,22 @@ public sealed class EmployeeService : IEmployeeService
 
         if (auth.Actor.IsSupervisor)
         {
-            IReadOnlyList<long> actorAssigned = auth.Actor.AssignedCompanyIds;
-            List<long> preservedOtherIds = currentCompanyIds.Where(id => !actorAssigned.Contains(id)).ToList();
-
             if (request.CompanyIds is not null)
             {
                 List<long> requestedIds = request.CompanyIds.Where(id => id > 0).Distinct().ToList();
-                if (requestedIds.Any(id => !actorAssigned.Contains(id)))
+                if (!request.ActiveCompanyId.HasValue
+                    || requestedIds.Count != 1
+                    || requestedIds[0] != request.ActiveCompanyId.Value)
                 {
                     await tx.RollbackAsync(ct);
                     await WriteEscalationAuditAsync(auth.Actor, request.ActiveCompanyId, employeeId, "supervisor_employee_transfer_denied", ct);
                     return ServiceResult<EmployeeDto>.Fail(
                         ServiceErrorCode.Forbidden,
-                        "Supervisors cannot assign or remove companies they do not belong to.");
+                        "Supervisors cannot change an employee's assigned companies.");
                 }
+            }
 
-                finalCompanyIds = preservedOtherIds.Union(requestedIds).Distinct().OrderBy(id => id).ToList();
-            }
-            else
-            {
-                finalCompanyIds = currentCompanyIds;
-            }
+            finalCompanyIds = currentCompanyIds;
         }
         else
         {
@@ -1177,12 +1172,12 @@ public sealed class EmployeeService : IEmployeeService
                 return ServiceResult<EmployeeDto>.Fail(ServiceErrorCode.Forbidden, "You can only manage employees in your active assigned company.");
             }
 
-            if (!isActive && employee.EmployeeCompanies.Any(ec => !auth.Actor.AssignedCompanyIds.Contains(ec.CompanyId)))
+            if (!isActive && employee.EmployeeCompanies.Any(ec => ec.CompanyId != activeCompanyId))
             {
                 await WriteEscalationAuditAsync(auth.Actor, activeCompanyId, employeeId, "supervisor_deactivate_multi_company_employee_denied", ct);
                 return ServiceResult<EmployeeDto>.Fail(
                     ServiceErrorCode.Forbidden,
-                    "You cannot deactivate an employee who is also assigned to companies outside your scope.");
+                    "You cannot deactivate an employee who is also assigned to another company.");
             }
         }
 
@@ -1475,12 +1470,12 @@ public sealed class EmployeeService : IEmployeeService
                     "You can only delete employees in your active assigned company.");
             }
 
-            if (employee.EmployeeCompanies.Any(ec => !auth.Actor.AssignedCompanyIds.Contains(ec.CompanyId)))
+            if (employee.EmployeeCompanies.Any(ec => ec.CompanyId != activeCompanyId))
             {
                 await WriteEscalationAuditAsync(auth.Actor, activeCompanyId, employeeId, "supervisor_delete_multi_company_employee_denied", ct);
                 return ServiceResult<bool>.Fail(
                     ServiceErrorCode.Forbidden,
-                    "You cannot delete an employee who is also assigned to companies outside your scope.");
+                    "You cannot delete an employee who is also assigned to another company.");
             }
         }
 

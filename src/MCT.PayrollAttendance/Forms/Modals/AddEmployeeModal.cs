@@ -147,7 +147,6 @@ public class AddEmployeeModal : BaseModalForm
             Font = AppTheme.Typography.Body(),
             BorderStyle = BorderStyle.FixedSingle
         };
-        _chkCompanies.ItemCheck += OnCompanyItemCheck;
 
         _lblCompanyError = new Label
         {
@@ -206,6 +205,8 @@ public class AddEmployeeModal : BaseModalForm
 
             _chkCompanies.Items.Add(company.CompanyName, isChecked);
         }
+
+        _chkCompanies.ItemCheck += OnCompanyItemCheck;
 
         if (existingEmployee is not null)
         {

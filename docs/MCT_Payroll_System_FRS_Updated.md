@@ -6,13 +6,13 @@
 ## 1. Employee Management
 
 **FR-EMP-001 – Employee Profile Management**\
-The system shall allow authorized users to create, view, update, and manage employee personal information, including employee ID, full name, date of birth, gender, contact information, and address.
+The system shall allow authorized admin and company supervisors to create, view, update, and manage employee personal information, including employee code, full name, and other payroll information.
 
 **FR-EMP-002 – Employee Information Management**\
-The system shall allow authorized users to manage employee employment information, including assigned company, department, position, and date hired.
+The system shall allow authorized admin and company supervisors to manage employee employment information, including assigned company, department, position, and date hired.
 
 **FR-EMP-003 – Salary and Compensation Information**\
-The system shall allow authorized users to record and manage employee salary and compensation information, including basic salary, salary type (monthly or daily), and applicable allowances. Monthly salary shall be the default salary type for newly created employee records.
+The system shall allow authorized supervisor of specific company to record and manage employee salary and compensation information, including basic salary, salary type (monthly or daily), and applicable allowances. Monthly salary shall be the default salary type for newly created employee records.
 
 **FR-EMP-004 – Employee Status Management**\
 The system shall allow authorized users to manage employee employment status, including Active, Inactive, Resigned, and Terminated.
@@ -24,7 +24,7 @@ The system shall allow authorized users to search, filter, and retrieve employee
 The system shall identify whether an employee is paid on a monthly or daily rate and apply the corresponding salary computation rules during payroll processing.
 
 **FR-EMP-007 – Unique Employee Identification**\\
-The system shall maintain a unique employee ID for each employee across all MCT companies. An employee transferring to another MCT company shall retain the same employee ID and employee record.
+The system shall maintain a unique employee ID and employee code for each employee across all MCT companies. An employee transferring to another MCT company shall retain the same employee ID and employee record.
 
 
 
@@ -294,10 +294,10 @@ The system shall allow authorized administrators to create, view, and manage com
 The system shall allow authorized administrators to assign one or more MCT companies to a user account.
 
 **FR-COMP-003 – Employee-to-Company Assignment**\
-The system shall allow authorized administrators to assign each employee to only one MCT company at a time. The employee's current company assignment shall be maintained on the employee record. When an employee is transferred, the system shall update the current company assignment while preserving the transfer details in the Audit Trail. Employee attendance and payroll records shall be associated with the company applicable to the relevant records.
+The system shall allow authorized administrators to assign each employee to one or more MCT company. The employee's current company assignment shall be maintained on the employee record. When an employee is transferred, the system shall update the current company assignment while preserving the transfer details in the Audit Trail. Employee attendance and payroll records shall be associated with the company applicable to the relevant records.
 
 **FR-COMP-005 – Employee Company Transfer**\
-The system shall allow authorized administrators to transfer an employee from one MCT company to another without creating a new employee record or changing the employee's existing Employee ID. The system shall update the employee's current company assignment while preserving the previous company, new company, transfer effective date, date and time of the transfer, and the user responsible through the Audit Trail. Each employee shall remain assigned to only one MCT company at a time.
+The system shall allow authorized administrators to transfer an employee from one MCT company to another without creating a new employee record or changing the employee's existing Employee ID. The system shall update the employee's current company assignment while preserving the previous company, new company, transfer effective date, date and time of the transfer, and the user responsible through the Audit Trail. 
 
 **FR-COMP-004 – Company-Based Payroll Records**\
 The system shall organize and maintain payroll records according to their corresponding MCT companies and restrict access based on authorized company assignments.

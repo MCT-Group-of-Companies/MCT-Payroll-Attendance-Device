@@ -499,7 +499,7 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
                     HasWithholdingTax: input.HasWithholdingTax,
                     WithholdingTaxAmount: input.WithholdingTaxAmount,
                     RestDays: RestDaysOf(input.WorkingDays))),
-            supervisorAssignedCompanyIds: AppSession.IsSupervisor ? AppSession.AssignedCompanies.Select(c => c.CompanyId).ToList() : null,
+            supervisorAssignedCompanyIds: AppSession.IsSupervisor && AppSession.ActiveCompanyId.HasValue ? [AppSession.ActiveCompanyId.Value] : null,
             activeCompanyId: AppSession.ActiveCompanyId);
 
         DialogResult dialogResult = modal.ShowDialog(FindForm());
@@ -520,13 +520,15 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
         bool isAdminTarget = string.Equals(dto.Role, AuthRepository.RoleAdmin, StringComparison.OrdinalIgnoreCase);
         IReadOnlyList<AssignedCompanyInfo> availableCompanies = AppSession.IsAdmin
             ? _adminCompanies.Where(c => c.IsActive).Select(c => new AssignedCompanyInfo(c.CompanyId, c.CompanyName)).ToList()
-            : AppSession.AssignedCompanies;
+            : (AppSession.ActiveCompanyId.HasValue && !string.IsNullOrWhiteSpace(AppSession.ActiveCompanyName)
+                ? [new AssignedCompanyInfo(AppSession.ActiveCompanyId.Value, AppSession.ActiveCompanyName!)]
+                : []);
 
         using var modal = new AddEmployeeModal(
             dto.EmployeeCode,
             record,
             availableCompanies,
-            lockCompany: isAdminTarget,
+            lockCompany: isAdminTarget || AppSession.IsSupervisor,
             onSubmitAsync: input => AppServices.Employees.UpdateAsync(
                 AppSession.SessionToken,
                 dto.EmployeeId,
@@ -555,7 +557,7 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
                     HasWithholdingTax: input.HasWithholdingTax,
                     WithholdingTaxAmount: input.WithholdingTaxAmount,
                     RestDays: RestDaysOf(input.WorkingDays))),
-            supervisorAssignedCompanyIds: AppSession.IsSupervisor ? AppSession.AssignedCompanies.Select(c => c.CompanyId).ToList() : null,
+            supervisorAssignedCompanyIds: AppSession.IsSupervisor && AppSession.ActiveCompanyId.HasValue ? [AppSession.ActiveCompanyId.Value] : null,
             activeCompanyId: AppSession.ActiveCompanyId);
 
         DialogResult dialogResult = modal.ShowDialog(FindForm());

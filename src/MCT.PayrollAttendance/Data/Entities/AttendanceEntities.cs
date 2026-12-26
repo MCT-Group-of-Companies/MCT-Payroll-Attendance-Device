@@ -52,6 +52,9 @@ public class AttendanceFileEntity
     [Column("extracted_row_count")]
     public int ExtractedRowCount { get; set; }
 
+    [Column("skipped_row_count")]
+    public int SkippedRowCount { get; set; }
+
     [Column("committed_row_count")]
     public int CommittedRowCount { get; set; }
 
@@ -130,6 +133,9 @@ public class AttendanceImportEntity
 
     [Column("days_worked", TypeName = "numeric(3,2)")]
     public decimal? DaysWorked { get; set; }
+
+    [Column("late_minutes")]
+    public int? LateMinutes { get; set; }
 
     [Column("overtime_hours", TypeName = "numeric(7,2)")]
     public decimal? OvertimeHours { get; set; }

@@ -288,6 +288,8 @@ CREATE TABLE attendance_files (
     storage_path         VARCHAR(500),
     duplicate_override   BOOLEAN      NOT NULL DEFAULT FALSE,
     extracted_row_count  INTEGER      NOT NULL DEFAULT 0,
+    skipped_row_count    INTEGER      NOT NULL DEFAULT 0
+                         CONSTRAINT ck_attendance_files_skipped_row_count CHECK (skipped_row_count >= 0),
     committed_row_count  INTEGER      NOT NULL DEFAULT 0,
     status               VARCHAR(50)  NOT NULL DEFAULT 'DRAFT'
                          CONSTRAINT ck_attendance_files_status CHECK (status IN ('DRAFT','COMMITTED','CANCELLED')),
@@ -316,6 +318,8 @@ CREATE TABLE attendance_imports (
     ot_out               TIME,
     remarks              VARCHAR(250),
     days_worked          NUMERIC(3,2),
+    late_minutes         INTEGER
+                         CONSTRAINT ck_attendance_imports_late_minutes CHECK (late_minutes IS NULL OR late_minutes >= 0),
     overtime_hours       NUMERIC(7,2),
     undertime_hours      NUMERIC(7,2),
     matched_employee_id  BIGINT        REFERENCES employees(employee_id) ON DELETE SET NULL,

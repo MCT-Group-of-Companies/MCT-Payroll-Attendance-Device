@@ -38,19 +38,19 @@ public sealed class StagedRowEditorModal : SaveModal
         FilterDropdown ddEmployee = UiKit.Dropdown(empItems, selectedEmpLabel);
         DateTimePicker dtDate = UiKit.DatePicker(row.AttendanceDate ?? DateOnly.FromDateTime(DateTime.Today));
 
-        AppTextBox amIn = TimeField("AM In", row.AmIn);
-        AppTextBox amOut = TimeField("AM Out", row.AmOut);
-        AppTextBox pmIn = TimeField("PM In", row.PmIn);
-        AppTextBox pmOut = TimeField("PM Out", row.PmOut);
+        AppTextBox firstIn = TimeField("1st Timezone In", row.AmIn);
+        AppTextBox firstOut = TimeField("1st Timezone Out", row.AmOut);
+        AppTextBox secondIn = TimeField("2nd Timezone In", row.PmIn);
+        AppTextBox secondOut = TimeField("2nd Timezone Out", row.PmOut);
         AppTextBox otIn = TimeField("OT In", row.OtIn);
         AppTextBox otOut = TimeField("OT Out", row.OtOut);
         AppTextBox remarks = UiKit.Field("Remarks", row.Remarks ?? string.Empty, "Optional notes");
         remarks.MaxLength = 250;
 
-        amIn.CustomValidator = raw => FieldValidationRules.ValidateOptionalTime(raw, "AM In", out _);
-        amOut.CustomValidator = raw => FieldValidationRules.ValidateOptionalTime(raw, "AM Out", out _);
-        pmIn.CustomValidator = raw => FieldValidationRules.ValidateOptionalTime(raw, "PM In", out _);
-        pmOut.CustomValidator = raw => FieldValidationRules.ValidateOptionalTime(raw, "PM Out", out _);
+        firstIn.CustomValidator = raw => FieldValidationRules.ValidateOptionalTime(raw, "1st Timezone In", out _);
+        firstOut.CustomValidator = raw => FieldValidationRules.ValidateOptionalTime(raw, "1st Timezone Out", out _);
+        secondIn.CustomValidator = raw => FieldValidationRules.ValidateOptionalTime(raw, "2nd Timezone In", out _);
+        secondOut.CustomValidator = raw => FieldValidationRules.ValidateOptionalTime(raw, "2nd Timezone Out", out _);
         otIn.CustomValidator = raw => FieldValidationRules.ValidateOptionalTime(raw, "OT In", out _);
         otOut.CustomValidator = raw => FieldValidationRules.ValidateOptionalTime(raw, "OT Out", out _);
 
@@ -75,17 +75,6 @@ public sealed class StagedRowEditorModal : SaveModal
             Margin = new Padding(6, 10, 6, 4)
         };
 
-        var chkConfirmName = new CheckBox
-        {
-            Text = "Confirm suggested employee match",
-            Checked = row.Status == AttendanceImportService.RowStatusWarningNameMatch,
-            Visible = row.Status == AttendanceImportService.RowStatusWarningNameMatch,
-            AutoSize = true,
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.PrimaryDeep,
-            Margin = new Padding(6, 6, 6, 4)
-        };
-
         string headerText = $"Row #{row.RowNumber}"
             + (string.IsNullOrWhiteSpace(row.SourceSheet) ? string.Empty : $" · Sheet {row.SourceSheet}")
             + $" · Status: {row.Status}";
@@ -107,16 +96,16 @@ public sealed class StagedRowEditorModal : SaveModal
                 (lblInfo, null),
                 (lblError, null),
                 (UiKit.Labeled("Matched Employee", ddEmployee), UiKit.Labeled("Attendance Date", dtDate)),
-                (amIn, amOut),
-                (pmIn, pmOut),
+                (firstIn, firstOut),
+                (secondIn, secondOut),
                 (otIn, otOut),
                 (UiKit.Labeled("Conflict Resolution", ddConflict), remarks),
-                (chkConfirmName, chkExclude)),
+                (chkExclude, null)),
             async () =>
             {
                 if (!chkExclude.Checked)
                 {
-                    bool valid = amIn.Validate() & amOut.Validate() & pmIn.Validate() & pmOut.Validate()
+                    bool valid = firstIn.Validate() & firstOut.Validate() & secondIn.Validate() & secondOut.Validate()
                         & otIn.Validate() & otOut.Validate();
                     if (!valid)
                     {
@@ -124,10 +113,10 @@ public sealed class StagedRowEditorModal : SaveModal
                     }
                 }
 
-                FieldValidationRules.ValidateOptionalTime(amIn.Text, "AM In", out var aTs);
-                FieldValidationRules.ValidateOptionalTime(amOut.Text, "AM Out", out var bTs);
-                FieldValidationRules.ValidateOptionalTime(pmIn.Text, "PM In", out var cTs);
-                FieldValidationRules.ValidateOptionalTime(pmOut.Text, "PM Out", out var dTs);
+                FieldValidationRules.ValidateOptionalTime(firstIn.Text, "1st Timezone In", out var aTs);
+                FieldValidationRules.ValidateOptionalTime(firstOut.Text, "1st Timezone Out", out var bTs);
+                FieldValidationRules.ValidateOptionalTime(secondIn.Text, "2nd Timezone In", out var cTs);
+                FieldValidationRules.ValidateOptionalTime(secondOut.Text, "2nd Timezone Out", out var dTs);
                 FieldValidationRules.ValidateOptionalTime(otIn.Text, "OT In", out var eTs);
                 FieldValidationRules.ValidateOptionalTime(otOut.Text, "OT Out", out var fTs);
 
@@ -154,7 +143,7 @@ public sealed class StagedRowEditorModal : SaveModal
                     Remarks: remarks.Text,
                     IsExcluded: chkExclude.Checked,
                     ConflictResolution: resolution,
-                    ConfirmNameMatch: chkConfirmName.Checked || chosen is not null);
+                    ConfirmNameMatch: false);
 
                 var result = await AppServices.ForActiveCompanyAsync(
                     (token, company) => AppServices.Attendance.UpdateStagedRowAsync(token, company, attendanceFileId, req));

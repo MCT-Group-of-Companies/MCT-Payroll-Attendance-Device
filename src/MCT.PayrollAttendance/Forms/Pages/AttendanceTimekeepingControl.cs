@@ -1,6 +1,7 @@
 using System.Globalization;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
@@ -31,6 +32,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         public required string Am { get; init; }
         public required string Pm { get; init; }
         public required string OtPunches { get; init; }
+        public required string Late { get; init; }
         public required string Ot { get; init; }
         public required string Ut { get; init; }
         public required string Remarks { get; init; }
@@ -41,16 +43,17 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
     private sealed class StagedRow
     {
         public required StagedAttendanceRowDto Source { get; init; }
-        public required string Row { get; init; }
-        public required string Sheet { get; init; }
         public required string Employee { get; init; }
         public required string Date { get; init; }
-        public required string Am { get; init; }
-        public required string Pm { get; init; }
+        public required string FirstTimezone { get; init; }
+        public required string SecondTimezone { get; init; }
         public required string Ot { get; init; }
+        public required string Late { get; init; }
+        public required string Overtime { get; init; }
+        public required string Undertime { get; init; }
+        public required string TotalPresent { get; init; }
+        public required string TotalAbsent { get; init; }
         public required AntdUI.CellTag Status { get; init; }
-        public required string Resolution { get; init; }
-        public required string Message { get; init; }
         public required AntdUI.CellLink Action { get; init; }
     }
 
@@ -73,6 +76,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         public required string FileName { get; init; }
         public required string Period { get; init; }
         public required string Uploaded { get; init; }
+        public required string Rows { get; init; }
         public required string Sizes { get; init; }
         public required string Compression { get; init; }
         public required AntdUI.CellTag Status { get; init; }
@@ -117,6 +121,8 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
     private readonly FilterDropdown _draftSelector;
     private readonly RoundedPanel _duplicateBanner;
     private readonly Label _duplicateBannerLabel;
+    private readonly RoundedPanel _skippedBanner;
+    private readonly Label _skippedBannerLabel;
     private readonly Label _draftStatsLabel;
     private readonly FilterDropdown _stagedFilter;
     private readonly AppButton _btnOverwriteAll;
@@ -129,6 +135,8 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
     private IReadOnlyList<AttendanceDraftBatchDto> _draftBatches = [];
     private AttendanceDraftBatchDto? _activeDraft;
     private int _stagedPage = 1;
+    private Form? _stagedHoverTooltip;
+    private long? _stagedHoverImportId;
 
     // Tab 3: Summary Review
     private readonly RoundedPanel _unconfirmedBanner;
@@ -150,6 +158,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
     {
         DoubleBuffered = true;
         BackColor = AppTheme.Colors.SurfaceWhite;
+        Size = new Size(1100, 700);
         Dock = DockStyle.Fill;
         Padding = new Padding(0, 6, 0, 10);
 
@@ -251,7 +260,8 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         _tabPanels[TabDaily] = dailyPanel;
 
         // --- TAB 2: IMPORT AND CLEAN ---
-        (_draftSelector, _duplicateBanner, _duplicateBannerLabel, _draftStatsLabel, _stagedFilter,
+        (_draftSelector, _duplicateBanner, _duplicateBannerLabel, _skippedBanner, _skippedBannerLabel,
+            _draftStatsLabel, _stagedFilter,
             _btnOverwriteAll, _btnKeepAll, _btnCancelDraft, _btnCommitDraft,
             _stagedGrid, _stagedEmpty, _stagedPagination) = BuildImportCleanTab(out Panel importPanel);
         _tabPanels[TabImportClean] = importPanel;
@@ -276,6 +286,8 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         Controls.Add(tabBarHost);
         Controls.Add(actionBar);
 
+        Disposed += (_, _) => DismissStagedTooltip();
+
         BindDailyGrid();
         Reload();
     }
@@ -291,6 +303,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
 
     private void SelectTab(string tabName)
     {
+        DismissStagedTooltip();
         _activeTab = tabName;
         foreach (var (name, btn) in _tabButtons)
         {
@@ -305,9 +318,21 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         {
             LoadDraftsOnly();
         }
+        else if (tabName == TabImportClean && _draftsLoaded)
+        {
+            BindStagedGrid();
+        }
+        else if (tabName == TabSummary)
+        {
+            BindSummaryGrid();
+        }
         else if (tabName == TabFilesAdj && !_filesLoaded && _selectedPeriod is not null)
         {
             LoadFilesAndAdjustmentsOnly();
+        }
+        else if (tabName == TabFilesAdj && _filesLoaded)
+        {
+            BindFilesAndAdjustments();
         }
     }
 
@@ -375,7 +400,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
                     : periodsRes.Data[0];
 
                 var daily = await AppServices.LoadForActiveCompanyAsync((t, c) =>
-                    AppServices.Attendance.ListDailyAttendanceAsync(t, c, activePeriod.Start, includeUnconfirmed: true, isActiveCompanyContext: true));
+                    AppServices.Attendance.ListDailyAttendanceAsync(t, c, activePeriod.Start, includeUnconfirmed: false, isActiveCompanyContext: true));
                 var summary = await AppServices.LoadForActiveCompanyAsync((t, c) =>
                     AppServices.Attendance.GetAttendanceSummaryAsync(t, c, activePeriod.Start, isActiveCompanyContext: true));
 
@@ -463,7 +488,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
             async () =>
             {
                 var daily = await AppServices.LoadForActiveCompanyAsync((t, c) =>
-                    AppServices.Attendance.ListDailyAttendanceAsync(t, c, period.Start, includeUnconfirmed: true, isActiveCompanyContext: true));
+                    AppServices.Attendance.ListDailyAttendanceAsync(t, c, period.Start, includeUnconfirmed: false, isActiveCompanyContext: true));
                 var drafts = await AppServices.LoadForActiveCompanyAsync((t, c) =>
                     AppServices.Attendance.ListDraftBatchesAsync(t, c));
                 var summary = await AppServices.LoadForActiveCompanyAsync((t, c) =>
@@ -513,7 +538,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
     {
         int unconfirmed = _periodSummary?.TotalUnconfirmedDays ?? 0;
         int count = _dailyRecords?.Count ?? 0;
-        _statusLabel.Text = $"Company: {AppSession.ActiveCompanyName ?? "None"}  ·  {count} row(s)  ·  {unconfirmed} unconfirmed";
+        _statusLabel.Text = $"Company: {AppSession.ActiveCompanyName ?? "None"}  ·  {count} row(s)";
 
         _tabButtons[TabImportClean].Text = _draftBatches.Count > 0
             ? $"{TabImportClean} ({_draftBatches.Count})"
@@ -535,14 +560,15 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         var search = new SearchInput { Dock = DockStyle.Fill, PlaceholderText = "Search employee name, code, remarks, or status..." };
         search.SearchTextChanged += (_, _) => { _dailyPage = 1; BindDailyGrid(); };
 
-        var statusFilter = new FilterDropdown { Size = new Size(156, 36), Margin = new Padding(8, 0, 8, 0) };
+        var statusFilter = new FilterDropdown { Size = new Size(144, 36), Margin = new Padding(8, 0, 8, 0) };
         statusFilter.SetItems(["All", "Actual", "Projected", "Unconfirmed", "Early", "Late", "Half Day", "Absent", "Overtime Only"], "All");
         statusFilter.SelectedItemChanged += (_, _) => { _dailyPage = 1; BindDailyGrid(); };
 
+        var btnRecord = UiKit.Button("Record Attendance", AppButtonVariant.CompactAction, OpenRecordAttendanceModalAsync, 36);
         var btnProjected = UiKit.Button("Projected Days", AppButtonVariant.SecondaryOutline, OpenProjectedModal, 36);
         var btnPostAdj = UiKit.Button("Post-Dist. Adjustment", AppButtonVariant.SecondaryOutline, () => OpenNewAdjustmentModal(), 36);
 
-        var rightTools = UiKit.Row(statusFilter, btnProjected, btnPostAdj);
+        var rightTools = UiKit.Row(statusFilter, btnRecord, btnProjected, btnPostAdj);
         rightTools.Dock = DockStyle.Right;
         toolbar.Controls.Add(search);
         toolbar.Controls.Add(rightTools);
@@ -552,15 +578,16 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         grid.Columns =
         [
             new AntdUI.Column("Name", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
-            new AntdUI.Column("Date", "DATE", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
-            new AntdUI.Column("Am", "AM IN / OUT", AntdUI.ColumnAlign.Center) { Width = "11%", Ellipsis = true },
-            new AntdUI.Column("Pm", "PM IN / OUT", AntdUI.ColumnAlign.Center) { Width = "11%", Ellipsis = true },
+            new AntdUI.Column("Date", "DATE", AntdUI.ColumnAlign.Center) { Width = "9%", Ellipsis = true },
+            new AntdUI.Column("Am", "1ST TIMEZONE", AntdUI.ColumnAlign.Center) { Width = "11%", Ellipsis = true },
+            new AntdUI.Column("Pm", "2ND TIMEZONE", AntdUI.ColumnAlign.Center) { Width = "11%", Ellipsis = true },
             new AntdUI.Column("OtPunches", "OT IN / OUT", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Late", "LATE", AntdUI.ColumnAlign.Center) { Width = "6%", Ellipsis = true },
             new AntdUI.Column("Ot", "OT", AntdUI.ColumnAlign.Center) { Width = "6%", Ellipsis = true },
             new AntdUI.Column("Ut", "UT", AntdUI.ColumnAlign.Center) { Width = "6%", Ellipsis = true },
-            new AntdUI.Column("Remarks", "REMARKS", AntdUI.ColumnAlign.Left) { Width = "11%", Ellipsis = true },
-            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "10%" },
-            new AntdUI.Column("Action", "ACTION", AntdUI.ColumnAlign.Center) { Width = "7%" }
+            new AntdUI.Column("Remarks", "REMARKS", AntdUI.ColumnAlign.Left) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "9%" },
+            new AntdUI.Column("Action", "ACTION", AntdUI.ColumnAlign.Center) { Width = "6%" }
         ];
         grid.CellClick += (_, e) =>
         {
@@ -596,7 +623,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         return (search, statusFilter, grid, empty, pagination);
     }
 
-    private (FilterDropdown, RoundedPanel, Label, Label, FilterDropdown, AppButton, AppButton, AppButton, AppButton, AntdUI.Table, EmptyState, PaginationBar)
+    private (FilterDropdown, RoundedPanel, Label, RoundedPanel, Label, Label, FilterDropdown, AppButton, AppButton, AppButton, AppButton, AntdUI.Table, EmptyState, PaginationBar)
         BuildImportCleanTab(out Panel panel)
     {
         panel = new Panel { BackColor = AppTheme.Colors.SurfaceWhite };
@@ -616,7 +643,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         };
 
         var stagedFilter = new FilterDropdown { Size = new Size(150, 36), Margin = new Padding(0, 0, 8, 0) };
-        stagedFilter.SetItems(["All", "Errors", "Warnings", "Conflicts", "Excluded"], "All");
+        stagedFilter.SetItems(["All", "Errors", "Incomplete", "Conflicts", "Excluded"], "All");
         stagedFilter.SelectedItemChanged += (_, _) => { _stagedPage = 1; BindStagedGrid(); };
 
         var btnOverwriteAll = UiKit.Button("Overwrite All", AppButtonVariant.SecondaryOutline, () => BulkResolveConflictsAsync(AttendanceImportService.ConflictOverwrite), 36);
@@ -649,6 +676,24 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
             Color.FromArgb(180, 83, 9));
         duplicateBanner.Controls.Add(duplicateLabel);
 
+        var skippedBanner = new RoundedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 36,
+            BackColor = AppTheme.Colors.SurfaceInput,
+            BorderColor = AppTheme.Colors.PrimarySolid,
+            BorderThickness = 1f,
+            CornerRadius = 8,
+            Padding = new Padding(12, 6, 12, 6),
+            Margin = new Padding(0, 0, 0, 6),
+            Visible = false
+        };
+        var skippedLabel = UiKit.Text(
+            string.Empty,
+            AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+            AppTheme.Colors.PrimaryDeep);
+        skippedBanner.Controls.Add(skippedLabel);
+
         var statsLabel = new Label
         {
             Dock = DockStyle.Top,
@@ -663,20 +708,24 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         var grid = MctTableHelper.CreateTable(rowHeight: 40, headerHeight: 36);
         grid.Columns =
         [
-            new AntdUI.Column("Row", "#", AntdUI.ColumnAlign.Center) { Width = "5%" },
-            new AntdUI.Column("Sheet", "SHEET", AntdUI.ColumnAlign.Center) { Width = "7%", Ellipsis = true },
-            new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Width = "18%", Ellipsis = true },
-            new AntdUI.Column("Date", "DATE", AntdUI.ColumnAlign.Center) { Width = "9%" },
-            new AntdUI.Column("Am", "AM", AntdUI.ColumnAlign.Center) { Width = "10%" },
-            new AntdUI.Column("Pm", "PM", AntdUI.ColumnAlign.Center) { Width = "10%" },
-            new AntdUI.Column("Ot", "OT", AntdUI.ColumnAlign.Center) { Width = "9%" },
-            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "12%" },
-            new AntdUI.Column("Resolution", "CONFLICT", AntdUI.ColumnAlign.Center) { Width = "9%" },
-            new AntdUI.Column("Message", "NOTES / ISSUE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
-            new AntdUI.Column("Action", "CLEAN", AntdUI.ColumnAlign.Center) { Width = "6%" }
+            new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Date", "DATE", AntdUI.ColumnAlign.Center) { Width = "8%", Ellipsis = true },
+            new AntdUI.Column("FirstTimezone", "1ST TIMEZONE", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("SecondTimezone", "2ND TIMEZONE", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Ot", "OT", AntdUI.ColumnAlign.Center) { Width = "8%", Ellipsis = true },
+            new AntdUI.Column("Late", "LATE", AntdUI.ColumnAlign.Center) { Width = "6%", Ellipsis = true },
+            new AntdUI.Column("Overtime", "OVERTIME", AntdUI.ColumnAlign.Center) { Width = "7%", Ellipsis = true },
+            new AntdUI.Column("Undertime", "UNDERTIME", AntdUI.ColumnAlign.Center) { Width = "7%", Ellipsis = true },
+            new AntdUI.Column("TotalPresent", "TOTAL PRESENT", AntdUI.ColumnAlign.Center) { Width = "8%", Ellipsis = true },
+            new AntdUI.Column("TotalAbsent", "TOTAL ABSENT", AntdUI.ColumnAlign.Center) { Width = "8%", Ellipsis = true },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "8%" },
+            new AntdUI.Column("Action", "CLEAN", AntdUI.ColumnAlign.Center) { Width = "5%" }
         ];
+        grid.CellHover += (_, e) => HandleStagedCellHover(grid, e);
+        grid.MouseLeave += (_, _) => DismissStagedTooltip();
         grid.CellClick += (_, e) =>
         {
+            DismissStagedTooltip();
             if (e.Record is not StagedRow row || _activeDraft is null) return;
             if (e.Column?.Key == "Action")
             {
@@ -702,11 +751,12 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
 
         panel.Controls.Add(gridHost);
         panel.Controls.Add(statsLabel);
+        panel.Controls.Add(skippedBanner);
         panel.Controls.Add(duplicateBanner);
         panel.Controls.Add(topRow);
         panel.Controls.Add(pagination);
 
-        return (draftSelector, duplicateBanner, duplicateLabel, statsLabel, stagedFilter,
+        return (draftSelector, duplicateBanner, duplicateLabel, skippedBanner, skippedLabel, statsLabel, stagedFilter,
             btnOverwriteAll, btnKeepAll, btnCancelDraft, btnCommitDraft, grid, empty, pagination);
     }
 
@@ -792,12 +842,13 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         filesGrid.Columns =
         [
             new AntdUI.Column("FileName", "FILE NAME", AntdUI.ColumnAlign.Left) { Ellipsis = true },
-            new AntdUI.Column("Period", "CUTOFF", AntdUI.ColumnAlign.Center) { Width = "17%", Ellipsis = true },
-            new AntdUI.Column("Uploaded", "UPLOADED", AntdUI.ColumnAlign.Center) { Width = "15%" },
-            new AntdUI.Column("Sizes", "ORIG / STORED", AntdUI.ColumnAlign.Center) { Width = "14%" },
-            new AntdUI.Column("Compression", "FORMAT", AntdUI.ColumnAlign.Center) { Width = "8%" },
-            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "10%" },
-            new AntdUI.Column("Action", "FILE", AntdUI.ColumnAlign.Center) { Width = "13%" }
+            new AntdUI.Column("Period", "CUTOFF", AntdUI.ColumnAlign.Center) { Width = "16%", Ellipsis = true },
+            new AntdUI.Column("Uploaded", "UPLOADED", AntdUI.ColumnAlign.Center) { Width = "14%", Ellipsis = true },
+            new AntdUI.Column("Rows", "STAGED / SKIPPED", AntdUI.ColumnAlign.Center) { Width = "12%", Ellipsis = true },
+            new AntdUI.Column("Sizes", "ORIG / STORED", AntdUI.ColumnAlign.Center) { Width = "13%", Ellipsis = true },
+            new AntdUI.Column("Compression", "FORMAT", AntdUI.ColumnAlign.Center) { Width = "7%" },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "8%" },
+            new AntdUI.Column("Action", "FILE", AntdUI.ColumnAlign.Center) { Width = "12%" }
         ];
         filesGrid.CellClick += async (_, e) =>
         {
@@ -983,6 +1034,41 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         ReloadActivePeriodData();
     }
 
+    private async Task OpenRecordAttendanceModalAsync()
+    {
+        if (!AppSession.ActiveCompanyId.HasValue || _selectedPeriod is null)
+        {
+            UiKit.Warn(this, "Select an active company and payroll cutoff first.");
+            return;
+        }
+
+        var empResult = await AppServices.ForActiveCompanyAsync((token, company) =>
+            AppServices.Employees.ListAsync(token, companyIdFilter: company, isActiveCompanyContext: true));
+        if (AppServices.HandleAuthorizationFailure(empResult, FindForm()) || empResult.Data is null)
+        {
+            return;
+        }
+
+        List<StagedEmployeeOption> activeEmployees = empResult.Data
+            .Where(e => string.Equals(e.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(e.Role, AuthRepository.RoleEmployee, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(e => e.EmployeeName, StringComparer.OrdinalIgnoreCase)
+            .Select(e => new StagedEmployeeOption(e.EmployeeId, e.EmployeeCode, e.EmployeeName))
+            .ToList();
+
+        if (activeEmployees.Count == 0)
+        {
+            UiKit.Warn(this, "No active employees are assigned to the active company.");
+            return;
+        }
+
+        using var modal = new RecordAttendanceModal(_selectedPeriod, activeEmployees, _dailyRecords ?? []);
+        if (modal.ShowDialog(FindForm()) == DialogResult.OK)
+        {
+            ReloadActivePeriodData();
+        }
+    }
+
     private void OpenProjectedModal()
     {
         if (_selectedPeriod is null) return;
@@ -1134,26 +1220,37 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         _dailyPage = Math.Clamp(_dailyPage, 1, totalPages);
         List<AttendanceRecord> page = filtered.Skip((_dailyPage - 1) * DailyPageSize).Take(DailyPageSize).ToList();
 
-        _dailyGrid.DataSource = page.Select(rec => new DailyRow
-        {
-            Source = rec,
-            Name = $"{rec.EmployeeName} ({rec.EmployeeId})",
-            Date = rec.FormattedDate,
-            Am = rec.ClockWindowAm,
-            Pm = rec.ClockWindowPm,
-            OtPunches = rec.ClockWindowOt,
-            Ot = rec.OvertimeDisplay,
-            Ut = rec.UndertimeDisplay,
-            Remarks = rec.Location,
-            Status = MctTableHelper.CreateStatusTag(rec.IsProjected ? "Projected" : rec.Status),
-            Action = new AntdUI.CellLink("adjust", rec.IsVirtualUnconfirmed ? "Record" : "Adjust")
-        }).ToList();
-
         bool hasRows = page.Count > 0;
+        _dailyGrid.DataSource = hasRows
+            ? page.Select(rec => new DailyRow
+            {
+                Source = rec,
+                Name = $"{rec.EmployeeName} ({rec.EmployeeId})",
+                Date = rec.FormattedDate,
+                Am = rec.ClockWindowAm,
+                Pm = rec.ClockWindowPm,
+                OtPunches = rec.ClockWindowOt,
+                Late = FormatLateMinutes(rec.LateMinutes),
+                Ot = rec.OvertimeDisplay,
+                Ut = rec.UndertimeDisplay,
+                Remarks = rec.Location,
+                Status = MctTableHelper.CreateStatusTag(rec.IsProjected ? "Projected" : rec.Status),
+                Action = new AntdUI.CellLink("adjust", "Adjust")
+            }).ToList()
+            : null;
+
         _dailyGrid.Visible = hasRows;
         _dailyEmpty.Visible = !hasRows;
-        _dailyEmpty.Title = "No attendance records";
-        _dailyEmpty.Description = "Upload a biometric Excel or CSV file, or adjust filters.";
+        if (_dailyRecords.Count == 0)
+        {
+            _dailyEmpty.Title = "No attendance records yet";
+            _dailyEmpty.Description = "Import an Excel or CSV file, or click Record Attendance to save a daily entry for this cutoff.";
+        }
+        else
+        {
+            _dailyEmpty.Title = "No matching attendance records";
+            _dailyEmpty.Description = "Adjust your search text or status filter to view saved attendance records.";
+        }
         _dailyPagination.SetPageInfo(page.Count, filtered.Count, _dailyPage, totalPages);
     }
 
@@ -1184,6 +1281,8 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
 
     private void BindStagedGrid()
     {
+        DismissStagedTooltip();
+
         bool hasDraft = _activeDraft is not null;
         _btnOverwriteAll.Enabled = hasDraft && _activeDraft!.WarningConflictCount > 0;
         _btnKeepAll.Enabled = hasDraft && _activeDraft!.WarningConflictCount > 0;
@@ -1193,6 +1292,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         if (_activeDraft is null)
         {
             _duplicateBanner.Visible = false;
+            _skippedBanner.Visible = false;
             _draftStatsLabel.Text = "No draft batch selected.";
             _stagedGrid.Visible = false;
             _stagedEmpty.Visible = true;
@@ -1201,15 +1301,21 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         }
 
         _duplicateBanner.Visible = _activeDraft.DuplicateOverride;
+        _skippedBanner.Visible = _activeDraft.SkippedRowCount > 0;
+        if (_activeDraft.SkippedRowCount > 0)
+        {
+            _skippedBannerLabel.Text =
+                $"Skipped {_activeDraft.SkippedRowCount} row(s) not matching an active employee in {AppSession.ActiveCompanyName ?? "the active company"}.";
+        }
         _draftStatsLabel.Text =
-            $"Valid: {_activeDraft.ValidCount}  ·  Errors: {_activeDraft.ErrorCount}  ·  Name Matches: {_activeDraft.WarningNameMatchCount}  ·  Incomplete: {_activeDraft.WarningIncompleteCount}  ·  Conflicts: {_activeDraft.WarningConflictCount} ({_activeDraft.UnresolvedConflictCount} unresolved)  ·  Excluded: {_activeDraft.ExcludedCount}";
+            $"Valid: {_activeDraft.ValidCount}  ·  Errors: {_activeDraft.ErrorCount}  ·  Incomplete: {_activeDraft.WarningIncompleteCount}  ·  Conflicts: {_activeDraft.WarningConflictCount} ({_activeDraft.UnresolvedConflictCount} unresolved)  ·  Excluded: {_activeDraft.ExcludedCount}";
 
         string filter = _stagedFilter.SelectedItem ?? "All";
         IEnumerable<StagedAttendanceRowDto> rows = _activeDraft.Rows;
         rows = filter switch
         {
             "Errors" => rows.Where(r => !r.IsExcluded && r.Status == AttendanceImportService.RowStatusError),
-            "Warnings" => rows.Where(r => !r.IsExcluded && r.Status is AttendanceImportService.RowStatusWarningNameMatch or AttendanceImportService.RowStatusWarningIncomplete),
+            "Incomplete" => rows.Where(r => !r.IsExcluded && r.Status == AttendanceImportService.RowStatusWarningIncomplete),
             "Conflicts" => rows.Where(r => !r.IsExcluded && r.Status == AttendanceImportService.RowStatusWarningConflict),
             "Excluded" => rows.Where(r => r.IsExcluded),
             _ => rows
@@ -1220,29 +1326,109 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         _stagedPage = Math.Clamp(_stagedPage, 1, totalPages);
         List<StagedAttendanceRowDto> page = filtered.Skip((_stagedPage - 1) * StagedPageSize).Take(StagedPageSize).ToList();
 
-        _stagedGrid.DataSource = page.Select(r => new StagedRow
-        {
-            Source = r,
-            Row = r.RowNumber.ToString(CultureInfo.InvariantCulture),
-            Sheet = r.SourceSheet ?? "-",
-            Employee = r.MatchedEmployeeName is not null
-                ? $"{r.MatchedEmployeeName} ({r.MatchedEmployeeCode})"
-                : $"{r.RawEmployeeName ?? "Unknown"} ({r.EmployeeCode ?? "-"})",
-            Date = r.AttendanceDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "-",
-            Am = FormatTimePair(r.AmIn, r.AmOut),
-            Pm = FormatTimePair(r.PmIn, r.PmOut),
-            Ot = FormatTimePair(r.OtIn, r.OtOut),
-            Status = MctTableHelper.CreateStatusTag(r.Status),
-            Resolution = r.ConflictResolution ?? "-",
-            Message = r.ErrorMessage ?? r.Remarks ?? "Ready",
-            Action = new AntdUI.CellLink("edit", "Edit")
-        }).ToList();
-
         bool hasRows = page.Count > 0;
+        _stagedGrid.DataSource = hasRows
+            ? page.Select(r => new StagedRow
+            {
+                Source = r,
+                Employee = r.MatchedEmployeeName is not null
+                    ? $"{r.MatchedEmployeeName} ({r.MatchedEmployeeCode})"
+                    : $"{r.RawEmployeeName ?? "Unknown"} ({r.EmployeeCode ?? "-"})",
+                Date = r.AttendanceDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "-",
+                FirstTimezone = FormatTimePair(r.AmIn, r.AmOut),
+                SecondTimezone = FormatTimePair(r.PmIn, r.PmOut),
+                Ot = FormatTimePair(r.OtIn, r.OtOut),
+                Late = FormatLateMinutes(r.LateMinutes),
+                Overtime = FormatCompactHours(r.OvertimeHours),
+                Undertime = FormatCompactHours(r.UndertimeHours),
+                TotalPresent = r.MatchedEmployeeId.HasValue
+                    ? r.TotalPresent.ToString("0.##", CultureInfo.InvariantCulture)
+                    : "-",
+                TotalAbsent = r.MatchedEmployeeId.HasValue
+                    ? r.TotalAbsent.ToString("0.##", CultureInfo.InvariantCulture)
+                    : "-",
+                Status = MctTableHelper.CreateStatusTag(FormatStagedStatusLabel(r)),
+                Action = new AntdUI.CellLink("edit", "Edit")
+            }).ToList()
+            : null;
+
         _stagedGrid.Visible = hasRows;
         _stagedEmpty.Visible = !hasRows;
         _stagedPagination.SetPageInfo(page.Count, filtered.Count, _stagedPage, totalPages);
     }
+
+    private void HandleStagedCellHover(AntdUI.Table grid, AntdUI.TableHoverEventArgs e)
+    {
+        if (e.Record is not StagedRow row || e.Rect is not { } rect)
+        {
+            DismissStagedTooltip();
+            return;
+        }
+
+        string? tip = !string.IsNullOrWhiteSpace(row.Source.ErrorMessage)
+            ? row.Source.ErrorMessage
+            : (row.Source.Status == AttendanceImportService.RowStatusValid && !string.IsNullOrWhiteSpace(row.Source.Remarks)
+                ? row.Source.Remarks
+                : null);
+
+        if (string.IsNullOrWhiteSpace(tip))
+        {
+            DismissStagedTooltip();
+            return;
+        }
+
+        if (_stagedHoverImportId == row.Source.ImportId && _stagedHoverTooltip is { IsDisposed: false })
+        {
+            return;
+        }
+
+        DismissStagedTooltip();
+        _stagedHoverImportId = row.Source.ImportId;
+        _stagedHoverTooltip = AntdUI.Tooltip.open(grid, tip, rect, AntdUI.TAlign.Top);
+    }
+
+    private void DismissStagedTooltip()
+    {
+        _stagedHoverImportId = null;
+        if (_stagedHoverTooltip is { IsDisposed: false })
+        {
+            _stagedHoverTooltip.Close();
+        }
+        _stagedHoverTooltip = null;
+    }
+
+    private static string FormatStagedStatusLabel(StagedAttendanceRowDto r)
+    {
+        if (r.IsExcluded || r.Status == AttendanceImportService.RowStatusExcluded)
+        {
+            return "Excluded";
+        }
+        if (r.Status == AttendanceImportService.RowStatusError)
+        {
+            return "Error";
+        }
+        if (r.Status == AttendanceImportService.RowStatusWarningIncomplete)
+        {
+            return "Incomplete";
+        }
+        if (r.Status == AttendanceImportService.RowStatusWarningConflict)
+        {
+            return r.ConflictResolution switch
+            {
+                AttendanceImportService.ConflictOverwrite => "Overwrite",
+                AttendanceImportService.ConflictKeep => "Keep",
+                AttendanceImportService.ConflictReconcileProjected => "Reconcile",
+                _ => "Conflict"
+            };
+        }
+        return "Valid";
+    }
+
+    private static string FormatLateMinutes(int? minutes) =>
+        minutes is > 0 ? $"{minutes.Value}m" : "-";
+
+    private static string FormatCompactHours(decimal? hours) =>
+        hours is > 0m ? $"{hours.Value:0.##}h" : "-";
 
     private void BindSummaryGrid()
     {
@@ -1258,60 +1444,67 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
                 || e.EmployeeCode.Contains(q, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        _summaryGrid.DataSource = rows.Select(r => new SummaryRow
-        {
-            Employee = $"{r.EmployeeName} ({r.EmployeeCode})",
-            Scheduled = r.ScheduledWorkingDays.ToString(CultureInfo.InvariantCulture),
-            Actual = r.ActualDaysWorked.ToString("0.##", CultureInfo.InvariantCulture),
-            Projected = r.ProjectedDaysWorked.ToString("0.##", CultureInfo.InvariantCulture),
-            Absent = r.AbsentDays.ToString(CultureInfo.InvariantCulture),
-            Late = r.LateMinutes.ToString(CultureInfo.InvariantCulture),
-            Undertime = r.UndertimeHours.ToString("0.##", CultureInfo.InvariantCulture),
-            Overtime = r.OvertimeHours.ToString("0.##", CultureInfo.InvariantCulture),
-            Unconfirmed = new AntdUI.CellTag(
-                r.UnconfirmedDays.ToString(CultureInfo.InvariantCulture),
-                r.UnconfirmedDays > 0 ? AntdUI.TTypeMini.Warn : AntdUI.TTypeMini.Success)
-        }).ToList();
-
         bool hasRows = rows.Count > 0;
+        _summaryGrid.DataSource = hasRows
+            ? rows.Select(r => new SummaryRow
+            {
+                Employee = $"{r.EmployeeName} ({r.EmployeeCode})",
+                Scheduled = r.ScheduledWorkingDays.ToString(CultureInfo.InvariantCulture),
+                Actual = r.ActualDaysWorked.ToString("0.##", CultureInfo.InvariantCulture),
+                Projected = r.ProjectedDaysWorked.ToString("0.##", CultureInfo.InvariantCulture),
+                Absent = r.AbsentDays.ToString(CultureInfo.InvariantCulture),
+                Late = r.LateMinutes.ToString(CultureInfo.InvariantCulture),
+                Undertime = r.UndertimeHours.ToString("0.##", CultureInfo.InvariantCulture),
+                Overtime = r.OvertimeHours.ToString("0.##", CultureInfo.InvariantCulture),
+                Unconfirmed = new AntdUI.CellTag(
+                    r.UnconfirmedDays.ToString(CultureInfo.InvariantCulture),
+                    r.UnconfirmedDays > 0 ? AntdUI.TTypeMini.Warn : AntdUI.TTypeMini.Success)
+            }).ToList()
+            : null;
+
         _summaryGrid.Visible = hasRows;
         _summaryEmpty.Visible = !hasRows;
     }
 
     private void BindFilesAndAdjustments()
     {
-        _filesGrid.DataSource = _uploadedFiles.Select(f => new FileHistoryRow
-        {
-            Source = f,
-            FileName = f.DuplicateOverride ? $"{f.FileName} (Override)" : f.FileName,
-            Period = f.PeriodLabel,
-            Uploaded = f.UploadedAt.ToLocalTime().ToString("MMM d, yyyy HH:mm", CultureInfo.InvariantCulture),
-            Sizes = $"{FormatBytes(f.OriginalSizeBytes)} / {FormatBytes(f.StoredSizeBytes)}",
-            Compression = f.Compression,
-            Status = MctTableHelper.CreateStatusTag(f.Status),
-            Action = f.HasRetainedFile
-                ? new AntdUI.CellLink("download", "Download Original")
-                : new AntdUI.CellText("No retained file")
-        }).ToList();
+        _filesGrid.DataSource = _uploadedFiles.Count > 0
+            ? _uploadedFiles.Select(f => new FileHistoryRow
+            {
+                Source = f,
+                FileName = f.DuplicateOverride ? $"{f.FileName} (Override)" : f.FileName,
+                Period = f.PeriodLabel,
+                Uploaded = f.UploadedAt.ToLocalTime().ToString("MMM d, yyyy HH:mm", CultureInfo.InvariantCulture),
+                Rows = $"{f.ExtractedRowCount} / {f.SkippedRowCount}",
+                Sizes = $"{FormatBytes(f.OriginalSizeBytes)} / {FormatBytes(f.StoredSizeBytes)}",
+                Compression = f.Compression,
+                Status = MctTableHelper.CreateStatusTag(f.Status),
+                Action = f.HasRetainedFile
+                    ? new AntdUI.CellLink("download", "Download Original")
+                    : new AntdUI.CellText("No retained file")
+            }).ToList()
+            : null;
         _filesGrid.Visible = _uploadedFiles.Count > 0;
         _filesEmpty.Visible = _uploadedFiles.Count == 0;
 
-        _adjustmentsGrid.DataSource = _adjustments.Select(a => new AdjustmentRow
-        {
-            Source = a,
-            Employee = $"{a.EmployeeName} ({a.EmployeeCode})",
-            Date = UiKit.Date(a.AttendanceDate),
-            Cutoff = a.SourcePeriodLabel,
-            Comparison = $"{a.OriginalDaysWorked:0.##}d/{a.OriginalOvertimeHours:0.##}h -> {a.CorrectedDaysWorked:0.##}d/{a.CorrectedOvertimeHours:0.##}h",
-            Delta = (a.Amount > 0 ? "+" : string.Empty) + UiKit.Peso(a.Amount),
-            Status = MctTableHelper.CreateStatusTag(a.Status),
-            Reason = a.Status == "CANCELLED" && !string.IsNullOrWhiteSpace(a.VoidReason)
-                ? $"{a.Reason} (Voided: {a.VoidReason})"
-                : a.Reason,
-            Action = a.Status == "PENDING"
-                ? new AntdUI.CellLink("void", "Void")
-                : new AntdUI.CellText("-")
-        }).ToList();
+        _adjustmentsGrid.DataSource = _adjustments.Count > 0
+            ? _adjustments.Select(a => new AdjustmentRow
+            {
+                Source = a,
+                Employee = $"{a.EmployeeName} ({a.EmployeeCode})",
+                Date = UiKit.Date(a.AttendanceDate),
+                Cutoff = a.SourcePeriodLabel,
+                Comparison = $"{a.OriginalDaysWorked:0.##}d/{a.OriginalOvertimeHours:0.##}h -> {a.CorrectedDaysWorked:0.##}d/{a.CorrectedOvertimeHours:0.##}h",
+                Delta = (a.Amount > 0 ? "+" : string.Empty) + UiKit.Peso(a.Amount),
+                Status = MctTableHelper.CreateStatusTag(a.Status),
+                Reason = a.Status == "CANCELLED" && !string.IsNullOrWhiteSpace(a.VoidReason)
+                    ? $"{a.Reason} (Voided: {a.VoidReason})"
+                    : a.Reason,
+                Action = a.Status == "PENDING"
+                    ? new AntdUI.CellLink("void", "Void")
+                    : new AntdUI.CellText("-")
+            }).ToList()
+            : null;
         _adjustmentsGrid.Visible = _adjustments.Count > 0;
         _adjustmentsEmpty.Visible = _adjustments.Count == 0;
     }

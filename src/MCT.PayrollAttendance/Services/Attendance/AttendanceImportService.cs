@@ -348,6 +348,46 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 auth);
         }
 
+        // Filter strictly to active regular EMPLOYEE records assigned to the active company before Storage upload.
+        HashSet<string> activeCompanyEmployeeCodes;
+        await using (var empDb = _contextFactory())
+        {
+            List<string> codes = await empDb.Employees
+                .AsNoTracking()
+                .Where(e => e.Role == AuthRepository.RoleEmployee
+                    && e.Status == "ACTIVE"
+                    && e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
+                .Select(e => e.EmployeeCode)
+                .ToListAsync(ct);
+
+            activeCompanyEmployeeCodes = codes
+                .Select(c => (c ?? string.Empty).Trim())
+                .Where(c => !string.IsNullOrEmpty(c))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+
+        var matchedExtracted = new List<ExtractedAttendanceRow>(extracted.Count);
+        int skippedRowCount = 0;
+        foreach (ExtractedAttendanceRow row in extracted)
+        {
+            string codeTrimmed = (row.EmployeeCode ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(codeTrimmed) || !activeCompanyEmployeeCodes.Contains(codeTrimmed))
+            {
+                skippedRowCount++;
+                continue;
+            }
+
+            matchedExtracted.Add(row);
+        }
+
+        if (matchedExtracted.Count == 0)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                $"No rows in '{fileName}' matched an active employee in the selected company ({skippedRowCount} row(s) skipped). Verify that Employee Codes match the Card Report IDs.",
+                auth);
+        }
+
         // Upload original file to Supabase Storage before DB write; compensate with delete if DB transaction fails.
         ServiceResult<StorageUploadOutcome> uploadResult = await _storageClient.UploadAdaptiveAsync(
             companyId,
@@ -389,7 +429,8 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 StorageBucket = stored.Bucket,
                 StoragePath = stored.StoragePath,
                 DuplicateOverride = allowDuplicateOverride && existingDuplicate is not null,
-                ExtractedRowCount = extracted.Count,
+                ExtractedRowCount = matchedExtracted.Count,
+                SkippedRowCount = skippedRowCount,
                 CommittedRowCount = 0,
                 Status = "DRAFT",
                 UploadedBy = auth.Actor.EmployeeId,
@@ -398,11 +439,11 @@ public sealed class AttendanceImportService : IAttendanceImportService
             db.AttendanceFiles.Add(fileEntity);
             await db.SaveChangesAsync(ct);
 
-            var stagedEntities = new List<AttendanceImportEntity>(extracted.Count);
+            var stagedEntities = new List<AttendanceImportEntity>(matchedExtracted.Count);
             var parseErrorsByRow = new Dictionary<int, string>();
             var badTimeRows = new HashSet<int>();
 
-            foreach (ExtractedAttendanceRow row in extracted)
+            foreach (ExtractedAttendanceRow row in matchedExtracted)
             {
                 if (!string.IsNullOrWhiteSpace(row.ParseError))
                 {
@@ -418,7 +459,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
                     AttendanceFileId = fileEntity.AttendanceFileId,
                     RowNumber = row.RowNumber,
                     SourceSheet = Truncate(row.SourceSheet, 40),
-                    EmployeeCode = Truncate(row.EmployeeCode, 50),
+                    EmployeeCode = Truncate(row.EmployeeCode?.Trim(), 50),
                     RawEmployeeName = Truncate(row.RawEmployeeName, 150),
                     AttendanceDate = row.AttendanceDate,
                     AmIn = row.AmIn,
@@ -429,6 +470,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
                     OtOut = row.OtOut,
                     Remarks = Truncate(row.Remarks, 250),
                     DaysWorked = row.DaysWorked,
+                    LateMinutes = row.LateMinutes,
                     OvertimeHours = row.OvertimeHours,
                     UndertimeHours = row.UndertimeHours,
                     Status = RowStatusValid,
@@ -466,6 +508,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
                     file_hash = fileEntity.FileHash,
                     duplicate_override = fileEntity.DuplicateOverride,
                     extracted_row_count = fileEntity.ExtractedRowCount,
+                    skipped_row_count = fileEntity.SkippedRowCount,
                     compression = fileEntity.Compression,
                     original_size_bytes = fileEntity.OriginalSizeBytes,
                     stored_size_bytes = fileEntity.StoredSizeBytes
@@ -659,6 +702,28 @@ public sealed class AttendanceImportService : IAttendanceImportService
         long? prevEmpId = row.MatchedEmployeeId;
         DateOnly? prevDate = row.AttendanceDate;
         string? prevCode = row.EmployeeCode;
+        bool hadPunches = row.AmIn.HasValue || row.AmOut.HasValue || row.PmIn.HasValue || row.PmOut.HasValue
+            || row.OtIn.HasValue || row.OtOut.HasValue;
+
+        // Validate employee selection before mutating the row so unauthorized IDs are rejected cleanly.
+        if (request.MatchedEmployeeId.HasValue)
+        {
+            if (!ctx.ActiveCompanyEmployeesById.TryGetValue(request.MatchedEmployeeId.Value, out EmployeeEntity? chosen))
+            {
+                return ServiceResult<AttendanceDraftBatchDto>.Fail(
+                    ServiceErrorCode.ValidationError,
+                    "Selected employee is not an active regular employee in the active company.",
+                    auth);
+            }
+
+            row.MatchedEmployeeId = chosen.EmployeeId;
+            row.EmployeeCode = chosen.EmployeeCode;
+        }
+        else
+        {
+            row.MatchedEmployeeId = null;
+            row.EmployeeCode = Truncate(request.EmployeeCode?.Trim(), 50);
+        }
 
         row.IsExcluded = request.IsExcluded;
         row.AttendanceDate = request.AttendanceDate;
@@ -670,24 +735,12 @@ public sealed class AttendanceImportService : IAttendanceImportService
         row.OtOut = request.OtOut;
         row.Remarks = string.IsNullOrWhiteSpace(request.Remarks) ? null : request.Remarks.Trim();
 
-        // Apply employee selection or confirmation.
-        if (request.MatchedEmployeeId.HasValue
-            && ctx.ActiveCompanyEmployeesById.TryGetValue(request.MatchedEmployeeId.Value, out EmployeeEntity? chosen))
+        bool nowHasPunches = row.AmIn.HasValue || row.AmOut.HasValue || row.PmIn.HasValue || row.PmOut.HasValue
+            || row.OtIn.HasValue || row.OtOut.HasValue;
+        if (hadPunches && !nowHasPunches)
         {
-            if (request.ConfirmNameMatch || request.MatchedEmployeeId != prevEmpId)
-            {
-                row.MatchedEmployeeId = chosen.EmployeeId;
-                row.EmployeeCode = chosen.EmployeeCode;
-            }
-            else
-            {
-                row.EmployeeCode = Truncate(request.EmployeeCode?.Trim(), 50);
-            }
-        }
-        else
-        {
-            row.MatchedEmployeeId = null;
-            row.EmployeeCode = Truncate(request.EmployeeCode?.Trim(), 50);
+            // Clearing all punches resets stale preview metrics so the row re-evaluates cleanly as ABSENT.
+            ClearPreviewMetrics(row);
         }
 
         // Editing employee or date resets conflict resolution so conflicts re-evaluate cleanly.
@@ -872,13 +925,13 @@ public sealed class AttendanceImportService : IAttendanceImportService
         }
 
         bool hasUnresolved = activeRows.Any(r =>
-            r.Status is RowStatusError or RowStatusWarningNameMatch or RowStatusWarningIncomplete
+            r.Status is RowStatusError or RowStatusWarningIncomplete
             || (r.Status == RowStatusWarningConflict && string.IsNullOrWhiteSpace(r.ConflictResolution)));
         if (hasUnresolved)
         {
             return ServiceResult<CommitBatchSummary>.Fail(
                 ServiceErrorCode.UnresolvedRowsExist,
-                "Resolve all errors, name match confirmations, incomplete punches, and conflict choices before committing.",
+                "Resolve all errors, incomplete punches, and conflict choices before committing.",
                 auth);
         }
 
@@ -923,7 +976,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
                     ? new PunchMetrics(
                         NormalizeAttendanceStatus(null, row.DaysWorked.Value),
                         Math.Clamp(row.DaysWorked.Value, 0m, 1m),
-                        0,
+                        Math.Max(0, row.LateMinutes ?? 0),
                         (int)Math.Round(Math.Max(0m, row.UndertimeHours ?? 0m) * 60m),
                         (int)Math.Round(Math.Max(0m, row.OvertimeHours ?? 0m) * 60m),
                         0)
@@ -1317,13 +1370,20 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 auth);
         }
 
-        DateTimeOffset now = _timeProvider.GetUtcNow();
-        var lockCheck = await CheckAndHandlePayrollLocksAsync(
-            db, companyId, [request.Date], request.ConfirmReopenApproved, auth.Actor.EmployeeId, now,
-            $"Manual attendance adjustment for {employee.EmployeeCode} on {request.Date:yyyy-MM-dd}", ct);
-        if (!lockCheck.IsSuccess)
+        AttendanceEntity? row = await db.AttendanceRecords
+            .Include(a => a.Employee)
+            .Include(a => a.Company)
+            .FirstOrDefaultAsync(
+                a => a.CompanyId == companyId && a.EmployeeId == employee.EmployeeId && a.AttendanceDate == request.Date,
+                ct);
+
+        bool isNew = row is null;
+        if (isNew && !string.Equals(employee.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
         {
-            return ServiceResult<AdjustAttendanceResult>.Fail(lockCheck.ErrorCode, lockCheck.Message, auth);
+            return ServiceResult<AdjustAttendanceResult>.Fail(
+                ServiceErrorCode.ValidationError,
+                $"Cannot record new attendance for {employee.Status} employee '{employee.EmployeeCode}'.",
+                auth);
         }
 
         SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
@@ -1336,18 +1396,18 @@ public sealed class AttendanceImportService : IAttendanceImportService
         {
             return ServiceResult<AdjustAttendanceResult>.Fail(
                 ServiceErrorCode.ValidationError,
-                "Each clock-in needs a clock-out after it. Enter valid AM/PM or OT punch pairs, or leave all blank for absent.",
+                "Each clock-in needs a clock-out after it. Enter valid 1st Timezone, 2nd Timezone, or OT punch pairs, or leave all blank for absent.",
                 auth);
         }
 
-        AttendanceEntity? row = await db.AttendanceRecords
-            .Include(a => a.Employee)
-            .Include(a => a.Company)
-            .FirstOrDefaultAsync(
-                a => a.CompanyId == companyId && a.EmployeeId == employee.EmployeeId && a.AttendanceDate == request.Date,
-                ct);
-
-        bool isNew = row is null;
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        var lockCheck = await CheckAndHandlePayrollLocksAsync(
+            db, companyId, [request.Date], request.ConfirmReopenApproved, auth.Actor.EmployeeId, now,
+            $"Manual attendance adjustment for {employee.EmployeeCode} on {request.Date:yyyy-MM-dd}", ct);
+        if (!lockCheck.IsSuccess)
+        {
+            return ServiceResult<AdjustAttendanceResult>.Fail(lockCheck.ErrorCode, lockCheck.Message, auth);
+        }
         string? before = row is null ? null : Describe(row);
         bool wasProjected = row?.IsProjected == true;
 
@@ -1878,7 +1938,8 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 f.DuplicateOverride,
                 f.ExtractedRowCount,
                 f.CommittedRowCount,
-                !string.IsNullOrWhiteSpace(f.StorageBucket) && !string.IsNullOrWhiteSpace(f.StoragePath));
+                !string.IsNullOrWhiteSpace(f.StorageBucket) && !string.IsNullOrWhiteSpace(f.StoragePath),
+                f.SkippedRowCount);
         }).ToList();
 
         return ServiceResult<IReadOnlyList<UploadedAttendanceFileDto>>.Ok(list, auth);
@@ -2706,8 +2767,8 @@ public sealed class AttendanceImportService : IAttendanceImportService
         public required PayrollPeriod Period { get; init; }
         public required Dictionary<string, EmployeeEntity> AllEmployeesByCode { get; init; }
         public required Dictionary<long, EmployeeEntity> ActiveCompanyEmployeesById { get; init; }
-        public required Dictionary<string, List<EmployeeEntity>> ActiveCompanyEmployeesByName { get; init; }
         public required Dictionary<(long EmployeeId, DateOnly Date), AttendanceEntity> ExistingAttendance { get; init; }
+        public required HashSet<DateOnly> Holidays { get; init; }
         public required List<(DateOnly Start, DateOnly End)> DistributedRanges { get; init; }
     }
 
@@ -2724,7 +2785,6 @@ public sealed class AttendanceImportService : IAttendanceImportService
 
         var allByCode = new Dictionary<string, EmployeeEntity>(StringComparer.OrdinalIgnoreCase);
         var activeInCompanyById = new Dictionary<long, EmployeeEntity>();
-        var activeInCompanyByName = new Dictionary<string, List<EmployeeEntity>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (EmployeeEntity e in allEmployees)
         {
@@ -2739,16 +2799,6 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 && e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
             {
                 activeInCompanyById[e.EmployeeId] = e;
-                string normName = (e.EmployeeName ?? string.Empty).Trim();
-                if (!string.IsNullOrEmpty(normName))
-                {
-                    if (!activeInCompanyByName.TryGetValue(normName, out List<EmployeeEntity>? bucket))
-                    {
-                        bucket = [];
-                        activeInCompanyByName[normName] = bucket;
-                    }
-                    bucket.Add(e);
-                }
             }
         }
 
@@ -2757,6 +2807,13 @@ public sealed class AttendanceImportService : IAttendanceImportService
             .Where(a => a.CompanyId == companyId && a.AttendanceDate >= period.Start && a.AttendanceDate <= period.End)
             .ToListAsync(ct))
             .ToDictionary(a => (a.EmployeeId, a.AttendanceDate));
+
+        HashSet<DateOnly> holidays = (await db.Holidays
+            .AsNoTracking()
+            .Where(h => h.CompanyId == companyId && h.HolidayDate >= period.Start && h.HolidayDate <= period.End)
+            .Select(h => h.HolidayDate)
+            .ToListAsync(ct))
+            .ToHashSet();
 
         List<(DateOnly Start, DateOnly End)> distributedRanges = (await db.Payrolls
             .AsNoTracking()
@@ -2772,10 +2829,18 @@ public sealed class AttendanceImportService : IAttendanceImportService
             Period = period,
             AllEmployeesByCode = allByCode,
             ActiveCompanyEmployeesById = activeInCompanyById,
-            ActiveCompanyEmployeesByName = activeInCompanyByName,
             ExistingAttendance = existingAttendance,
+            Holidays = holidays,
             DistributedRanges = distributedRanges
         };
+    }
+
+    private static void ClearPreviewMetrics(AttendanceImportEntity row)
+    {
+        row.DaysWorked = null;
+        row.LateMinutes = null;
+        row.OvertimeHours = null;
+        row.UndertimeHours = null;
     }
 
     private static void ValidateStagedRows(
@@ -2794,6 +2859,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
         {
             if (row.IsExcluded)
             {
+                ClearPreviewMetrics(row);
                 row.Status = RowStatusExcluded;
                 row.ErrorMessage = null;
                 continue;
@@ -2801,6 +2867,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
 
             if (initialParseErrors is not null && initialParseErrors.TryGetValue(row.RowNumber, out string? parseErr))
             {
+                ClearPreviewMetrics(row);
                 row.Status = RowStatusError;
                 row.ErrorMessage = Truncate(parseErr, 250);
                 continue;
@@ -2808,17 +2875,16 @@ public sealed class AttendanceImportService : IAttendanceImportService
 
             if (badTimeRows is not null && badTimeRows.Contains(row.RowNumber))
             {
+                ClearPreviewMetrics(row);
                 row.Status = RowStatusError;
                 row.ErrorMessage = "One or more punch times could not be parsed.";
                 continue;
             }
 
-            // 1. Match employee
+            // 1. Match employee strictly by trimmed case-insensitive employee_code in the active company
             EmployeeEntity? matched = null;
-            bool isNameMatchSuggestion = false;
             string? matchError = null;
             string codeTrimmed = (row.EmployeeCode ?? string.Empty).Trim();
-            string nameTrimmed = (row.RawEmployeeName ?? string.Empty).Trim();
 
             if (!string.IsNullOrEmpty(codeTrimmed) && ctx.AllEmployeesByCode.TryGetValue(codeTrimmed, out EmployeeEntity? byCode))
             {
@@ -2841,32 +2907,16 @@ public sealed class AttendanceImportService : IAttendanceImportService
             }
             else
             {
-                // Fallback: exact trimmed case-insensitive name match among ACTIVE company employees.
-                if (!string.IsNullOrEmpty(nameTrimmed)
-                    && ctx.ActiveCompanyEmployeesByName.TryGetValue(nameTrimmed, out List<EmployeeEntity>? nameMatches))
-                {
-                    if (nameMatches.Count == 1)
-                    {
-                        matched = nameMatches[0];
-                        isNameMatchSuggestion = true;
-                    }
-                    else
-                    {
-                        matchError = $"Multiple active employees share the name '{nameTrimmed}'. Select the employee manually.";
-                    }
-                }
-                else
-                {
-                    matchError = string.IsNullOrEmpty(codeTrimmed)
-                        ? "Missing employee code and no unique name match found."
-                        : $"Unknown employee code '{codeTrimmed}'.";
-                }
+                matchError = string.IsNullOrEmpty(codeTrimmed)
+                    ? "Missing employee code."
+                    : $"Unknown employee code '{codeTrimmed}'.";
             }
 
             row.MatchedEmployeeId = matched?.EmployeeId;
 
             if (matchError is not null)
             {
+                ClearPreviewMetrics(row);
                 row.Status = RowStatusError;
                 row.ErrorMessage = Truncate(matchError, 250);
                 continue;
@@ -2875,6 +2925,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
             // 2. Validate date
             if (!row.AttendanceDate.HasValue)
             {
+                ClearPreviewMetrics(row);
                 row.Status = RowStatusError;
                 row.ErrorMessage = "Missing or invalid attendance date.";
                 continue;
@@ -2883,6 +2934,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
             DateOnly date = row.AttendanceDate.Value;
             if (date < ctx.Period.Start || date > ctx.Period.End)
             {
+                ClearPreviewMetrics(row);
                 row.Status = RowStatusError;
                 row.ErrorMessage = $"Date {date:yyyy-MM-dd} is outside selected payroll period ({ctx.Period.Label}).";
                 continue;
@@ -2890,6 +2942,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
 
             if (matched is not null && date < matched.DateHired)
             {
+                ClearPreviewMetrics(row);
                 row.Status = RowStatusError;
                 row.ErrorMessage = $"Date {date:yyyy-MM-dd} is before employee hire date ({matched.DateHired:yyyy-MM-dd}).";
                 continue;
@@ -2897,6 +2950,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
 
             if (LockedRange(ctx.DistributedRanges, date) is { } distRange)
             {
+                ClearPreviewMetrics(row);
                 row.Status = RowStatusError;
                 row.ErrorMessage = $"Date {date:yyyy-MM-dd} is inside Distributed cutoff {distRange.Start:MMM d} - {distRange.End:MMM d, yyyy}. Use Post-Distribution Adjustments.";
                 continue;
@@ -2905,6 +2959,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
             // 3. Duplicate employee + date in same file (1st kept, 2nd+ flagged ERROR)
             if (matched is not null && !seenEmpDates.Add((matched.EmployeeId, date)))
             {
+                ClearPreviewMetrics(row);
                 row.Status = RowStatusError;
                 row.ErrorMessage = $"Duplicate entry for {matched.EmployeeCode} on {date:yyyy-MM-dd} in this file.";
                 continue;
@@ -2923,15 +2978,17 @@ public sealed class AttendanceImportService : IAttendanceImportService
 
                 if (m == PunchMetrics.Unconfirmed)
                 {
+                    ClearPreviewMetrics(row);
                     bool isUnpaired = IsUnpairedPunchSet(row.AmIn, row.AmOut, row.PmIn, row.PmOut, row.OtIn, row.OtOut);
                     row.Status = isUnpaired ? RowStatusWarningIncomplete : RowStatusError;
                     row.ErrorMessage = isUnpaired
-                        ? "Incomplete punch pair (missing in or out punch). Complete or clear the pair."
+                        ? "Incomplete punch pair (missing 1st Timezone, 2nd Timezone, or OT in/out punch). Complete or clear the pair."
                         : "Invalid punch sequence or shift duration exceeds 18 hours.";
                     continue;
                 }
 
                 row.DaysWorked = m.DaysWorked;
+                row.LateMinutes = m.LateMinutes;
                 row.OvertimeHours = PunchMetrics.Hours(m.OvertimeMinutes);
                 row.UndertimeHours = PunchMetrics.Hours(m.UndertimeMinutes);
             }
@@ -2939,21 +2996,17 @@ public sealed class AttendanceImportService : IAttendanceImportService
             {
                 // All six punch fields blank -> valid ABSENT.
                 row.DaysWorked = 0m;
+                row.LateMinutes = 0;
                 row.OvertimeHours = 0m;
                 row.UndertimeHours = 0m;
             }
-
-            // 5. Name match confirmation warning (checked after hard date/punch errors)
-            if (isNameMatchSuggestion && matched is not null)
+            else if (!hasPunches && row.DaysWorked.HasValue)
             {
-                row.Status = RowStatusWarningNameMatch;
-                row.ErrorMessage = Truncate(
-                    $"Unmatched ID '{codeTrimmed}'; confirm name match: {matched.EmployeeName} ({matched.EmployeeCode}).",
-                    250);
-                continue;
+                // Flat CSV row with pre-supplied DaysWorked and blank punches: preserve non-negative LateMinutes.
+                row.LateMinutes = Math.Max(0, row.LateMinutes ?? 0);
             }
 
-            // 6. Existing attendance conflict check
+            // 5. Existing attendance conflict check
             if (matched is not null && ctx.ExistingAttendance.TryGetValue((matched.EmployeeId, date), out AttendanceEntity? existing))
             {
                 row.Status = RowStatusWarningConflict;
@@ -3013,6 +3066,66 @@ public sealed class AttendanceImportService : IAttendanceImportService
         List<AttendanceImportEntity> orderedRows,
         ValidationContext ctx)
     {
+        // Compute effective post-commit TotalPresent and TotalAbsent per active matched employee across [period.Start, period.End].
+        var employeeTotals = new Dictionary<long, (decimal TotalPresent, decimal TotalAbsent)>();
+        HashSet<long> referencedEmployeeIds = orderedRows
+            .Where(r => r.MatchedEmployeeId.HasValue && ctx.ActiveCompanyEmployeesById.ContainsKey(r.MatchedEmployeeId.Value))
+            .Select(r => r.MatchedEmployeeId!.Value)
+            .ToHashSet();
+
+        foreach (long empId in referencedEmployeeIds)
+        {
+            EmployeeEntity emp = ctx.ActiveCompanyEmployeesById[empId];
+            var effectiveByDate = new Dictionary<DateOnly, decimal>();
+
+            foreach (var ((attEmpId, attDate), att) in ctx.ExistingAttendance)
+            {
+                if (attEmpId == empId
+                    && !att.IsProjected
+                    && attDate >= period.Start
+                    && attDate <= period.End)
+                {
+                    effectiveByDate[attDate] = att.DaysWorked;
+                }
+            }
+
+            foreach (AttendanceImportEntity staged in orderedRows)
+            {
+                if (staged.IsExcluded
+                    || staged.MatchedEmployeeId != empId
+                    || !staged.AttendanceDate.HasValue
+                    || !staged.DaysWorked.HasValue)
+                {
+                    continue;
+                }
+
+                DateOnly attDate = staged.AttendanceDate.Value;
+                if (attDate < period.Start || attDate > period.End)
+                {
+                    continue;
+                }
+
+                bool willApply = staged.Status == RowStatusValid
+                    || (staged.Status == RowStatusWarningConflict
+                        && staged.ConflictResolution is ConflictOverwrite or ConflictReconcileProjected);
+
+                if (willApply)
+                {
+                    effectiveByDate[attDate] = staged.DaysWorked.Value;
+                }
+            }
+
+            decimal totalPresent = effectiveByDate.Values.Sum();
+            int scheduledWorkingDays = AttendanceUnconfirmedHelper.GetScheduledWorkingDays(
+                period.Start,
+                period.End,
+                emp.WorkingDays,
+                emp.DateHired,
+                ctx.Holidays).Count;
+            decimal totalAbsent = Math.Max(0m, scheduledWorkingDays - totalPresent);
+            employeeTotals[empId] = (totalPresent, totalAbsent);
+        }
+
         var rowDtos = orderedRows.Select(r =>
         {
             EmployeeEntity? matched = r.MatchedEmployeeId.HasValue
@@ -3023,6 +3136,10 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 && r.AttendanceDate.HasValue
                 && ctx.ExistingAttendance.TryGetValue((matched.EmployeeId, r.AttendanceDate.Value), out AttendanceEntity? ex)
                 && ex.IsProjected;
+            (decimal totalPresent, decimal totalAbsent) = matched is not null
+                && employeeTotals.TryGetValue(matched.EmployeeId, out var totals)
+                    ? totals
+                    : (0m, 0m);
 
             return new StagedAttendanceRowDto(
                 r.ImportId,
@@ -3048,12 +3165,15 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 r.ErrorMessage,
                 r.IsExcluded,
                 r.ConflictResolution,
-                conflictsWithProjected);
+                conflictsWithProjected,
+                r.LateMinutes,
+                totalPresent,
+                totalAbsent);
         }).ToList();
 
         int validCount = rowDtos.Count(r => !r.IsExcluded && r.Status == RowStatusValid);
         int errorCount = rowDtos.Count(r => !r.IsExcluded && r.Status == RowStatusError);
-        int nameMatchCount = rowDtos.Count(r => !r.IsExcluded && r.Status == RowStatusWarningNameMatch);
+        int nameMatchCount = 0;
         int incompleteCount = rowDtos.Count(r => !r.IsExcluded && r.Status == RowStatusWarningIncomplete);
         int conflictCount = rowDtos.Count(r => !r.IsExcluded && r.Status == RowStatusWarningConflict);
         int unresolvedConflicts = rowDtos.Count(r =>
@@ -3064,7 +3184,6 @@ public sealed class AttendanceImportService : IAttendanceImportService
         bool canCommit = file.Status == "DRAFT"
             && nonExcludedCount > 0
             && errorCount == 0
-            && nameMatchCount == 0
             && incompleteCount == 0
             && unresolvedConflicts == 0;
 
@@ -3097,7 +3216,9 @@ public sealed class AttendanceImportService : IAttendanceImportService
             excludedCount,
             canCommit,
             rowDtos,
-            availableEmployees);
+            availableEmployees,
+            DuplicateInfo: null,
+            SkippedRowCount: file.SkippedRowCount);
     }
 
     private static async Task<ServiceResult<IReadOnlyList<string>>> CheckAndHandlePayrollLocksAsync(

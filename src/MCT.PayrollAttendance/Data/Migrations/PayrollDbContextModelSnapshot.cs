@@ -311,6 +311,12 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("payroll_period_id");
 
+                    b.Property<int>("SkippedRowCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("skipped_row_count");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -360,6 +366,8 @@ namespace MCT.PayrollAttendance.Data.Migrations
                     b.ToTable("attendance_files", null, t =>
                         {
                             t.HasCheckConstraint("ck_attendance_files_compression", "compression IN ('GZIP','NONE')");
+
+                            t.HasCheckConstraint("ck_attendance_files_skipped_row_count", "skipped_row_count >= 0");
 
                             t.HasCheckConstraint("ck_attendance_files_status", "status IN ('DRAFT','COMMITTED','CANCELLED')");
                         });
@@ -414,6 +422,10 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(false)
                         .HasColumnName("is_excluded");
+
+                    b.Property<int?>("LateMinutes")
+                        .HasColumnType("integer")
+                        .HasColumnName("late_minutes");
 
                     b.Property<long?>("MatchedEmployeeId")
                         .HasColumnType("bigint")
@@ -490,6 +502,8 @@ namespace MCT.PayrollAttendance.Data.Migrations
                     b.ToTable("attendance_imports", null, t =>
                         {
                             t.HasCheckConstraint("ck_attendance_imports_conflict_resolution", "conflict_resolution IS NULL OR conflict_resolution IN ('OVERWRITE','KEEP','RECONCILE_PROJECTED')");
+
+                            t.HasCheckConstraint("ck_attendance_imports_late_minutes", "late_minutes IS NULL OR late_minutes >= 0");
 
                             t.HasCheckConstraint("ck_attendance_imports_status", "status IN ('VALID','WARNING_CONFLICT','WARNING_INCOMPLETE','WARNING_NAME_MATCH','ERROR','EXCLUDED')");
                         });

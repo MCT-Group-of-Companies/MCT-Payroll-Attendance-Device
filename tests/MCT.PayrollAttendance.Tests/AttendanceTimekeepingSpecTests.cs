@@ -80,7 +80,7 @@ public sealed class AttendanceTimekeepingSpecTests : PayrollTestBase
             // Row 15: duplicate Dec 17 for EMP-A (should flag ERROR)
             WriteCardDay(ws, colOffset: 0, excelRow: 15, weekDate: "17 Th", amIn: "08:05", amOut: "12:00", pmIn: "13:00", pmOut: "17:00", otIn: null, otOut: null);
 
-            // Block 1 (offset 15 -> Excel col 16): unmatched ID "999" but unique name "Carlo Santos" -> WARNING_NAME_MATCH
+            // Block 1 (offset 15 -> Excel col 16): unmatched ID "999" whose name matches active employee "Carlo Santos" -> skipped by strict employee_code filtering
             WriteCardHeader(ws, colOffset: 15, name: "Carlo Santos", id: "999", dateRange: "2026-12-16 ~ 2026-12-31");
             WriteCardDay(ws, colOffset: 15, excelRow: 12, weekDate: "16 We", amIn: "08:00", amOut: "12:00", pmIn: "13:00", pmOut: "17:00", otIn: null, otOut: null);
         });
@@ -91,15 +91,16 @@ public sealed class AttendanceTimekeepingSpecTests : PayrollTestBase
             Ok(upload);
             AttendanceDraftBatchDto draft = upload.Data!;
 
-            // Only 5 populated rows extracted (unused sheets, empty 3rd card, empty days all skipped)
-            Assert.Equal(5, draft.ExtractedRowCount);
+            // 4 rows matched active company employee_code EMP-A; unmatched ID "999" was skipped before staging
+            Assert.Equal(4, draft.ExtractedRowCount);
+            Assert.Equal(1, draft.SkippedRowCount);
+            Assert.Equal(0, draft.WarningNameMatchCount);
             Assert.False(draft.CanCommit);
 
             var rConflict = draft.Rows.Single(r => r.RowNumber == 1);
             var rProjected = draft.Rows.Single(r => r.RowNumber == 2);
             var rIncomplete = draft.Rows.Single(r => r.RowNumber == 3);
             var rDuplicate = draft.Rows.Single(r => r.RowNumber == 4);
-            var rNameMatch = draft.Rows.Single(r => r.RowNumber == 5);
 
             Assert.Equal(AttendanceImportService.RowStatusWarningConflict, rConflict.Status);
             Assert.Null(rConflict.ConflictResolution);
@@ -107,15 +108,14 @@ public sealed class AttendanceTimekeepingSpecTests : PayrollTestBase
             Assert.Equal(AttendanceImportService.ConflictReconcileProjected, rProjected.ConflictResolution);
             Assert.Equal(AttendanceImportService.RowStatusWarningIncomplete, rIncomplete.Status);
             Assert.Equal(AttendanceImportService.RowStatusError, rDuplicate.Status);
-            Assert.Equal(AttendanceImportService.RowStatusWarningNameMatch, rNameMatch.Status);
-            Assert.Equal(empA2, rNameMatch.MatchedEmployeeId);
+            Assert.DoesNotContain(draft.Rows, r => r.Status == AttendanceImportService.RowStatusWarningNameMatch);
 
             // Cannot commit while unresolved rows exist
             var blockedCommit = await _service.CommitDraftBatchAsync(w.SupA, w.CompanyA, draft.AttendanceFileId);
             Assert.False(blockedCommit.IsSuccess);
             Assert.Equal(ServiceErrorCode.UnresolvedRowsExist, blockedCommit.ErrorCode);
 
-            // Clean row 3 (complete PM Out), exclude duplicate row 4, confirm name match row 5, bulk Overwrite All (preserves RECONCILE_PROJECTED)
+            // Clean row 3 (complete 2nd Timezone Out), exclude duplicate row 4, bulk Overwrite All (preserves RECONCILE_PROJECTED)
             Ok(await _service.UpdateStagedRowAsync(w.SupA, w.CompanyA, draft.AttendanceFileId, new UpdateStagedRowRequest(
                 rIncomplete.ImportId, w.EmployeeA, "EMP-A", new DateOnly(2026, 12, 18),
                 new TimeOnly(8, 0), new TimeOnly(12, 0), new TimeOnly(13, 0), new TimeOnly(17, 0), null, null, "Fixed punch", false, null)));
@@ -123,10 +123,6 @@ public sealed class AttendanceTimekeepingSpecTests : PayrollTestBase
             Ok(await _service.UpdateStagedRowAsync(w.SupA, w.CompanyA, draft.AttendanceFileId, new UpdateStagedRowRequest(
                 rDuplicate.ImportId, w.EmployeeA, "EMP-A", new DateOnly(2026, 12, 17),
                 rDuplicate.AmIn, rDuplicate.AmOut, rDuplicate.PmIn, rDuplicate.PmOut, null, null, null, IsExcluded: true, null)));
-
-            Ok(await _service.UpdateStagedRowAsync(w.SupA, w.CompanyA, draft.AttendanceFileId, new UpdateStagedRowRequest(
-                rNameMatch.ImportId, empA2, "EMP-A2", new DateOnly(2026, 12, 16),
-                rNameMatch.AmIn, rNameMatch.AmOut, rNameMatch.PmIn, rNameMatch.PmOut, null, null, null, false, null, ConfirmNameMatch: true)));
 
             var bulkRes = await _service.ApplyBatchConflictResolutionAsync(w.SupA, w.CompanyA, draft.AttendanceFileId, AttendanceImportService.ConflictOverwrite);
             Ok(bulkRes);
@@ -136,7 +132,7 @@ public sealed class AttendanceTimekeepingSpecTests : PayrollTestBase
             // Commit batch -> prunes attendance_imports and writes attendance with deduplicated OT + reconciled flag
             var commit = await _service.CommitDraftBatchAsync(w.SupA, w.CompanyA, draft.AttendanceFileId);
             Ok(commit);
-            Assert.Equal(4, commit.Data!.CommittedCount);
+            Assert.Equal(3, commit.Data!.CommittedCount);
             Assert.Equal(0, commit.Data.KeptCount);
             Assert.Equal(1, commit.Data.ReconciledCount);
 
@@ -144,7 +140,12 @@ public sealed class AttendanceTimekeepingSpecTests : PayrollTestBase
             Assert.Equal(0, await db.AttendanceImports.CountAsync(i => i.AttendanceFileId == draft.AttendanceFileId));
             var fileRow = await db.AttendanceFiles.SingleAsync(f => f.AttendanceFileId == draft.AttendanceFileId);
             Assert.Equal("COMMITTED", fileRow.Status);
+            Assert.Equal(1, fileRow.SkippedRowCount);
             Assert.NotNull(fileRow.CommittedBy);
+
+            var filesHistory = await _service.ListUploadedFilesAsync(w.SupA, w.CompanyA);
+            Ok(filesHistory);
+            Assert.Equal(1, Assert.Single(filesHistory.Data!).SkippedRowCount);
 
             var dec16 = await db.AttendanceRecords.SingleAsync(a => a.EmployeeId == w.EmployeeA && a.AttendanceDate == new DateOnly(2026, 12, 16));
             // Shift 8-17, pmOut 19:00 (2h post-shift) + ot 18:00-20:00 (2h) -> union 17:00-20:00 = 3.00 hrs (NOT 4h!)
@@ -547,6 +548,298 @@ public sealed class AttendanceTimekeepingSpecTests : PayrollTestBase
     }
 
     // -------------------------------------------------------------------------
+    // Daily Attendance Supabase-only display vs Summary Review separation
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task DailyAttendance_IncludeUnconfirmedFalse_ShowsOnlyPersistedRows_WhileSummaryTracksMissingDays()
+    {
+        World w = await SeedAsync();
+        await SetEmployeeDateHiredAsync(w.EmployeeA, new DateOnly(2026, 12, 16));
+        Ok(await _config.SaveHolidayAsync(w.SupA, w.CompanyA, new DateOnly(2026, 12, 25), "Christmas", HolidayType.Regular));
+
+        // Zero persisted rows -> Daily Attendance with includeUnconfirmed: false returns 0 rows
+        var emptyDaily = await _service.ListDailyAttendanceAsync(w.SupA, w.CompanyA, CutoffStart, includeUnconfirmed: false);
+        Ok(emptyDaily);
+        Assert.Empty(emptyDaily.Data!);
+
+        // Summary Review still detects all 11 missing working days
+        var summary = await _service.GetAttendanceSummaryAsync(w.SupA, w.CompanyA, CutoffStart);
+        Ok(summary);
+        Assert.Equal(11, summary.Data!.TotalUnconfirmedDays);
+
+        // Unconfirmed status filter with includeUnconfirmed: false returns zero virtual rows
+        var unconfirmedOnly = await _service.ListDailyAttendanceAsync(
+            w.SupA, w.CompanyA, CutoffStart, statusFilter: "Unconfirmed", includeUnconfirmed: false);
+        Ok(unconfirmedOnly);
+        Assert.Empty(unconfirmedOnly.Data!);
+
+        // Record one late attendance row -> Daily Attendance returns strictly that 1 persisted row with LateMinutes
+        Ok(await _service.AdjustDailyAttendanceAsync(w.SupA, w.CompanyA, new AdjustAttendanceRequest(
+            "EMP-A", new DateOnly(2026, 12, 16),
+            new TimeOnly(8, 20), new TimeOnly(12, 0), new TimeOnly(13, 0), new TimeOnly(17, 0),
+            "Traffic delay")));
+
+        var populatedDaily = await _service.ListDailyAttendanceAsync(w.SupA, w.CompanyA, CutoffStart, includeUnconfirmed: false);
+        Ok(populatedDaily);
+        var single = Assert.Single(populatedDaily.Data!);
+        Assert.False(single.IsVirtualUnconfirmed);
+        Assert.NotNull(single.AttendanceId);
+        Assert.Equal(20, single.LateMinutes);
+    }
+
+    // -------------------------------------------------------------------------
+    // Strict active-company employee_code filtering and zero-match pre-Storage rejection
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task UploadAndExtract_FiltersStrictlyByActiveCompanyEmployeeCode_AndRejectsZeroMatchBeforeStorage()
+    {
+        World w = await SeedAsync();
+        await SetEmployeeDateHiredAsync(w.EmployeeA, new DateOnly(2026, 1, 1));
+        await SetEmployeeDateHiredAsync(w.EmployeeB, new DateOnly(2026, 1, 1));
+
+        // Create an INACTIVE employee in Company A
+        long inactiveId = (await _employees.CreateAsync(w.Admin, new CreateEmployeeRequest(
+            [w.CompanyA], "EMP-INACT", "Inactive Person", null, "DAILY", 900m, DateHired: new DateOnly(2026, 1, 1)))).Data!.EmployeeId;
+        await using (var db = NewDb())
+        {
+            await db.Employees.Where(e => e.EmployeeId == inactiveId)
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.Status, "INACTIVE"));
+        }
+
+        // Mixed workbook: 1 active Company A employee (case/whitespace variant), 1 Company B employee,
+        // 1 inactive Company A employee, 1 Supervisor code, 1 unmatched ID with matching Company A employee name, 1 blank ID.
+        string mixedPath = BuildCardReportWorkbook(wb =>
+        {
+            var ws1 = wb.AddWorksheet("1.2");
+            ws1.Cell(1, 1).Value = "Card Report";
+            WriteCardHeader(ws1, colOffset: 0, name: "Ana", id: "  emp-a  ", dateRange: "2026-12-16 ~ 2026-12-31");
+            WriteCardDay(ws1, colOffset: 0, excelRow: 12, weekDate: "16 We", amIn: "08:00", amOut: "12:00", pmIn: "13:00", pmOut: "17:00", otIn: null, otOut: null);
+
+            WriteCardHeader(ws1, colOffset: 15, name: "Ben", id: "EMP-B", dateRange: "2026-12-16 ~ 2026-12-31");
+            WriteCardDay(ws1, colOffset: 15, excelRow: 12, weekDate: "16 We", amIn: "08:00", amOut: "12:00", pmIn: "13:00", pmOut: "17:00", otIn: null, otOut: null);
+
+            WriteCardHeader(ws1, colOffset: 30, name: "Inactive Person", id: "EMP-INACT", dateRange: "2026-12-16 ~ 2026-12-31");
+            WriteCardDay(ws1, colOffset: 30, excelRow: 12, weekDate: "16 We", amIn: "08:00", amOut: "12:00", pmIn: "13:00", pmOut: "17:00", otIn: null, otOut: null);
+
+            var ws2 = wb.AddWorksheet("3.4");
+            ws2.Cell(1, 1).Value = "Card Report";
+            WriteCardHeader(ws2, colOffset: 0, name: "Sup A", id: "SUP-A", dateRange: "2026-12-16 ~ 2026-12-31");
+            WriteCardDay(ws2, colOffset: 0, excelRow: 12, weekDate: "16 We", amIn: "08:00", amOut: "12:00", pmIn: "13:00", pmOut: "17:00", otIn: null, otOut: null);
+
+            WriteCardHeader(ws2, colOffset: 15, name: "Ana", id: "99999", dateRange: "2026-12-16 ~ 2026-12-31");
+            WriteCardDay(ws2, colOffset: 15, excelRow: 12, weekDate: "16 We", amIn: "08:00", amOut: "12:00", pmIn: "13:00", pmOut: "17:00", otIn: null, otOut: null);
+
+            WriteCardHeader(ws2, colOffset: 30, name: "Blank Code", id: "", dateRange: "2026-12-16 ~ 2026-12-31");
+            WriteCardDay(ws2, colOffset: 30, excelRow: 12, weekDate: "16 We", amIn: "08:00", amOut: "12:00", pmIn: "13:00", pmOut: "17:00", otIn: null, otOut: null);
+        });
+
+        string otherCompanyOnlyPath = BuildCardReportWorkbook(wb =>
+        {
+            var ws = wb.AddWorksheet("1.2");
+            ws.Cell(1, 1).Value = "Card Report";
+            WriteCardHeader(ws, colOffset: 0, name: "Ben", id: "EMP-B", dateRange: "2026-12-16 ~ 2026-12-31");
+            WriteCardDay(ws, colOffset: 0, excelRow: 12, weekDate: "16 We", amIn: "08:00", amOut: "12:00", pmIn: "13:00", pmOut: "17:00", otIn: null, otOut: null);
+            WriteCardDay(ws, colOffset: 0, excelRow: 13, weekDate: "17 Th", amIn: "08:00", amOut: "12:00", pmIn: "13:00", pmOut: "17:00", otIn: null, otOut: null);
+        });
+
+        try
+        {
+            // Zero-match file rejected BEFORE Storage upload and before any DB insert
+            int uploadsBefore = _storage.UploadCount;
+            var zeroRes = await _service.UploadAndExtractAsync(w.SupA, w.CompanyA, CutoffStart, otherCompanyOnlyPath);
+            Assert.False(zeroRes.IsSuccess);
+            Assert.Equal(ServiceErrorCode.ValidationError, zeroRes.ErrorCode);
+            Assert.Contains("2 row(s) skipped", zeroRes.Message);
+            Assert.Equal(uploadsBefore, _storage.UploadCount);
+
+            await using (var db = NewDb())
+            {
+                Assert.Empty(await db.AttendanceFiles.ToListAsync());
+                Assert.Empty(await db.AttendanceImports.ToListAsync());
+            }
+
+            // Mixed file stages only EMP-A and records SkippedRowCount = 5
+            var mixedRes = await _service.UploadAndExtractAsync(w.SupA, w.CompanyA, CutoffStart, mixedPath);
+            Ok(mixedRes);
+            AttendanceDraftBatchDto draft = mixedRes.Data!;
+            Assert.Equal(1, draft.ExtractedRowCount);
+            Assert.Equal(5, draft.SkippedRowCount);
+            Assert.Equal(0, draft.WarningNameMatchCount);
+            Assert.Single(draft.Rows);
+            Assert.Equal(w.EmployeeA, draft.Rows[0].MatchedEmployeeId);
+            Assert.Equal(uploadsBefore + 1, _storage.UploadCount);
+
+            await using (var db = NewDb())
+            {
+                var audit = await db.AuditLogs.SingleAsync(a => a.Action == "UPLOAD_DRAFT" && a.RecordId == draft.AttendanceFileId);
+                Assert.Contains("\"skipped_row_count\":5", audit.NewValues);
+            }
+        }
+        finally
+        {
+            if (File.Exists(mixedPath)) File.Delete(mixedPath);
+            if (File.Exists(otherCompanyOnlyPath)) File.Delete(otherCompanyOnlyPath);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Live staged metrics, TotalPresent/TotalAbsent, stale metric reset, KEEP, and flat CSV LateMinutes
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task StagedImport_ComputesLiveMetricsAndTotals_ClearsStaleMetrics_RespectsKeep_AndCommitsCsvLate()
+    {
+        World w = await SeedAsync();
+        await SetEmployeeDateHiredAsync(w.EmployeeA, new DateOnly(2026, 12, 16));
+        Ok(await _config.SaveHolidayAsync(w.SupA, w.CompanyA, new DateOnly(2026, 12, 25), "Christmas", HolidayType.Regular));
+        // Scheduled working days in Dec 16..31 (Mon-Fri minus Dec 25) = 11
+
+        // Pre-seed Dec 16 (non-conflicting committed actual = 1.0) and Dec 17 (conflicting committed actual = 1.0)
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, new DateOnly(2026, 12, 16), 2, "PRESENT", 1m);
+
+        string csv = WriteTempCsv(
+            "EmployeeCode,Date,AmIn,AmOut,PmIn,PmOut,OtIn,OtOut,Remarks",
+            "EMP-A,2026-12-17,08:00,12:00,,,,,Conflict half day 0.5",
+            "EMP-A,2026-12-18,08:15,12:00,13:00,18:00,,,Full day late 15m + 1h OT",
+            "EMP-A,2026-12-21,08:00,12:00,,,,,Half day 0.5",
+            "EMP-A,2026-12-22,08:00,12:00,13:00,,,,Incomplete punch");
+
+        string csvBlankPunchLate = WriteTempCsv(
+            "EmployeeCode,Date,DaysWorked,LateMinutes,Remarks",
+            "EMP-A,2026-12-23,1,25,Summary CSV with 25m late");
+
+        try
+        {
+            var up = await _service.UploadAndExtractAsync(w.SupA, w.CompanyA, CutoffStart, csv);
+            Ok(up);
+            AttendanceDraftBatchDto draft = up.Data!;
+
+            var dec17 = draft.Rows.Single(r => r.AttendanceDate == new DateOnly(2026, 12, 17));
+            var dec18 = draft.Rows.Single(r => r.AttendanceDate == new DateOnly(2026, 12, 18));
+            var dec21 = draft.Rows.Single(r => r.AttendanceDate == new DateOnly(2026, 12, 21));
+            var dec22 = draft.Rows.Single(r => r.AttendanceDate == new DateOnly(2026, 12, 22));
+
+            Assert.Equal(0, dec17.LateMinutes);
+            Assert.Equal(0.5m, dec17.DaysWorked);
+            Assert.Equal(15, dec18.LateMinutes);
+            Assert.Equal(1m, dec18.OvertimeHours);
+            Assert.Equal(0.5m, dec21.DaysWorked);
+            Assert.Equal(AttendanceImportService.RowStatusWarningIncomplete, dec22.Status);
+            Assert.Null(dec22.LateMinutes);
+            Assert.Null(dec22.DaysWorked);
+            Assert.Null(dec22.OvertimeHours);
+            Assert.Null(dec22.UndertimeHours);
+
+            // Persisted attendance_imports.late_minutes matches computed raw late minutes
+            await using (var db = NewDb())
+            {
+                var persisted18 = await db.AttendanceImports.SingleAsync(i => i.ImportId == dec18.ImportId);
+                Assert.Equal(15, persisted18.LateMinutes);
+                var persisted22 = await db.AttendanceImports.SingleAsync(i => i.ImportId == dec22.ImportId);
+                Assert.Null(persisted22.LateMinutes);
+            }
+
+            // Unresolved conflict on Dec 17 preserves existing 1.0 day:
+            // Dec 16 (existing 1.0) + Dec 17 (existing 1.0) + Dec 18 (valid 1.0) + Dec 21 (valid 0.5) = 3.5 present, 7.5 absent
+            Assert.Equal(3.5m, dec18.TotalPresent);
+            Assert.Equal(7.5m, dec18.TotalAbsent);
+
+            // KEEP on Dec 17 continues preserving existing 1.0 day -> 3.5 present
+            var kept = await _service.ApplyBatchConflictResolutionAsync(w.SupA, w.CompanyA, draft.AttendanceFileId, AttendanceImportService.ConflictKeep);
+            Ok(kept);
+            Assert.Equal(3.5m, kept.Data!.Rows[0].TotalPresent);
+            Assert.Equal(7.5m, kept.Data.Rows[0].TotalAbsent);
+
+            // OVERWRITE on Dec 17 replaces existing 1.0 with staged 0.5 -> 3.0 present, 8.0 absent
+            var overwritten = await _service.ApplyBatchConflictResolutionAsync(w.SupA, w.CompanyA, draft.AttendanceFileId, AttendanceImportService.ConflictOverwrite);
+            Ok(overwritten);
+            Assert.Equal(3.0m, overwritten.Data!.Rows[0].TotalPresent);
+            Assert.Equal(8.0m, overwritten.Data.Rows[0].TotalAbsent);
+
+            // Fixing incomplete Dec 22 to full day adds 1.0 -> 4.0 present, 7.0 absent
+            var fixed22 = await _service.UpdateStagedRowAsync(w.SupA, w.CompanyA, draft.AttendanceFileId, new UpdateStagedRowRequest(
+                dec22.ImportId, w.EmployeeA, "EMP-A", new DateOnly(2026, 12, 22),
+                new TimeOnly(8, 0), new TimeOnly(12, 0), new TimeOnly(13, 0), new TimeOnly(17, 0), null, null, "Fixed", false, null));
+            Ok(fixed22);
+            Assert.Equal(4.0m, fixed22.Data!.Rows[0].TotalPresent);
+            Assert.Equal(7.0m, fixed22.Data.Rows[0].TotalAbsent);
+
+            // Excluding Dec 21 clears its preview metrics and subtracts 0.5 -> 3.5 present, 7.5 absent
+            var excluded21 = await _service.UpdateStagedRowAsync(w.SupA, w.CompanyA, draft.AttendanceFileId, new UpdateStagedRowRequest(
+                dec21.ImportId, w.EmployeeA, "EMP-A", new DateOnly(2026, 12, 21),
+                dec21.AmIn, dec21.AmOut, null, null, null, null, null, IsExcluded: true, null));
+            Ok(excluded21);
+            var dec21After = excluded21.Data!.Rows.Single(r => r.ImportId == dec21.ImportId);
+            Assert.Null(dec21After.DaysWorked);
+            Assert.Null(dec21After.LateMinutes);
+            Assert.Equal(3.5m, excluded21.Data.Rows[0].TotalPresent);
+            Assert.Equal(7.5m, excluded21.Data.Rows[0].TotalAbsent);
+
+            // Assigning an employee outside active company is rejected
+            var badEmp = await _service.UpdateStagedRowAsync(w.SupA, w.CompanyA, draft.AttendanceFileId, new UpdateStagedRowRequest(
+                dec22.ImportId, w.EmployeeB, "EMP-B", new DateOnly(2026, 12, 22),
+                new TimeOnly(8, 0), new TimeOnly(12, 0), new TimeOnly(13, 0), new TimeOnly(17, 0), null, null, null, false, null));
+            Assert.False(badEmp.IsSuccess);
+            Assert.Equal(ServiceErrorCode.ValidationError, badEmp.ErrorCode);
+
+            // Flat CSV with blank punches preserves LateMinutes through staging and commit
+            var csvUp = await _service.UploadAndExtractAsync(w.SupA, w.CompanyA, CutoffStart, csvBlankPunchLate);
+            Ok(csvUp);
+            Assert.Equal(25, Assert.Single(csvUp.Data!.Rows).LateMinutes);
+            Ok(await _service.CommitDraftBatchAsync(w.SupA, w.CompanyA, csvUp.Data.AttendanceFileId));
+
+            await using (var db = NewDb())
+            {
+                var dec23 = await db.AttendanceRecords.SingleAsync(a => a.EmployeeId == w.EmployeeA && a.AttendanceDate == new DateOnly(2026, 12, 23));
+                Assert.Equal(25, dec23.LateMinutes);
+                Assert.Equal(1m, dec23.DaysWorked);
+            }
+        }
+        finally
+        {
+            if (File.Exists(csv)) File.Delete(csv);
+            if (File.Exists(csvBlankPunchLate)) File.Delete(csvBlankPunchLate);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Manual attendance insert guard for inactive employees vs existing row edit
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task AdjustDailyAttendance_BlocksNewInsertForInactiveEmployee_ButAllowsEditingExistingRow()
+    {
+        World w = await SeedAsync();
+        long inactiveId = (await _employees.CreateAsync(w.Admin, new CreateEmployeeRequest(
+            [w.CompanyA], "EMP-RES", "Resigned Staff", null, "DAILY", 900m, DateHired: new DateOnly(2026, 1, 1)))).Data!.EmployeeId;
+        await AddDaysAsync(w.CompanyA, inactiveId, new DateOnly(2026, 12, 16), 1, "PRESENT", 1m);
+
+        await using (var db = NewDb())
+        {
+            await db.Employees.Where(e => e.EmployeeId == inactiveId)
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.Status, "INACTIVE"));
+        }
+
+        // New insert for inactive employee is rejected
+        var newInsert = await _service.AdjustDailyAttendanceAsync(w.SupA, w.CompanyA, new AdjustAttendanceRequest(
+            "EMP-RES", new DateOnly(2026, 12, 17),
+            new TimeOnly(8, 0), new TimeOnly(12, 0), new TimeOnly(13, 0), new TimeOnly(17, 0),
+            "Attempted new entry"));
+        Assert.False(newInsert.IsSuccess);
+        Assert.Equal(ServiceErrorCode.ValidationError, newInsert.ErrorCode);
+
+        // Editing an existing persisted row for the inactive employee still succeeds
+        var editExisting = await _service.AdjustDailyAttendanceAsync(w.SupA, w.CompanyA, new AdjustAttendanceRequest(
+            "EMP-RES", new DateOnly(2026, 12, 16),
+            new TimeOnly(8, 10), new TimeOnly(12, 0), new TimeOnly(13, 0), new TimeOnly(17, 0),
+            "Historical correction"));
+        Ok(editExisting);
+        Assert.Equal(10, editExisting.Data!.Record.LateMinutes);
+    }
+
+    // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
 
@@ -608,11 +901,13 @@ public sealed class AttendanceTimekeepingSpecTests : PayrollTestBase
         private readonly Dictionary<string, (byte[] Bytes, string Compression)> _objects = new();
 
         public long MaxAllowedBytes => 10L * 1024 * 1024;
+        public int UploadCount { get; private set; }
         public int DeleteCount { get; private set; }
 
         public Task<ServiceResult<StorageUploadOutcome>> UploadAdaptiveAsync(
             long companyId, string fileName, ReadOnlyMemory<byte> rawBytes, CancellationToken ct = default)
         {
+            UploadCount++;
             byte[] compressed = SupabaseStorageClient.CompressGzip(rawBytes.Span);
             bool useGzip = compressed.Length < rawBytes.Length;
             byte[] payload = useGzip ? compressed : rawBytes.ToArray();

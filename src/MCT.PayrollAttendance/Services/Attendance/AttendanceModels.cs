@@ -66,7 +66,10 @@ public sealed record StagedAttendanceRowDto(
     string? ErrorMessage,
     bool IsExcluded,
     string? ConflictResolution,
-    bool ConflictsWithProjected);
+    bool ConflictsWithProjected,
+    int? LateMinutes = null,
+    decimal TotalPresent = 0m,
+    decimal TotalAbsent = 0m);
 
 public sealed record AttendanceDraftBatchDto(
     long AttendanceFileId,
@@ -93,7 +96,8 @@ public sealed record AttendanceDraftBatchDto(
     bool CanCommit,
     IReadOnlyList<StagedAttendanceRowDto> Rows,
     IReadOnlyList<StagedEmployeeOption> AvailableEmployees,
-    DuplicateFileInfo? DuplicateInfo = null);
+    DuplicateFileInfo? DuplicateInfo = null,
+    int SkippedRowCount = 0);
 
 public sealed record UpdateStagedRowRequest(
     long ImportId,
@@ -173,7 +177,8 @@ public sealed record UploadedAttendanceFileDto(
     bool DuplicateOverride,
     int ExtractedRowCount,
     int CommittedRowCount,
-    bool HasRetainedFile);
+    bool HasRetainedFile,
+    int SkippedRowCount = 0);
 
 public sealed record CreatePostDistributionAdjustmentRequest(
     DateOnly SourcePeriodStart,

@@ -280,6 +280,7 @@ public sealed class PayrollDbContext : DbContext
             {
                 t.HasCheckConstraint("ck_attendance_files_status", "status IN ('DRAFT','COMMITTED','CANCELLED')");
                 t.HasCheckConstraint("ck_attendance_files_compression", "compression IN ('GZIP','NONE')");
+                t.HasCheckConstraint("ck_attendance_files_skipped_row_count", "skipped_row_count >= 0");
             });
 
             entity.Property(f => f.OriginalSizeBytes).HasDefaultValue(0L);
@@ -288,6 +289,7 @@ public sealed class PayrollDbContext : DbContext
             entity.Property(f => f.Compression).HasDefaultValue("GZIP");
             entity.Property(f => f.DuplicateOverride).HasDefaultValue(false);
             entity.Property(f => f.ExtractedRowCount).HasDefaultValue(0);
+            entity.Property(f => f.SkippedRowCount).HasDefaultValue(0);
             entity.Property(f => f.CommittedRowCount).HasDefaultValue(0);
             entity.Property(f => f.Status).HasDefaultValue("DRAFT");
 
@@ -316,6 +318,9 @@ public sealed class PayrollDbContext : DbContext
                 t.HasCheckConstraint(
                     "ck_attendance_imports_conflict_resolution",
                     "conflict_resolution IS NULL OR conflict_resolution IN ('OVERWRITE','KEEP','RECONCILE_PROJECTED')");
+                t.HasCheckConstraint(
+                    "ck_attendance_imports_late_minutes",
+                    "late_minutes IS NULL OR late_minutes >= 0");
             });
 
             entity.Property(i => i.Status).HasDefaultValue("VALID");

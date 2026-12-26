@@ -20,9 +20,44 @@ public class AttendanceFileEntity
     [Column("file_name")]
     public string FileName { get; set; } = string.Empty;
 
+    [MaxLength(64)]
+    [Column("file_hash", TypeName = "char(64)")]
+    public string? FileHash { get; set; }
+
+    [Column("original_size_bytes")]
+    public long OriginalSizeBytes { get; set; }
+
+    [Column("stored_size_bytes")]
+    public long StoredSizeBytes { get; set; }
+
+    [Required, MaxLength(120)]
+    [Column("content_type")]
+    public string ContentType { get; set; } = "application/octet-stream";
+
+    [Required, MaxLength(20)]
+    [Column("compression")]
+    public string Compression { get; set; } = "GZIP";
+
+    [MaxLength(100)]
+    [Column("storage_bucket")]
+    public string? StorageBucket { get; set; }
+
+    [MaxLength(500)]
+    [Column("storage_path")]
+    public string? StoragePath { get; set; }
+
+    [Column("duplicate_override")]
+    public bool DuplicateOverride { get; set; }
+
+    [Column("extracted_row_count")]
+    public int ExtractedRowCount { get; set; }
+
+    [Column("committed_row_count")]
+    public int CommittedRowCount { get; set; }
+
     [Required, MaxLength(50)]
     [Column("status")]
-    public string Status { get; set; } = "UPLOADED";
+    public string Status { get; set; } = "DRAFT";
 
     [Column("uploaded_by")]
     public long? UploadedBy { get; set; }
@@ -30,9 +65,16 @@ public class AttendanceFileEntity
     [Column("uploaded_at")]
     public DateTimeOffset UploadedAt { get; set; }
 
+    [Column("committed_by")]
+    public long? CommittedBy { get; set; }
+
+    [Column("committed_at")]
+    public DateTimeOffset? CommittedAt { get; set; }
+
     public CompanyEntity Company { get; set; } = null!;
     public PayrollPeriodEntity PayrollPeriod { get; set; } = null!;
     public EmployeeEntity? UploadedByEmployee { get; set; }
+    public EmployeeEntity? CommittedByEmployee { get; set; }
     public ICollection<AttendanceImportEntity> Imports { get; set; } = new List<AttendanceImportEntity>();
 }
 
@@ -49,12 +91,42 @@ public class AttendanceImportEntity
     [Column("row_number")]
     public int RowNumber { get; set; }
 
+    [MaxLength(40)]
+    [Column("source_sheet")]
+    public string? SourceSheet { get; set; }
+
     [MaxLength(50)]
     [Column("employee_code")]
     public string? EmployeeCode { get; set; }
 
+    [MaxLength(150)]
+    [Column("raw_employee_name")]
+    public string? RawEmployeeName { get; set; }
+
     [Column("attendance_date")]
     public DateOnly? AttendanceDate { get; set; }
+
+    [Column("am_in")]
+    public TimeOnly? AmIn { get; set; }
+
+    [Column("am_out")]
+    public TimeOnly? AmOut { get; set; }
+
+    [Column("pm_in")]
+    public TimeOnly? PmIn { get; set; }
+
+    [Column("pm_out")]
+    public TimeOnly? PmOut { get; set; }
+
+    [Column("ot_in")]
+    public TimeOnly? OtIn { get; set; }
+
+    [Column("ot_out")]
+    public TimeOnly? OtOut { get; set; }
+
+    [MaxLength(250)]
+    [Column("remarks")]
+    public string? Remarks { get; set; }
 
     [Column("days_worked", TypeName = "numeric(3,2)")]
     public decimal? DaysWorked { get; set; }
@@ -70,14 +142,28 @@ public class AttendanceImportEntity
 
     [Required, MaxLength(50)]
     [Column("status")]
-    public string Status { get; set; } = "PENDING";
+    public string Status { get; set; } = "VALID";
 
     [MaxLength(250)]
     [Column("error_message")]
     public string? ErrorMessage { get; set; }
 
+    [Column("is_excluded")]
+    public bool IsExcluded { get; set; }
+
+    [MaxLength(25)]
+    [Column("conflict_resolution")]
+    public string? ConflictResolution { get; set; }
+
+    [Column("updated_by")]
+    public long? UpdatedBy { get; set; }
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; }
+
     public AttendanceFileEntity AttendanceFile { get; set; } = null!;
     public EmployeeEntity? MatchedEmployee { get; set; }
+    public EmployeeEntity? UpdatedByEmployee { get; set; }
 }
 
 [Table("attendance")]
@@ -102,6 +188,9 @@ public class AttendanceEntity
 
     [Column("is_projected")]
     public bool IsProjected { get; set; }
+
+    [Column("reconciled_from_projected")]
+    public bool ReconciledFromProjected { get; set; }
 
     [Column("days_worked", TypeName = "numeric(3,2)")]
     public decimal DaysWorked { get; set; }
@@ -134,6 +223,15 @@ public class AttendanceEntity
     [Column("pm_out")]
     public TimeOnly? PmOut { get; set; }
 
+    [Column("ot_in")]
+    public TimeOnly? OtIn { get; set; }
+
+    [Column("ot_out")]
+    public TimeOnly? OtOut { get; set; }
+
+    [Column("attendance_file_id")]
+    public long? AttendanceFileId { get; set; }
+
     [Column("import_id")]
     public long? ImportId { get; set; }
 
@@ -152,6 +250,65 @@ public class AttendanceEntity
 
     public EmployeeEntity Employee { get; set; } = null!;
     public CompanyEntity Company { get; set; } = null!;
+    public AttendanceFileEntity? AttendanceFile { get; set; }
     public AttendanceImportEntity? Import { get; set; }
     public EmployeeEntity? RecordedByEmployee { get; set; }
+}
+
+[Table("attendance_adjustment_details")]
+public class AttendanceAdjustmentDetailEntity
+{
+    [Key]
+    [Column("adjustment_id")]
+    public long AdjustmentId { get; set; }
+
+    [Column("source_attendance_id")]
+    public long? SourceAttendanceId { get; set; }
+
+    [Column("attendance_date")]
+    public DateOnly AttendanceDate { get; set; }
+
+    [Column("original_days_worked", TypeName = "numeric(3,2)")]
+    public decimal OriginalDaysWorked { get; set; }
+
+    [Column("corrected_days_worked", TypeName = "numeric(3,2)")]
+    public decimal CorrectedDaysWorked { get; set; }
+
+    [Column("original_overtime_hours", TypeName = "numeric(7,2)")]
+    public decimal OriginalOvertimeHours { get; set; }
+
+    [Column("corrected_overtime_hours", TypeName = "numeric(7,2)")]
+    public decimal CorrectedOvertimeHours { get; set; }
+
+    [Column("original_undertime_hours", TypeName = "numeric(7,2)")]
+    public decimal OriginalUndertimeHours { get; set; }
+
+    [Column("corrected_undertime_hours", TypeName = "numeric(7,2)")]
+    public decimal CorrectedUndertimeHours { get; set; }
+
+    [Column("original_late_minutes")]
+    public int OriginalLateMinutes { get; set; }
+
+    [Column("corrected_late_minutes")]
+    public int CorrectedLateMinutes { get; set; }
+
+    [Column("original_night_minutes")]
+    public int OriginalNightMinutes { get; set; }
+
+    [Column("corrected_night_minutes")]
+    public int CorrectedNightMinutes { get; set; }
+
+    [Column("voided_by")]
+    public long? VoidedBy { get; set; }
+
+    [Column("voided_at")]
+    public DateTimeOffset? VoidedAt { get; set; }
+
+    [MaxLength(250)]
+    [Column("void_reason")]
+    public string? VoidReason { get; set; }
+
+    public PayrollAdjustmentEntity Adjustment { get; set; } = null!;
+    public AttendanceEntity? SourceAttendance { get; set; }
+    public EmployeeEntity? VoidedByEmployee { get; set; }
 }

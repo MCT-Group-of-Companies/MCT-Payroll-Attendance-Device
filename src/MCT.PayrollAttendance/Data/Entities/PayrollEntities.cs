@@ -101,6 +101,10 @@ public class PayrollDetailEntity
     [Column("net_salary", TypeName = "numeric(15,2)")]
     public decimal NetSalary { get; set; }
 
+    /// <summary>Daily pay rate active when this payroll detail was approved; preserved for historical adjustment delta computation.</summary>
+    [Column("daily_rate", TypeName = "numeric(15,2)")]
+    public decimal? DailyRate { get; set; }
+
     /// <summary>Basic pay less absences, lates, and undertime. 13th month pay is this, summed for the year, divided by 12.</summary>
     [Column("basic_earned", TypeName = "numeric(15,2)")]
     public decimal BasicEarned { get; set; }
@@ -164,6 +168,7 @@ public class PayrollAdjustmentEntity
     public PayrollDetailEntity OriginPayrollDetail { get; set; } = null!;
     public PayrollEntity? AppliedPayroll { get; set; }
     public EmployeeEntity? CreatedByEmployee { get; set; }
+    public AttendanceAdjustmentDetailEntity? AttendanceDetail { get; set; }
 }
 
 [Table("payroll_items")]

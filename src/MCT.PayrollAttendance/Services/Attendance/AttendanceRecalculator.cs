@@ -56,11 +56,12 @@ public static class AttendanceRecalculator
             day.ScheduledMinutes = times.WorkingMinutes;
 
             // A projected or typed day has no punches to work from, and an unconfirmed one needs a person to correct it.
-            bool hasPunches = day.AmIn is not null || day.AmOut is not null || day.PmIn is not null || day.PmOut is not null;
+            bool hasPunches = day.AmIn is not null || day.AmOut is not null || day.PmIn is not null || day.PmOut is not null
+                || day.OtIn is not null || day.OtOut is not null;
             if (hasPunches && !day.IsProjected && day.AttendanceStatus != PunchMetrics.Unconfirmed.Status)
             {
                 PunchMetrics
-                    .Compute(day.AmIn, day.AmOut, day.PmIn, day.PmOut, times, PaySchedule.SettingsFor(day.AttendanceDate, history))
+                    .Compute(day.AmIn, day.AmOut, day.PmIn, day.PmOut, day.OtIn, day.OtOut, times, PaySchedule.SettingsFor(day.AttendanceDate, history))
                     .ApplyTo(day);
             }
         }

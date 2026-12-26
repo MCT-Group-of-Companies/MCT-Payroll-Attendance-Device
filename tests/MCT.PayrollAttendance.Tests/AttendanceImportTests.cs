@@ -47,10 +47,10 @@ public sealed class AttendanceImportTests : PayrollTestBase
     [Fact]
     public void ParseCsvLine_KeepsCommasInsideQuotes()
     {
-        string[] lines = AttendanceCsvImportService.GenerateSampleCsvTemplate().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        string[] lines = TabularAttendanceFileParser.GenerateSampleCsvTemplate().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(6, lines.Length);
-        Assert.Equal("Withston Street, Warehouse", AttendanceCsvImportService.ParseCsvLine(lines[1])[9]);
-        Assert.All(lines, line => Assert.Equal(11, AttendanceCsvImportService.ParseCsvLine(line).Count));
+        Assert.Equal("Withston Street, Warehouse", TabularAttendanceFileParser.ParseCsvLine(lines[1])[9]);
+        Assert.All(lines, line => Assert.Equal(10, TabularAttendanceFileParser.ParseCsvLine(line).Count));
     }
 
     [Fact]

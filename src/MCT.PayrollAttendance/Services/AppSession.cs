@@ -17,6 +17,8 @@ public static class AppSession
 
     public static string? SupabaseAccessToken { get; private set; }
 
+    public static string? SupabaseRefreshToken { get; private set; }
+
     public static long? ActiveCompanyId { get; private set; }
 
     public static IReadOnlyList<AssignedCompanyInfo> AssignedCompanies => _assignedCompanies;
@@ -33,7 +35,11 @@ public static class AppSession
 
     public static bool IsSupervisor => CurrentUser?.IsSupervisor == true;
 
-    public static void SetSession(AuthenticatedUser user, string sessionToken, string? supabaseAccessToken = null)
+    public static void SetSession(
+        AuthenticatedUser user,
+        string sessionToken,
+        string? supabaseAccessToken = null,
+        string? supabaseRefreshToken = null)
     {
         ArgumentNullException.ThrowIfNull(user);
         if (string.IsNullOrWhiteSpace(sessionToken))
@@ -44,6 +50,7 @@ public static class AppSession
         CurrentUser = user;
         SessionToken = sessionToken;
         SupabaseAccessToken = string.IsNullOrWhiteSpace(supabaseAccessToken) ? null : supabaseAccessToken;
+        SupabaseRefreshToken = string.IsNullOrWhiteSpace(supabaseRefreshToken) ? null : supabaseRefreshToken;
 
         _assignedCompanies.Clear();
         if (user.IsSupervisor)
@@ -131,11 +138,21 @@ public static class AppSession
         }
     }
 
+    public static void UpdateSupabaseTokens(string? accessToken, string? refreshToken = null)
+    {
+        SupabaseAccessToken = string.IsNullOrWhiteSpace(accessToken) ? null : accessToken.Trim();
+        if (!string.IsNullOrWhiteSpace(refreshToken))
+        {
+            SupabaseRefreshToken = refreshToken.Trim();
+        }
+    }
+
     public static void Clear()
     {
         CurrentUser = null;
         SessionToken = null;
         SupabaseAccessToken = null;
+        SupabaseRefreshToken = null;
         ActiveCompanyId = null;
         _assignedCompanies.Clear();
     }

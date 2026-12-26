@@ -1,240 +1,282 @@
-using System.Drawing.Drawing2D;
+using System.Globalization;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
-using MCT.PayrollAttendance.Services.Operations;
+using MCT.PayrollAttendance.Services.Attendance;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Forms.Pages;
 
 /// <summary>
-/// Attendance &amp; Timekeeping page with Biometrics CSV import, shift-based Late/Early/OT calculation,
-/// and corrections saved to the database.
+/// 4-tab Attendance and Timekeeping workspace:
+/// Daily Attendance, Import and Clean, Summary Review, and Files and Adjustments.
 /// </summary>
 public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
 {
-    private sealed class AttendanceTableRow
+    private const int DailyPageSize = 5;
+    private const int StagedPageSize = 6;
+
+    private const string TabDaily = "Daily Attendance";
+    private const string TabImportClean = "Import and Clean";
+    private const string TabSummary = "Summary Review";
+    private const string TabFilesAdj = "Files and Adjustments";
+
+    private sealed class DailyRow
     {
         public required AttendanceRecord Source { get; init; }
         public required string Name { get; init; }
-        public required string StartDate { get; init; }
-        public required string ClockWindowAm { get; init; }
-        public required string ClockWindowPm { get; init; }
-        public required string Overtime { get; init; }
-        public required string Undertime { get; init; }
-        public required string Location { get; init; }
+        public required string Date { get; init; }
+        public required string Am { get; init; }
+        public required string Pm { get; init; }
+        public required string OtPunches { get; init; }
+        public required string Ot { get; init; }
+        public required string Ut { get; init; }
+        public required string Remarks { get; init; }
         public required AntdUI.CellTag Status { get; init; }
         public required AntdUI.CellLink Action { get; init; }
     }
 
-    private const int PageSize = 7;
+    private sealed class StagedRow
+    {
+        public required StagedAttendanceRowDto Source { get; init; }
+        public required string Row { get; init; }
+        public required string Sheet { get; init; }
+        public required string Employee { get; init; }
+        public required string Date { get; init; }
+        public required string Am { get; init; }
+        public required string Pm { get; init; }
+        public required string Ot { get; init; }
+        public required AntdUI.CellTag Status { get; init; }
+        public required string Resolution { get; init; }
+        public required string Message { get; init; }
+        public required AntdUI.CellLink Action { get; init; }
+    }
 
-    private readonly Label _shiftSummaryLabel;
-    private readonly SearchInput _searchInput;
-    private readonly FilterDropdown _companyFilter;
-    private readonly AntdUI.Table _grid;
-    private readonly EmptyState _emptyState;
-    private readonly PaginationBar _pagination;
-    private string _selectedCompany = "All Companies";
-    private int _currentPage = 1;
-    private IReadOnlyList<AttendanceRecord>? _records;
-    private int _request;
+    private sealed class SummaryRow
+    {
+        public required string Employee { get; init; }
+        public required string Scheduled { get; init; }
+        public required string Actual { get; init; }
+        public required string Projected { get; init; }
+        public required string Absent { get; init; }
+        public required string Late { get; init; }
+        public required string Undertime { get; init; }
+        public required string Overtime { get; init; }
+        public required AntdUI.CellTag Unconfirmed { get; init; }
+    }
+
+    private sealed class FileHistoryRow
+    {
+        public required UploadedAttendanceFileDto Source { get; init; }
+        public required string FileName { get; init; }
+        public required string Period { get; init; }
+        public required string Uploaded { get; init; }
+        public required string Sizes { get; init; }
+        public required string Compression { get; init; }
+        public required AntdUI.CellTag Status { get; init; }
+        public required AntdUI.ICell Action { get; init; }
+    }
+
+    private sealed class AdjustmentRow
+    {
+        public required AttendanceAdjustmentDto Source { get; init; }
+        public required string Employee { get; init; }
+        public required string Date { get; init; }
+        public required string Cutoff { get; init; }
+        public required string Comparison { get; init; }
+        public required string Delta { get; init; }
+        public required AntdUI.CellTag Status { get; init; }
+        public required string Reason { get; init; }
+        public required AntdUI.ICell Action { get; init; }
+    }
+
+    // Header & navigation
+    private readonly FilterDropdown _periodPicker;
+    private readonly Label _statusLabel;
+    private readonly Dictionary<string, AppButton> _tabButtons = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Panel> _tabPanels = new(StringComparer.Ordinal);
+    private string _activeTab = TabDaily;
+
+    // Data state
+    private IReadOnlyList<PayrollPeriod> _periods = [];
+    private PayrollPeriod? _selectedPeriod;
+    private int _requestId;
+
+    // Tab 1: Daily Attendance
+    private readonly SearchInput _dailySearch;
+    private readonly FilterDropdown _dailyStatusFilter;
+    private readonly AntdUI.Table _dailyGrid;
+    private readonly EmptyState _dailyEmpty;
+    private readonly PaginationBar _dailyPagination;
+    private IReadOnlyList<AttendanceRecord>? _dailyRecords;
+    private int _dailyPage = 1;
+
+    // Tab 2: Import and Clean
+    private readonly FilterDropdown _draftSelector;
+    private readonly RoundedPanel _duplicateBanner;
+    private readonly Label _duplicateBannerLabel;
+    private readonly Label _draftStatsLabel;
+    private readonly FilterDropdown _stagedFilter;
+    private readonly AppButton _btnOverwriteAll;
+    private readonly AppButton _btnKeepAll;
+    private readonly AppButton _btnCancelDraft;
+    private readonly AppButton _btnCommitDraft;
+    private readonly AntdUI.Table _stagedGrid;
+    private readonly EmptyState _stagedEmpty;
+    private readonly PaginationBar _stagedPagination;
+    private IReadOnlyList<AttendanceDraftBatchDto> _draftBatches = [];
+    private AttendanceDraftBatchDto? _activeDraft;
+    private int _stagedPage = 1;
+
+    // Tab 3: Summary Review
+    private readonly RoundedPanel _unconfirmedBanner;
+    private readonly Label _unconfirmedBannerLabel;
+    private readonly AppTextBox _summarySearch;
+    private readonly AntdUI.Table _summaryGrid;
+    private readonly EmptyState _summaryEmpty;
+    private AttendancePeriodSummaryDto? _periodSummary;
+
+    // Tab 4: Files and Adjustments
+    private readonly AntdUI.Table _filesGrid;
+    private readonly EmptyState _filesEmpty;
+    private readonly AntdUI.Table _adjustmentsGrid;
+    private readonly EmptyState _adjustmentsEmpty;
+    private IReadOnlyList<UploadedAttendanceFileDto> _uploadedFiles = [];
+    private IReadOnlyList<AttendanceAdjustmentDto> _adjustments = [];
 
     public AttendanceTimekeepingControl()
     {
         DoubleBuffered = true;
         BackColor = AppTheme.Colors.SurfaceWhite;
         Dock = DockStyle.Fill;
-        Padding = new Padding(0, 8, 0, 12);
+        Padding = new Padding(0, 6, 0, 10);
 
-        // Top Action Bar: Shift info + Download Template + Import Biometrics CSV
-        var actionBar = new Panel
+        // 1. Top Action Bar: Cutoff picker + status on left; company filter + Template + Import on right
+        _periodPicker = new FilterDropdown { Size = new Size(235, 36), Margin = new Padding(0, 0, 12, 0) };
+        _periodPicker.SetItems([ScreenLoader.LoadingText], ScreenLoader.LoadingText);
+        _periodPicker.SelectedItemChanged += (_, label) =>
+        {
+            PayrollPeriod? match = _periods.FirstOrDefault(p => p.Label == label);
+            if (match is not null && match != _selectedPeriod)
+            {
+                _selectedPeriod = match;
+                _dailyPage = 1;
+                ReloadActivePeriodData();
+            }
+        };
+
+        _statusLabel = new Label
+        {
+            AutoSize = true,
+            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
+            ForeColor = AppTheme.Colors.TextSecondary,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = new Padding(4, 9, 0, 0),
+            UseCompatibleTextRendering = true
+        };
+
+        var leftFlow = UiKit.Row(_periodPicker, _statusLabel);
+
+        var btnTemplate = new AppButton
+        {
+            Variant = AppButtonVariant.SecondaryOutline,
+            Text = "Download CSV Template",
+            Size = new Size(178, 36),
+            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+            Margin = new Padding(0, 0, 8, 0)
+        };
+        btnTemplate.Click += (_, _) => DownloadCsvTemplate();
+
+        var btnImport = new AppButton
+        {
+            Variant = AppButtonVariant.CompactAction,
+            CornerRadius = AppTheme.Radii.Button,
+            Text = "Import Excel / CSV",
+            LeadingIcon = AppButtonIcon.Import,
+            Size = new Size(184, 36),
+            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold)
+        };
+        btnImport.Click += async (_, _) => await UploadAttendanceFileAsync();
+
+        Panel actionBar = UiKit.ActionBar(
+            leftFlow,
+            FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36),
+            btnTemplate,
+            btnImport);
+
+        // 2. Pill Tab Bar (4 tabs)
+        var tabBarHost = new Panel
         {
             Dock = DockStyle.Top,
             Height = 46,
             BackColor = AppTheme.Colors.SurfaceWhite,
             Padding = new Padding(AppTheme.Spacing.PagePadding, 2, AppTheme.Spacing.PagePadding, 6)
         };
-
-        _shiftSummaryLabel = new Label
+        var tabFlow = new FlowLayoutPanel
         {
-            Dock = DockStyle.Left,
-            AutoSize = false,
-            Width = 390,
-            TextAlign = ContentAlignment.MiddleLeft,
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
-            ForeColor = AppTheme.Colors.TextSecondary,
-            UseCompatibleTextRendering = true
-        };
-
-        var actionFlow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Right,
-            AutoSize = true,
+            Dock = DockStyle.Fill,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
-            BackColor = AppTheme.Colors.SurfaceWhite
+            BackColor = Color.Transparent
         };
-
-        var btnTemplate = new AppButton
+        foreach (string tabName in new[] { TabDaily, TabImportClean, TabSummary, TabFilesAdj })
         {
-            Variant = AppButtonVariant.SecondaryOutline,
-            Text = "Download CSV Template",
-            Size = new Size(184, 36),
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
-            Margin = new Padding(0, 0, 10, 0)
-        };
-        btnTemplate.Click += (_, _) => DownloadCsvTemplate();
-
-        var btnImportCsv = new AppButton
-        {
-            Variant = AppButtonVariant.CompactAction,
-            CornerRadius = AppTheme.Radii.Button,
-            Text = "Import Excel / CSV",
-            LeadingIcon = AppButtonIcon.Import,
-            Size = new Size(204, 36),
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold)
-        };
-        btnImportCsv.Click += async (_, _) => await ImportAttendanceFileAsync();
-
-        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36);
-        if (supCompanyFilter is not null)
-        {
-            actionFlow.Controls.Add(supCompanyFilter);
+            var btn = new AppButton
+            {
+                Variant = tabName == _activeTab ? AppButtonVariant.CompactAction : AppButtonVariant.SecondaryOutline,
+                CornerRadius = AppTheme.Radii.Button,
+                Text = tabName,
+                Size = new Size(172, 34),
+                Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+                Margin = new Padding(0, 0, 8, 0)
+            };
+            btn.Click += (_, _) => SelectTab(tabName);
+            _tabButtons[tabName] = btn;
+            tabFlow.Controls.Add(btn);
         }
-        actionFlow.Controls.Add(btnTemplate);
-        actionFlow.Controls.Add(btnImportCsv);
-        actionBar.Controls.Add(actionFlow);
-        actionBar.Controls.Add(_shiftSummaryLabel);
+        tabBarHost.Controls.Add(tabFlow);
 
-        // Toolbar (SearchInput + 164x40 FilterDropdown)
-        var toolbar = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 58,
-            ColumnCount = 2,
-            RowCount = 1,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            Padding = new Padding(AppTheme.Spacing.PagePadding, 6, AppTheme.Spacing.PagePadding, 12)
-        };
-        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0f));
-
-        _searchInput = new SearchInput
-        {
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 14, 0),
-            PlaceholderText = "Search for employee, remarks, or status..."
-        };
-        _searchInput.SearchTextChanged += (_, _) =>
-        {
-            _currentPage = 1;
-            BindRows();
-        };
-
-        _companyFilter = new FilterDropdown
-        {
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0)
-        };
-        _companyFilter.SetItems([AppSession.ActiveCompanyName ?? "Active Company"], AppSession.ActiveCompanyName ?? "Active Company");
-        _companyFilter.Visible = false;
-        _companyFilter.SelectedItemChanged += (_, company) =>
-        {
-            _selectedCompany = company;
-            _currentPage = 1;
-            BindRows();
-        };
-
-        toolbar.Controls.Add(_searchInput, 0, 0);
-        toolbar.Controls.Add(_companyFilter, 1, 0);
-
-        // Table + EmptyState host
-        var gridHost = new Panel
+        // 3. Tab Panels Host
+        var contentHost = new Panel
         {
             Dock = DockStyle.Fill,
             BackColor = AppTheme.Colors.SurfaceWhite,
-            Padding = new Padding(AppTheme.Spacing.PagePadding, 0, AppTheme.Spacing.PagePadding, 0)
+            Padding = new Padding(AppTheme.Spacing.PagePadding, 4, AppTheme.Spacing.PagePadding, 0)
         };
 
-        _grid = MctTableHelper.CreateTable(rowHeight: 42, headerHeight: 38);
-        _grid.Columns =
-        [
-            new AntdUI.Column("Name", "NAME", AntdUI.ColumnAlign.Left) { Ellipsis = true },
-            new AntdUI.Column("StartDate", "DATE", AntdUI.ColumnAlign.Center) { Width = "9%", Ellipsis = true },
-            new AntdUI.Column("ClockWindowAm", "AM IN / OUT", AntdUI.ColumnAlign.Center) { Width = "12%", Ellipsis = true },
-            new AntdUI.Column("ClockWindowPm", "PM IN / OUT", AntdUI.ColumnAlign.Center) { Width = "12%", Ellipsis = true },
-            new AntdUI.Column("Overtime", "OT", AntdUI.ColumnAlign.Center) { Width = "6%", Ellipsis = true },
-            new AntdUI.Column("Undertime", "UT", AntdUI.ColumnAlign.Center) { Width = "6%", Ellipsis = true },
-            new AntdUI.Column("Location", "REMARKS", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
-            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "9%" },
-            new AntdUI.Column("Action", "ADJUST", AntdUI.ColumnAlign.Center) { Width = "7%" }
-        ];
+        // --- TAB 1: DAILY ATTENDANCE ---
+        (_dailySearch, _dailyStatusFilter, _dailyGrid, _dailyEmpty, _dailyPagination) = BuildDailyTab(out Panel dailyPanel);
+        _tabPanels[TabDaily] = dailyPanel;
 
-        _grid.CellClick += (_, e) =>
+        // --- TAB 2: IMPORT AND CLEAN ---
+        (_draftSelector, _duplicateBanner, _duplicateBannerLabel, _draftStatsLabel, _stagedFilter,
+            _btnOverwriteAll, _btnKeepAll, _btnCancelDraft, _btnCommitDraft,
+            _stagedGrid, _stagedEmpty, _stagedPagination) = BuildImportCleanTab(out Panel importPanel);
+        _tabPanels[TabImportClean] = importPanel;
+
+        // --- TAB 3: SUMMARY REVIEW ---
+        (_unconfirmedBanner, _unconfirmedBannerLabel, _summarySearch, _summaryGrid, _summaryEmpty) = BuildSummaryTab(out Panel summaryPanel);
+        _tabPanels[TabSummary] = summaryPanel;
+
+        // --- TAB 4: FILES AND ADJUSTMENTS ---
+        (_filesGrid, _filesEmpty, _adjustmentsGrid, _adjustmentsEmpty) = BuildFilesAdjustmentsTab(out Panel filesPanel);
+        _tabPanels[TabFilesAdj] = filesPanel;
+
+        foreach (Panel p in _tabPanels.Values)
         {
-            if (e.Record is not AttendanceTableRow row)
-            {
-                return;
-            }
+            p.Dock = DockStyle.Fill;
+            p.Visible = false;
+            contentHost.Controls.Add(p);
+        }
+        _tabPanels[TabDaily].Visible = true;
 
-            if (e.Column?.Key == "Action")
-            {
-                using var modal = new EditAttendanceModal(row.Source);
-                if (modal.ShowDialog(FindForm()) == DialogResult.OK)
-                {
-                    Reload();
-                }
-                return;
-            }
-
-            OpenAttendanceDetails(row.Source);
-        };
-        _grid.CellDoubleClick += (_, e) =>
-        {
-            if (e.Record is AttendanceTableRow row && e.Column?.Key != "Action")
-            {
-                OpenAttendanceDetails(row.Source);
-            }
-        };
-
-        _emptyState = new EmptyState
-        {
-            ActionText = "Reset filters",
-            Visible = false
-        };
-        _emptyState.ActionClicked += (_, _) =>
-        {
-            _searchInput.Clear();
-            _companyFilter.SelectedItem = "All Companies";
-            _selectedCompany = "All Companies";
-            _currentPage = 1;
-            BindRows();
-        };
-
-        gridHost.Controls.Add(_grid);
-        gridHost.Controls.Add(_emptyState);
-
-        _pagination = new PaginationBar
-        {
-            Dock = DockStyle.Bottom,
-            Padding = new Padding(AppTheme.Spacing.PagePadding, 8, AppTheme.Spacing.PagePadding, 0),
-            TotalPages = 1,
-            CurrentPage = 1
-        };
-        _pagination.PageChanged += (_, page) =>
-        {
-            _currentPage = page;
-            BindRows();
-        };
-
-        Controls.Add(gridHost);
-        Controls.Add(toolbar);
+        Controls.Add(contentHost);
+        Controls.Add(tabBarHost);
         Controls.Add(actionBar);
-        Controls.Add(_pagination);
 
-        BindRows();
+        BindDailyGrid();
         Reload();
     }
 
@@ -244,63 +286,790 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         return Task.CompletedTask;
     }
 
-    /// <summary>Gets the attendance again. Searching and changing pages only filter what is already here.</summary>
-    private void Reload()
+    private bool _filesLoaded;
+    private bool _draftsLoaded;
+
+    private void SelectTab(string tabName)
     {
-        int request = ++_request;
-        ScreenLoader.Run(this, () => CompanyScopeLoader.LoadActiveCompanyAttendanceAsync(FindForm()), records =>
+        _activeTab = tabName;
+        foreach (var (name, btn) in _tabButtons)
         {
-            if (request == _request)
-            {
-                _records = records;
-                BindRows();
-            }
-        });
+            btn.Variant = name == tabName ? AppButtonVariant.CompactAction : AppButtonVariant.SecondaryOutline;
+        }
+        foreach (var (name, panel) in _tabPanels)
+        {
+            panel.Visible = name == tabName;
+        }
+
+        if (tabName == TabImportClean && !_draftsLoaded && _selectedPeriod is not null)
+        {
+            LoadDraftsOnly();
+        }
+        else if (tabName == TabFilesAdj && !_filesLoaded && _selectedPeriod is not null)
+        {
+            LoadFilesAndAdjustmentsOnly();
+        }
     }
 
-    private async Task ImportAttendanceFileAsync()
+    private void LoadDraftsOnly()
     {
-        if (!AppSession.ActiveCompanyId.HasValue)
+        int reqId = _requestId;
+        ScreenLoader.Run(
+            this,
+            () => AppServices.LoadForActiveCompanyAsync((t, c) => AppServices.Attendance.ListDraftBatchesAsync(t, c)),
+            res =>
+            {
+                if (reqId != _requestId || !res.IsSuccess || res.Data is null) return;
+                _draftsLoaded = true;
+                _draftBatches = res.Data;
+                SyncActiveDraftSelection();
+                UpdateHeaderBadges();
+                BindStagedGrid();
+            });
+    }
+
+    private void LoadFilesAndAdjustmentsOnly()
+    {
+        int reqId = _requestId;
+        ScreenLoader.Run(
+            this,
+            async () =>
+            {
+                var files = await AppServices.LoadForActiveCompanyAsync((t, c) => AppServices.Attendance.ListUploadedFilesAsync(t, c));
+                var adj = await AppServices.LoadForActiveCompanyAsync((t, c) => AppServices.Attendance.ListAdjustmentsAsync(t, c));
+                return (files, adj);
+            },
+            res =>
+            {
+                if (reqId != _requestId) return;
+                _filesLoaded = true;
+                if (res.files.IsSuccess && res.files.Data is not null) _uploadedFiles = res.files.Data;
+                if (res.adj.IsSuccess && res.adj.Data is not null) _adjustments = res.adj.Data;
+                BindFilesAndAdjustments();
+            });
+    }
+
+    private void Reload()
+    {
+        int reqId = ++_requestId;
+        DateOnly? requestedStart = _selectedPeriod?.Start;
+        _statusLabel.Text = $"Company: {AppSession.ActiveCompanyName ?? "None"}  ·  Loading...";
+
+        ScreenLoader.Run(
+            this,
+            async () =>
+            {
+                var periodsRes = await AppServices.LoadForActiveCompanyAsync((t, c) => AppServices.PayrollRuns.ListPeriodsAsync(t, c));
+                if (!periodsRes.IsSuccess || periodsRes.Data is null || periodsRes.Data.Count == 0)
+                {
+                    return (periodsRes, (PayrollPeriod?)null,
+                        (ServiceResult<IReadOnlyList<AttendanceRecord>>?)null,
+                        (ServiceResult<IReadOnlyList<AttendanceDraftBatchDto>>?)null,
+                        (ServiceResult<AttendancePeriodSummaryDto>?)null,
+                        (ServiceResult<IReadOnlyList<UploadedAttendanceFileDto>>?)null,
+                        (ServiceResult<IReadOnlyList<AttendanceAdjustmentDto>>?)null);
+                }
+
+                PayrollPeriod activePeriod = requestedStart.HasValue
+                    ? periodsRes.Data.FirstOrDefault(p => p.Start == requestedStart.Value) ?? periodsRes.Data[0]
+                    : periodsRes.Data[0];
+
+                var daily = await AppServices.LoadForActiveCompanyAsync((t, c) =>
+                    AppServices.Attendance.ListDailyAttendanceAsync(t, c, activePeriod.Start, includeUnconfirmed: true, isActiveCompanyContext: true));
+                var summary = await AppServices.LoadForActiveCompanyAsync((t, c) =>
+                    AppServices.Attendance.GetAttendanceSummaryAsync(t, c, activePeriod.Start, isActiveCompanyContext: true));
+
+                ServiceResult<IReadOnlyList<AttendanceDraftBatchDto>>? drafts = _activeTab == TabImportClean
+                    ? await AppServices.LoadForActiveCompanyAsync((t, c) => AppServices.Attendance.ListDraftBatchesAsync(t, c))
+                    : null;
+                ServiceResult<IReadOnlyList<UploadedAttendanceFileDto>>? files = _activeTab == TabFilesAdj
+                    ? await AppServices.LoadForActiveCompanyAsync((t, c) => AppServices.Attendance.ListUploadedFilesAsync(t, c))
+                    : null;
+                ServiceResult<IReadOnlyList<AttendanceAdjustmentDto>>? adj = _activeTab == TabFilesAdj
+                    ? await AppServices.LoadForActiveCompanyAsync((t, c) => AppServices.Attendance.ListAdjustmentsAsync(t, c))
+                    : null;
+
+                return (periodsRes, (PayrollPeriod?)activePeriod, daily, drafts, summary, files, adj);
+            },
+            bundle =>
+            {
+                if (reqId != _requestId) return;
+
+                if (AppServices.HandleAuthorizationFailure(bundle.periodsRes, FindForm())
+                    || bundle.periodsRes.Data is null
+                    || bundle.periodsRes.Data.Count == 0
+                    || bundle.Item2 is null)
+                {
+                    _periods = [];
+                    _selectedPeriod = null;
+                    _dailyRecords = [];
+                    _periodPicker.SetItems(["No cutoffs"], "No cutoffs");
+                    BindDailyGrid();
+                    return;
+                }
+
+                _periods = bundle.periodsRes.Data;
+                _selectedPeriod = bundle.Item2;
+                _periodPicker.SetItems(_periods.Select(p => p.Label), _selectedPeriod.Label);
+
+                if (bundle.Item3 is not null && !AppServices.HandleAuthorizationFailure(bundle.Item3, FindForm()) && bundle.Item3.Data is not null)
+                {
+                    _dailyRecords = bundle.Item3.Data;
+                }
+                else
+                {
+                    _dailyRecords ??= [];
+                }
+                _draftsLoaded = bundle.Item4 is not null;
+                _filesLoaded = bundle.Item6 is not null;
+                if (bundle.Item4 is { IsSuccess: true, Data: not null })
+                {
+                    _draftBatches = bundle.Item4.Data;
+                    SyncActiveDraftSelection();
+                }
+                if (bundle.Item5 is { IsSuccess: true, Data: not null })
+                {
+                    _periodSummary = bundle.Item5.Data;
+                }
+                if (bundle.Item6 is { IsSuccess: true, Data: not null })
+                {
+                    _uploadedFiles = bundle.Item6.Data;
+                }
+                if (bundle.Item7 is { IsSuccess: true, Data: not null })
+                {
+                    _adjustments = bundle.Item7.Data;
+                }
+
+                UpdateHeaderBadges();
+                BindDailyGrid();
+                BindStagedGrid();
+                BindSummaryGrid();
+                BindFilesAndAdjustments();
+            });
+    }
+
+    private void ReloadActivePeriodData()
+    {
+        if (_selectedPeriod is not { } period)
         {
-            MessageBox.Show(FindForm(), "No active company selected.", "Access Denied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        int reqId = ++_requestId;
+        _statusLabel.Text = $"Company: {AppSession.ActiveCompanyName ?? "None"}  ·  Loading...";
+
+        ScreenLoader.Run(
+            this,
+            async () =>
+            {
+                var daily = await AppServices.LoadForActiveCompanyAsync((t, c) =>
+                    AppServices.Attendance.ListDailyAttendanceAsync(t, c, period.Start, includeUnconfirmed: true, isActiveCompanyContext: true));
+                var drafts = await AppServices.LoadForActiveCompanyAsync((t, c) =>
+                    AppServices.Attendance.ListDraftBatchesAsync(t, c));
+                var summary = await AppServices.LoadForActiveCompanyAsync((t, c) =>
+                    AppServices.Attendance.GetAttendanceSummaryAsync(t, c, period.Start, isActiveCompanyContext: true));
+                var files = await AppServices.LoadForActiveCompanyAsync((t, c) =>
+                    AppServices.Attendance.ListUploadedFilesAsync(t, c));
+                var adj = await AppServices.LoadForActiveCompanyAsync((t, c) =>
+                    AppServices.Attendance.ListAdjustmentsAsync(t, c));
+
+                return (daily, drafts, summary, files, adj);
+            },
+            bundle =>
+            {
+                if (reqId != _requestId) return;
+
+                if (!AppServices.HandleAuthorizationFailure(bundle.Item1, FindForm()) && bundle.Item1.Data is not null)
+                {
+                    _dailyRecords = bundle.Item1.Data;
+                }
+                if (bundle.Item2.IsSuccess && bundle.Item2.Data is not null)
+                {
+                    _draftBatches = bundle.Item2.Data;
+                    SyncActiveDraftSelection();
+                }
+                if (bundle.Item3.IsSuccess && bundle.Item3.Data is not null)
+                {
+                    _periodSummary = bundle.Item3.Data;
+                }
+                if (bundle.Item4.IsSuccess && bundle.Item4.Data is not null)
+                {
+                    _uploadedFiles = bundle.Item4.Data;
+                }
+                if (bundle.Item5.IsSuccess && bundle.Item5.Data is not null)
+                {
+                    _adjustments = bundle.Item5.Data;
+                }
+
+                UpdateHeaderBadges();
+                BindDailyGrid();
+                BindStagedGrid();
+                BindSummaryGrid();
+                BindFilesAndAdjustments();
+            });
+    }
+
+    private void UpdateHeaderBadges()
+    {
+        int unconfirmed = _periodSummary?.TotalUnconfirmedDays ?? 0;
+        int count = _dailyRecords?.Count ?? 0;
+        _statusLabel.Text = $"Company: {AppSession.ActiveCompanyName ?? "None"}  ·  {count} row(s)  ·  {unconfirmed} unconfirmed";
+
+        _tabButtons[TabImportClean].Text = _draftBatches.Count > 0
+            ? $"{TabImportClean} ({_draftBatches.Count})"
+            : TabImportClean;
+        _tabButtons[TabSummary].Text = unconfirmed > 0
+            ? $"{TabSummary} ({unconfirmed}!)"
+            : TabSummary;
+    }
+
+    // =========================================================================
+    // Tab Builders
+    // =========================================================================
+
+    private (SearchInput, FilterDropdown, AntdUI.Table, EmptyState, PaginationBar) BuildDailyTab(out Panel panel)
+    {
+        panel = new Panel { BackColor = AppTheme.Colors.SurfaceWhite };
+
+        var toolbar = new Panel { Dock = DockStyle.Top, Height = 48, Padding = new Padding(0, 2, 0, 8), BackColor = AppTheme.Colors.SurfaceWhite };
+        var search = new SearchInput { Dock = DockStyle.Fill, PlaceholderText = "Search employee name, code, remarks, or status..." };
+        search.SearchTextChanged += (_, _) => { _dailyPage = 1; BindDailyGrid(); };
+
+        var statusFilter = new FilterDropdown { Size = new Size(156, 36), Margin = new Padding(8, 0, 8, 0) };
+        statusFilter.SetItems(["All", "Actual", "Projected", "Unconfirmed", "Early", "Late", "Half Day", "Absent", "Overtime Only"], "All");
+        statusFilter.SelectedItemChanged += (_, _) => { _dailyPage = 1; BindDailyGrid(); };
+
+        var btnProjected = UiKit.Button("Projected Days", AppButtonVariant.SecondaryOutline, OpenProjectedModal, 36);
+        var btnPostAdj = UiKit.Button("Post-Dist. Adjustment", AppButtonVariant.SecondaryOutline, () => OpenNewAdjustmentModal(), 36);
+
+        var rightTools = UiKit.Row(statusFilter, btnProjected, btnPostAdj);
+        rightTools.Dock = DockStyle.Right;
+        toolbar.Controls.Add(search);
+        toolbar.Controls.Add(rightTools);
+
+        var gridHost = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };
+        var grid = MctTableHelper.CreateTable(rowHeight: 40, headerHeight: 36);
+        grid.Columns =
+        [
+            new AntdUI.Column("Name", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Date", "DATE", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Am", "AM IN / OUT", AntdUI.ColumnAlign.Center) { Width = "11%", Ellipsis = true },
+            new AntdUI.Column("Pm", "PM IN / OUT", AntdUI.ColumnAlign.Center) { Width = "11%", Ellipsis = true },
+            new AntdUI.Column("OtPunches", "OT IN / OUT", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Ot", "OT", AntdUI.ColumnAlign.Center) { Width = "6%", Ellipsis = true },
+            new AntdUI.Column("Ut", "UT", AntdUI.ColumnAlign.Center) { Width = "6%", Ellipsis = true },
+            new AntdUI.Column("Remarks", "REMARKS", AntdUI.ColumnAlign.Left) { Width = "11%", Ellipsis = true },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "10%" },
+            new AntdUI.Column("Action", "ACTION", AntdUI.ColumnAlign.Center) { Width = "7%" }
+        ];
+        grid.CellClick += (_, e) =>
+        {
+            if (e.Record is not DailyRow row) return;
+            if (e.Column?.Key == "Action")
+            {
+                using var modal = new EditAttendanceModal(row.Source);
+                if (modal.ShowDialog(FindForm()) == DialogResult.OK)
+                {
+                    ReloadActivePeriodData();
+                }
+                return;
+            }
+            if (!row.Source.IsVirtualUnconfirmed)
+            {
+                using var details = new EmployeeAttendanceModal(
+                    row.Source.Initials, row.Source.EmployeeName, row.Source.Company, row.Source.Role, row.Source.EmployeeId);
+                details.ShowDialog(FindForm());
+            }
+        };
+
+        var empty = new EmptyState { Title = "No attendance records", Description = "Upload a biometric Excel or CSV file, or adjust filters.", Visible = false };
+        gridHost.Controls.Add(grid);
+        gridHost.Controls.Add(empty);
+
+        var pagination = new PaginationBar { Dock = DockStyle.Bottom, Padding = new Padding(0, 6, 0, 0), TotalPages = 1, CurrentPage = 1 };
+        pagination.PageChanged += (_, page) => { _dailyPage = page; BindDailyGrid(); };
+
+        panel.Controls.Add(gridHost);
+        panel.Controls.Add(toolbar);
+        panel.Controls.Add(pagination);
+
+        return (search, statusFilter, grid, empty, pagination);
+    }
+
+    private (FilterDropdown, RoundedPanel, Label, Label, FilterDropdown, AppButton, AppButton, AppButton, AppButton, AntdUI.Table, EmptyState, PaginationBar)
+        BuildImportCleanTab(out Panel panel)
+    {
+        panel = new Panel { BackColor = AppTheme.Colors.SurfaceWhite };
+
+        var topRow = new Panel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(0, 2, 0, 6), BackColor = AppTheme.Colors.SurfaceWhite };
+        var draftSelector = new FilterDropdown { Size = new Size(280, 36), Margin = new Padding(0, 0, 8, 0) };
+        draftSelector.SetItems(["No active draft batches"], "No active draft batches");
+        draftSelector.SelectedItemChanged += (_, label) =>
+        {
+            AttendanceDraftBatchDto? chosen = _draftBatches.FirstOrDefault(b => DraftLabel(b) == label);
+            if (chosen is not null && chosen.AttendanceFileId != _activeDraft?.AttendanceFileId)
+            {
+                _activeDraft = chosen;
+                _stagedPage = 1;
+                BindStagedGrid();
+            }
+        };
+
+        var stagedFilter = new FilterDropdown { Size = new Size(150, 36), Margin = new Padding(0, 0, 8, 0) };
+        stagedFilter.SetItems(["All", "Errors", "Warnings", "Conflicts", "Excluded"], "All");
+        stagedFilter.SelectedItemChanged += (_, _) => { _stagedPage = 1; BindStagedGrid(); };
+
+        var btnOverwriteAll = UiKit.Button("Overwrite All", AppButtonVariant.SecondaryOutline, () => BulkResolveConflictsAsync(AttendanceImportService.ConflictOverwrite), 36);
+        var btnKeepAll = UiKit.Button("Keep All", AppButtonVariant.SecondaryOutline, () => BulkResolveConflictsAsync(AttendanceImportService.ConflictKeep), 36);
+        var btnCancelDraft = UiKit.Button("Cancel Draft", AppButtonVariant.Danger, CancelActiveDraftAsync, 36);
+        var btnCommitDraft = UiKit.Button("Commit to Attendance", AppButtonVariant.CompactAction, CommitActiveDraftAsync, 36);
+
+        var leftControls = UiKit.Row(draftSelector, stagedFilter);
+        leftControls.Dock = DockStyle.Left;
+        var rightControls = UiKit.Row(btnOverwriteAll, btnKeepAll, btnCancelDraft, btnCommitDraft);
+        rightControls.Dock = DockStyle.Right;
+        topRow.Controls.Add(rightControls);
+        topRow.Controls.Add(leftControls);
+
+        var duplicateBanner = new RoundedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 38,
+            BackColor = Color.FromArgb(255, 247, 237),
+            BorderColor = Color.FromArgb(245, 158, 11),
+            BorderThickness = 1f,
+            CornerRadius = 8,
+            Padding = new Padding(12, 6, 12, 6),
+            Margin = new Padding(0, 0, 0, 6),
+            Visible = false
+        };
+        var duplicateLabel = UiKit.Text(
+            "Duplicate Override Active: this file matches a previously uploaded attendance batch.",
+            AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+            Color.FromArgb(180, 83, 9));
+        duplicateBanner.Controls.Add(duplicateLabel);
+
+        var statsLabel = new Label
+        {
+            Dock = DockStyle.Top,
+            Height = 26,
+            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
+            ForeColor = AppTheme.Colors.TextSecondary,
+            TextAlign = ContentAlignment.MiddleLeft,
+            UseCompatibleTextRendering = true
+        };
+
+        var gridHost = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };
+        var grid = MctTableHelper.CreateTable(rowHeight: 40, headerHeight: 36);
+        grid.Columns =
+        [
+            new AntdUI.Column("Row", "#", AntdUI.ColumnAlign.Center) { Width = "5%" },
+            new AntdUI.Column("Sheet", "SHEET", AntdUI.ColumnAlign.Center) { Width = "7%", Ellipsis = true },
+            new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Width = "18%", Ellipsis = true },
+            new AntdUI.Column("Date", "DATE", AntdUI.ColumnAlign.Center) { Width = "9%" },
+            new AntdUI.Column("Am", "AM", AntdUI.ColumnAlign.Center) { Width = "10%" },
+            new AntdUI.Column("Pm", "PM", AntdUI.ColumnAlign.Center) { Width = "10%" },
+            new AntdUI.Column("Ot", "OT", AntdUI.ColumnAlign.Center) { Width = "9%" },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "12%" },
+            new AntdUI.Column("Resolution", "CONFLICT", AntdUI.ColumnAlign.Center) { Width = "9%" },
+            new AntdUI.Column("Message", "NOTES / ISSUE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Action", "CLEAN", AntdUI.ColumnAlign.Center) { Width = "6%" }
+        ];
+        grid.CellClick += (_, e) =>
+        {
+            if (e.Record is not StagedRow row || _activeDraft is null) return;
+            if (e.Column?.Key == "Action")
+            {
+                using var modal = new StagedRowEditorModal(_activeDraft.AttendanceFileId, row.Source, _activeDraft.AvailableEmployees);
+                if (modal.ShowDialog(FindForm()) == DialogResult.OK && modal.UpdatedBatch is not null)
+                {
+                    ReplaceActiveDraft(modal.UpdatedBatch);
+                }
+            }
+        };
+
+        var empty = new EmptyState
+        {
+            Title = "No draft imports pending",
+            Description = "Click 'Import Excel / CSV' in the top bar to upload and stage biometric or CSV attendance files.",
+            Visible = true
+        };
+        gridHost.Controls.Add(grid);
+        gridHost.Controls.Add(empty);
+
+        var pagination = new PaginationBar { Dock = DockStyle.Bottom, Padding = new Padding(0, 6, 0, 0), TotalPages = 1, CurrentPage = 1 };
+        pagination.PageChanged += (_, page) => { _stagedPage = page; BindStagedGrid(); };
+
+        panel.Controls.Add(gridHost);
+        panel.Controls.Add(statsLabel);
+        panel.Controls.Add(duplicateBanner);
+        panel.Controls.Add(topRow);
+        panel.Controls.Add(pagination);
+
+        return (draftSelector, duplicateBanner, duplicateLabel, statsLabel, stagedFilter,
+            btnOverwriteAll, btnKeepAll, btnCancelDraft, btnCommitDraft, grid, empty, pagination);
+    }
+
+    private (RoundedPanel, Label, AppTextBox, AntdUI.Table, EmptyState) BuildSummaryTab(out Panel panel)
+    {
+        panel = new Panel { BackColor = AppTheme.Colors.SurfaceWhite };
+
+        var banner = new RoundedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 42,
+            BackColor = Color.FromArgb(255, 247, 237),
+            BorderColor = Color.FromArgb(245, 158, 11),
+            BorderThickness = 1f,
+            CornerRadius = 8,
+            Padding = new Padding(14, 8, 14, 8),
+            Visible = false
+        };
+        var bannerLabel = UiKit.Text(string.Empty, AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold), Color.FromArgb(180, 83, 9));
+        banner.Controls.Add(bannerLabel);
+
+        var searchHost = new Panel { Dock = DockStyle.Top, Height = 50, Padding = new Padding(0, 4, 0, 6), BackColor = AppTheme.Colors.SurfaceWhite };
+        var search = new AppTextBox
+        {
+            ShowLabel = false,
+            Dock = DockStyle.Fill,
+            Height = 40,
+            BoxHeight = 40,
+            PlaceholderText = "Filter employee summary by name or code..."
+        };
+        search.TextChanged += (_, _) => BindSummaryGrid();
+        searchHost.Controls.Add(search);
+
+        var gridHost = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };
+        var grid = MctTableHelper.CreateTable(rowHeight: 40, headerHeight: 36);
+        grid.Columns =
+        [
+            new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Scheduled", "SCHEDULED", AntdUI.ColumnAlign.Center) { Width = "9%" },
+            new AntdUI.Column("Actual", "ACTUAL DAYS", AntdUI.ColumnAlign.Center) { Width = "10%" },
+            new AntdUI.Column("Projected", "PROJECTED", AntdUI.ColumnAlign.Center) { Width = "10%" },
+            new AntdUI.Column("Absent", "ABSENCES", AntdUI.ColumnAlign.Center) { Width = "9%" },
+            new AntdUI.Column("Late", "LATE (MIN)", AntdUI.ColumnAlign.Center) { Width = "9%" },
+            new AntdUI.Column("Undertime", "UT (HR)", AntdUI.ColumnAlign.Center) { Width = "9%" },
+            new AntdUI.Column("Overtime", "OT (HR)", AntdUI.ColumnAlign.Center) { Width = "9%" },
+            new AntdUI.Column("Unconfirmed", "UNCONFIRMED", AntdUI.ColumnAlign.Center) { Width = "11%" }
+        ];
+        var empty = new EmptyState { Title = "No employee summary available", Description = "Active employees for this company will appear here.", Visible = false };
+        gridHost.Controls.Add(grid);
+        gridHost.Controls.Add(empty);
+
+        panel.Controls.Add(gridHost);
+        panel.Controls.Add(searchHost);
+        panel.Controls.Add(banner);
+
+        return (banner, bannerLabel, search, grid, empty);
+    }
+
+    private (AntdUI.Table, EmptyState, AntdUI.Table, EmptyState) BuildFilesAdjustmentsTab(out Panel panel)
+    {
+        panel = new Panel { BackColor = AppTheme.Colors.SurfaceWhite };
+
+        var split = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = AppTheme.Colors.SurfaceWhite
+        };
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        split.RowStyles.Add(new RowStyle(SizeType.Percent, 48f));
+        split.RowStyles.Add(new RowStyle(SizeType.Percent, 52f));
+
+        // Card 1: Uploaded Attendance Files
+        var filesCard = new SectionCard
+        {
+            Title = "Uploaded Attendance Files",
+            Subtitle = "Retained originals stored with adaptive GZip compression for audit retrieval.",
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 0, 10)
+        };
+        var filesGrid = MctTableHelper.CreateTable(rowHeight: 36, headerHeight: 34);
+        filesGrid.Columns =
+        [
+            new AntdUI.Column("FileName", "FILE NAME", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Period", "CUTOFF", AntdUI.ColumnAlign.Center) { Width = "17%", Ellipsis = true },
+            new AntdUI.Column("Uploaded", "UPLOADED", AntdUI.ColumnAlign.Center) { Width = "15%" },
+            new AntdUI.Column("Sizes", "ORIG / STORED", AntdUI.ColumnAlign.Center) { Width = "14%" },
+            new AntdUI.Column("Compression", "FORMAT", AntdUI.ColumnAlign.Center) { Width = "8%" },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "10%" },
+            new AntdUI.Column("Action", "FILE", AntdUI.ColumnAlign.Center) { Width = "13%" }
+        ];
+        filesGrid.CellClick += async (_, e) =>
+        {
+            if (e.Record is FileHistoryRow row && e.Column?.Key == "Action" && row.Source.HasRetainedFile)
+            {
+                await DownloadRetainedFileAsync(row.Source);
+            }
+        };
+        var filesEmpty = new EmptyState { Title = "No uploaded files yet", Description = "Uploaded biometric or CSV attendance files will appear here.", Visible = false };
+        filesCard.BodyHost.Controls.Add(filesGrid);
+        filesCard.BodyHost.Controls.Add(filesEmpty);
+
+        // Card 2: Post-Distribution Adjustments
+        var adjCard = new SectionCard
+        {
+            Title = "Post-Distribution Attendance Adjustments",
+            Subtitle = "Corrections for locked Distributed cutoffs recorded in payroll_adjustments for the next open payroll.",
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0)
+        };
+        adjCard.SetHeaderAction(UiKit.Button("+ New Adjustment", AppButtonVariant.CompactAction, () => OpenNewAdjustmentModal(), 32));
+
+        var adjGrid = MctTableHelper.CreateTable(rowHeight: 36, headerHeight: 34);
+        adjGrid.Columns =
+        [
+            new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Width = "18%", Ellipsis = true },
+            new AntdUI.Column("Date", "DATE", AntdUI.ColumnAlign.Center) { Width = "10%" },
+            new AntdUI.Column("Cutoff", "SOURCE CUTOFF", AntdUI.ColumnAlign.Center) { Width = "15%", Ellipsis = true },
+            new AntdUI.Column("Comparison", "ORIG -> CORR", AntdUI.ColumnAlign.Center) { Width = "16%", Ellipsis = true },
+            new AntdUI.Column("Delta", "PAY DELTA", AntdUI.ColumnAlign.Right) { Width = "10%" },
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "10%" },
+            new AntdUI.Column("Reason", "REASON", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Action", "ACTION", AntdUI.ColumnAlign.Center) { Width = "7%" }
+        ];
+        adjGrid.CellClick += async (_, e) =>
+        {
+            if (e.Record is AdjustmentRow row && e.Column?.Key == "Action" && row.Source.Status == "PENDING")
+            {
+                await VoidAdjustmentAsync(row.Source);
+            }
+        };
+        var adjEmpty = new EmptyState { Title = "No post-distribution adjustments", Description = "Use '+ New Adjustment' to record pay deltas for Distributed payroll cutoffs.", Visible = false };
+        adjCard.BodyHost.Controls.Add(adjGrid);
+        adjCard.BodyHost.Controls.Add(adjEmpty);
+
+        split.Controls.Add(filesCard, 0, 0);
+        split.Controls.Add(adjCard, 0, 1);
+        panel.Controls.Add(split);
+
+        return (filesGrid, filesEmpty, adjGrid, adjEmpty);
+    }
+
+    // =========================================================================
+    // Actions
+    // =========================================================================
+
+    private async Task UploadAttendanceFileAsync()
+    {
+        if (!AppSession.ActiveCompanyId.HasValue || _selectedPeriod is null)
+        {
+            UiKit.Warn(this, "Select an active company and payroll cutoff first.");
             return;
         }
 
         using var ofd = new OpenFileDialog
         {
-            Title = "Import Attendance File (Excel or CSV)",
-            Filter = "Attendance Files (*.xlsx;*.csv)|*.xlsx;*.csv|Excel Workbook (*.xlsx)|*.xlsx|CSV Files (*.csv)|*.csv"
+            Title = "Upload Biometric Excel or CSV Attendance File",
+            Filter = "Attendance Files (*.xls;*.xlsx;*.csv)|*.xls;*.xlsx;*.csv|Excel Files (*.xls;*.xlsx)|*.xls;*.xlsx|CSV Files (*.csv)|*.csv"
         };
-
         if (ofd.ShowDialog(FindForm()) != DialogResult.OK)
         {
             return;
         }
 
-        var result = await AppServices.Attendance.ImportAsync(
-            AppSession.SessionToken,
-            AppSession.ActiveCompanyId.Value,
-            payrollPeriodId: null,
-            ofd.FileName);
+        DateOnly periodStart = _selectedPeriod.Start;
+        var res = await AppServices.ForActiveCompanyAsync((token, company) =>
+            AppServices.Attendance.UploadAndExtractAsync(token, company, periodStart, ofd.FileName, allowDuplicateOverride: false));
 
-        if (AppServices.HandleAuthorizationFailure(result, FindForm()) || result.Data is null)
+        if (!res.IsSuccess && res.ErrorCode == ServiceErrorCode.DuplicateFileDetected)
+        {
+            DuplicateFileInfo? dup = res.Data?.DuplicateInfo;
+            string detail = dup is null
+                ? res.Message
+                : $"An identical file was already uploaded as '{dup.FileName}' ({dup.Status}) on {dup.UploadedAt.ToLocalTime():MMM d, yyyy h:mm tt}.\n\nDo you want to override duplicate detection and stage this upload anyway?";
+
+            if (!ConfirmModal.Show(this, "Duplicate Attendance File Detected", detail, "Upload Anyway", isDestructive: true))
+            {
+                return;
+            }
+
+            res = await AppServices.ForActiveCompanyAsync((token, company) =>
+                AppServices.Attendance.UploadAndExtractAsync(token, company, periodStart, ofd.FileName, allowDuplicateOverride: true));
+        }
+
+        if (AppServices.HandleAuthorizationFailure(res, FindForm()) || res.Data is null)
         {
             return;
         }
 
-        _currentPage = 1;
-        Reload();
+        _activeDraft = res.Data;
+        _stagedPage = 1;
+        SelectTab(TabImportClean);
+        ReloadActivePeriodData();
+    }
 
-        string summary = $"Imported {result.Data.ImportedCount} attendance row(s) for {AppSession.ActiveCompanyName}.";
-        if (result.Data.FailedCount > 0)
+    private async Task BulkResolveConflictsAsync(string resolution)
+    {
+        if (_activeDraft is null) return;
+        var res = await AppServices.ForActiveCompanyAsync((token, company) =>
+            AppServices.Attendance.ApplyBatchConflictResolutionAsync(token, company, _activeDraft.AttendanceFileId, resolution));
+        if (AppServices.HandleAuthorizationFailure(res, FindForm()) || res.Data is null)
         {
-            summary += $"\nRecorded {result.Data.FailedCount} error row(s) in attendance_imports:";
-            summary += "\n" + string.Join(
-                Environment.NewLine,
-                result.Data.RowErrors.Take(6).Select(e => $"• Row {e.RowNumber} ({e.EmployeeCode}): {e.Reason}"));
+            return;
+        }
+        ReplaceActiveDraft(res.Data);
+    }
+
+    private async Task CommitActiveDraftAsync()
+    {
+        if (_activeDraft is null || !_activeDraft.CanCommit) return;
+
+        long fileId = _activeDraft.AttendanceFileId;
+        var res = await AppServices.ForActiveCompanyAsync((token, company) =>
+            AppServices.Attendance.CommitDraftBatchAsync(token, company, fileId, confirmReopenApproved: false));
+
+        if (!res.IsSuccess && res.ErrorCode == ServiceErrorCode.ApprovedCutoffConfirmationRequired)
+        {
+            if (!ConfirmModal.Show(
+                this,
+                "Reopen Approved Payroll?",
+                res.Message + "\n\nConfirming will reopen the payroll to FOR REVIEW and remove scheduled deduction entries until re-approved.",
+                "Reopen and Commit",
+                isDestructive: true))
+            {
+                return;
+            }
+
+            res = await AppServices.ForActiveCompanyAsync((token, company) =>
+                AppServices.Attendance.CommitDraftBatchAsync(token, company, fileId, confirmReopenApproved: true));
         }
 
-        MessageBox.Show(FindForm(), summary, "Attendance Import Summary", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (AppServices.HandleAuthorizationFailure(res, FindForm()) || res.Data is null)
+        {
+            return;
+        }
+
+        CommitBatchSummary s = res.Data;
+        string reopenedNote = s.ReopenedPeriods.Count > 0
+            ? $"\nReopened Approved cutoff(s): {string.Join(", ", s.ReopenedPeriods)}"
+            : string.Empty;
+        UiKit.Info(
+            this,
+            $"Committed {s.CommittedCount} row(s), kept {s.KeptCount} existing row(s), reconciled {s.ReconciledCount} projected row(s).{reopenedNote}",
+            "Batch Committed");
+
+        _activeDraft = null;
+        SelectTab(TabDaily);
+        ReloadActivePeriodData();
+    }
+
+    private async Task CancelActiveDraftAsync()
+    {
+        if (_activeDraft is null) return;
+        if (!ConfirmModal.Show(
+            this,
+            "Cancel Draft Import?",
+            $"Cancel draft batch '{_activeDraft.FileName}' and prune its {_activeDraft.ExtractedRowCount} staging row(s)? The retained original file remains available in Files history.",
+            "Cancel Draft",
+            isDestructive: true))
+        {
+            return;
+        }
+
+        long fileId = _activeDraft.AttendanceFileId;
+        var res = await AppServices.ForActiveCompanyAsync((token, company) =>
+            AppServices.Attendance.CancelDraftBatchAsync(token, company, fileId));
+        if (AppServices.HandleAuthorizationFailure(res, FindForm()))
+        {
+            return;
+        }
+
+        _activeDraft = null;
+        ReloadActivePeriodData();
+    }
+
+    private void OpenProjectedModal()
+    {
+        if (_selectedPeriod is null) return;
+        List<StagedEmployeeOption> emps = (_periodSummary?.Employees ?? [])
+            .Select(e => new StagedEmployeeOption(e.EmployeeId, e.EmployeeCode, e.EmployeeName))
+            .ToList();
+        if (emps.Count == 0)
+        {
+            UiKit.Warn(this, "No active employees are available for projected attendance.");
+            return;
+        }
+
+        using var modal = new ProjectedAttendanceModal(_selectedPeriod, emps);
+        if (modal.ShowDialog(FindForm()) == DialogResult.OK && modal.ResultSummary is { } summary)
+        {
+            UiKit.Info(
+                this,
+                $"Updated {summary.UpdatedCount} projected entry(ies). Skipped {summary.SkippedNonWorkingCount} non-working day(s) and {summary.SkippedActualCount} actual attendance row(s).",
+                "Projected Attendance Updated");
+            ReloadActivePeriodData();
+        }
+    }
+
+    private void OpenNewAdjustmentModal(long? preselectEmpId = null, DateOnly? preselectDate = null)
+    {
+        if (_periods.Count == 0)
+        {
+            UiKit.Warn(this, "No payroll cutoffs available.");
+            return;
+        }
+
+        List<StagedEmployeeOption> emps = (_periodSummary?.Employees ?? [])
+            .Select(e => new StagedEmployeeOption(e.EmployeeId, e.EmployeeCode, e.EmployeeName))
+            .ToList();
+        if (emps.Count == 0)
+        {
+            UiKit.Warn(this, "No employees available.");
+            return;
+        }
+
+        using var modal = new PostDistributionAdjustmentModal(_periods, emps, _selectedPeriod?.Start, preselectEmpId, preselectDate);
+        if (modal.ShowDialog(FindForm()) == DialogResult.OK)
+        {
+            SelectTab(TabFilesAdj);
+            ReloadActivePeriodData();
+        }
+    }
+
+    private async Task DownloadRetainedFileAsync(UploadedAttendanceFileDto file)
+    {
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Save Original Uploaded Attendance File",
+            FileName = file.FileName,
+            Filter = "All Files (*.*)|*.*"
+        };
+        if (sfd.ShowDialog(FindForm()) != DialogResult.OK)
+        {
+            return;
+        }
+
+        var res = await AppServices.ForActiveCompanyAsync((token, company) =>
+            AppServices.Attendance.DownloadOriginalFileAsync(token, company, file.AttendanceFileId, sfd.FileName));
+        if (AppServices.HandleAuthorizationFailure(res, FindForm()))
+        {
+            return;
+        }
+
+        UiKit.Info(this, $"Original attendance file saved to:\n{sfd.FileName}", "Download Complete");
+    }
+
+    private async Task VoidAdjustmentAsync(AttendanceAdjustmentDto adj)
+    {
+        using var prompt = new VoidAdjustmentReasonModal(adj);
+        if (prompt.ShowDialog(FindForm()) != DialogResult.OK)
+        {
+            return;
+        }
+
+        var res = await AppServices.ForActiveCompanyAsync((token, company) =>
+            AppServices.Attendance.VoidAdjustmentAsync(token, company, adj.AdjustmentId, prompt.VoidReason));
+        if (AppServices.HandleAuthorizationFailure(res, FindForm()))
+        {
+            return;
+        }
+
+        ReloadActivePeriodData();
     }
 
     private void DownloadCsvTemplate()
@@ -309,77 +1078,260 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         {
             Title = "Save Biometrics Attendance CSV Template",
             Filter = "CSV files (*.csv)|*.csv",
-            FileName = $"biometrics_attendance_template_{DateTime.Today:yyyyMMdd}.csv"
+            FileName = $"attendance_template_{DateTime.Today:yyyyMMdd}.csv"
         };
-
         if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
         {
             return;
         }
 
-        File.WriteAllText(dialog.FileName, AttendanceCsvImportService.GenerateSampleCsvTemplate());
-        MessageBox.Show(
-            FindForm(),
-            $"Sample biometrics CSV template saved to:\n{dialog.FileName}",
-            "Template Saved",
-            MessageBoxButtons.OK,
-            MessageBoxIcon.Information);
+        File.WriteAllText(dialog.FileName, TabularAttendanceFileParser.GenerateSampleCsvTemplate());
+        UiKit.Info(this, $"Sample attendance CSV template saved to:\n{dialog.FileName}", "Template Saved");
     }
 
-    private void OpenAttendanceDetails(AttendanceRecord rec)
+    // =========================================================================
+    // Data Binding
+    // =========================================================================
+
+    private void BindDailyGrid()
     {
-        using var modal = new EmployeeAttendanceModal(
-            rec.Initials,
-            rec.EmployeeName,
-            rec.Company,
-            rec.Role,
-            rec.EmployeeId);
-        modal.ShowDialog(FindForm());
-    }
+        if (_dailyRecords is null)
+        {
+            _dailyGrid.Visible = false;
+            _dailyEmpty.Visible = true;
+            _dailyEmpty.Title = ScreenLoader.LoadingText;
+            _dailyEmpty.Description = string.Empty;
+            _dailyPagination.SetPageInfo(0, 0, 1, 1);
+            return;
+        }
 
-    private void BindRows()
-    {
-        IReadOnlyList<AttendanceRecord> allRecords = _records ?? [];
-        _shiftSummaryLabel.Text = $"Active Company: {AppSession.ActiveCompanyName ?? "None"}  ·  "
-            + (_records is null ? ScreenLoader.LoadingText : $"Showing {allRecords.Count} attendance record(s)");
+        string q = _dailySearch.Text.Trim();
+        string sf = _dailyStatusFilter.SelectedItem ?? "All";
 
-        string query = _searchInput.Text.Trim();
+        IEnumerable<AttendanceRecord> query = _dailyRecords;
+        if (!string.IsNullOrEmpty(q))
+        {
+            query = query.Where(r =>
+                r.EmployeeName.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || r.EmployeeId.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || r.Location.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || r.Status.Contains(q, StringComparison.OrdinalIgnoreCase));
+        }
 
-        var filtered = allRecords.Where(r =>
-            (_selectedCompany == "All Companies" || r.Company.Equals(_selectedCompany, StringComparison.OrdinalIgnoreCase)) &&
-            (string.IsNullOrEmpty(query) ||
-             r.EmployeeName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-             r.EmployeeId.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-             r.Location.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-             r.Status.Contains(query, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (!sf.Equals("All", StringComparison.OrdinalIgnoreCase))
+        {
+            query = sf.ToLowerInvariant() switch
+            {
+                "projected" => query.Where(r => r.IsProjected),
+                "actual" => query.Where(r => !r.IsProjected && !r.IsVirtualUnconfirmed),
+                "unconfirmed" => query.Where(r => r.IsUnconfirmed),
+                _ => query.Where(r => r.Status.Equals(sf, StringComparison.OrdinalIgnoreCase))
+            };
+        }
 
-        int totalPages = Math.Max(1, (int)Math.Ceiling(filtered.Count / (double)PageSize));
-        _currentPage = Math.Max(1, Math.Min(_currentPage, totalPages));
+        List<AttendanceRecord> filtered = query.ToList();
+        int totalPages = Math.Max(1, (int)Math.Ceiling(filtered.Count / (double)DailyPageSize));
+        _dailyPage = Math.Clamp(_dailyPage, 1, totalPages);
+        List<AttendanceRecord> page = filtered.Skip((_dailyPage - 1) * DailyPageSize).Take(DailyPageSize).ToList();
 
-        var pageRows = filtered.Skip((_currentPage - 1) * PageSize).Take(PageSize).ToList();
-
-        _grid.DataSource = pageRows.Select(rec => new AttendanceTableRow
+        _dailyGrid.DataSource = page.Select(rec => new DailyRow
         {
             Source = rec,
             Name = $"{rec.EmployeeName} ({rec.EmployeeId})",
-            StartDate = rec.FormattedDate,
-            ClockWindowAm = rec.ClockWindowAm,
-            ClockWindowPm = rec.ClockWindowPm,
-            Overtime = rec.OvertimeDisplay,
-            Undertime = rec.UndertimeDisplay,
-            Location = rec.Location,
-            Status = MctTableHelper.CreateStatusTag(rec.Status),
-            Action = new AntdUI.CellLink("adjust", "Adjust")
+            Date = rec.FormattedDate,
+            Am = rec.ClockWindowAm,
+            Pm = rec.ClockWindowPm,
+            OtPunches = rec.ClockWindowOt,
+            Ot = rec.OvertimeDisplay,
+            Ut = rec.UndertimeDisplay,
+            Remarks = rec.Location,
+            Status = MctTableHelper.CreateStatusTag(rec.IsProjected ? "Projected" : rec.Status),
+            Action = new AntdUI.CellLink("adjust", rec.IsVirtualUnconfirmed ? "Record" : "Adjust")
         }).ToList();
 
-        bool hasRows = pageRows.Count > 0;
-        _grid.Visible = hasRows;
-        _emptyState.Visible = !hasRows;
-        _emptyState.ActionText = _records is null ? string.Empty : "Reset filters";
-        (_emptyState.Title, _emptyState.Description) = _records is null
-            ? (ScreenLoader.LoadingText, string.Empty)
-            : ("No attendance records found", "Try clearing your search query, switching the company filter, or importing a biometrics CSV.");
+        bool hasRows = page.Count > 0;
+        _dailyGrid.Visible = hasRows;
+        _dailyEmpty.Visible = !hasRows;
+        _dailyEmpty.Title = "No attendance records";
+        _dailyEmpty.Description = "Upload a biometric Excel or CSV file, or adjust filters.";
+        _dailyPagination.SetPageInfo(page.Count, filtered.Count, _dailyPage, totalPages);
+    }
 
-        _pagination.SetPageInfo(pageRows.Count, filtered.Count, _currentPage, totalPages);
+    private void SyncActiveDraftSelection()
+    {
+        if (_draftBatches.Count == 0)
+        {
+            _activeDraft = null;
+            _draftSelector.SetItems(["No active draft batches"], "No active draft batches");
+            return;
+        }
+
+        _activeDraft = _activeDraft is not null
+            ? _draftBatches.FirstOrDefault(b => b.AttendanceFileId == _activeDraft.AttendanceFileId) ?? _draftBatches[0]
+            : _draftBatches[0];
+        _draftSelector.SetItems(_draftBatches.Select(DraftLabel), DraftLabel(_activeDraft));
+    }
+
+    private void ReplaceActiveDraft(AttendanceDraftBatchDto updated)
+    {
+        _draftBatches = _draftBatches
+            .Select(b => b.AttendanceFileId == updated.AttendanceFileId ? updated : b)
+            .ToList();
+        _activeDraft = updated;
+        UpdateHeaderBadges();
+        BindStagedGrid();
+    }
+
+    private void BindStagedGrid()
+    {
+        bool hasDraft = _activeDraft is not null;
+        _btnOverwriteAll.Enabled = hasDraft && _activeDraft!.WarningConflictCount > 0;
+        _btnKeepAll.Enabled = hasDraft && _activeDraft!.WarningConflictCount > 0;
+        _btnCancelDraft.Enabled = hasDraft;
+        _btnCommitDraft.Enabled = hasDraft && _activeDraft!.CanCommit;
+
+        if (_activeDraft is null)
+        {
+            _duplicateBanner.Visible = false;
+            _draftStatsLabel.Text = "No draft batch selected.";
+            _stagedGrid.Visible = false;
+            _stagedEmpty.Visible = true;
+            _stagedPagination.SetPageInfo(0, 0, 1, 1);
+            return;
+        }
+
+        _duplicateBanner.Visible = _activeDraft.DuplicateOverride;
+        _draftStatsLabel.Text =
+            $"Valid: {_activeDraft.ValidCount}  ·  Errors: {_activeDraft.ErrorCount}  ·  Name Matches: {_activeDraft.WarningNameMatchCount}  ·  Incomplete: {_activeDraft.WarningIncompleteCount}  ·  Conflicts: {_activeDraft.WarningConflictCount} ({_activeDraft.UnresolvedConflictCount} unresolved)  ·  Excluded: {_activeDraft.ExcludedCount}";
+
+        string filter = _stagedFilter.SelectedItem ?? "All";
+        IEnumerable<StagedAttendanceRowDto> rows = _activeDraft.Rows;
+        rows = filter switch
+        {
+            "Errors" => rows.Where(r => !r.IsExcluded && r.Status == AttendanceImportService.RowStatusError),
+            "Warnings" => rows.Where(r => !r.IsExcluded && r.Status is AttendanceImportService.RowStatusWarningNameMatch or AttendanceImportService.RowStatusWarningIncomplete),
+            "Conflicts" => rows.Where(r => !r.IsExcluded && r.Status == AttendanceImportService.RowStatusWarningConflict),
+            "Excluded" => rows.Where(r => r.IsExcluded),
+            _ => rows
+        };
+
+        List<StagedAttendanceRowDto> filtered = rows.ToList();
+        int totalPages = Math.Max(1, (int)Math.Ceiling(filtered.Count / (double)StagedPageSize));
+        _stagedPage = Math.Clamp(_stagedPage, 1, totalPages);
+        List<StagedAttendanceRowDto> page = filtered.Skip((_stagedPage - 1) * StagedPageSize).Take(StagedPageSize).ToList();
+
+        _stagedGrid.DataSource = page.Select(r => new StagedRow
+        {
+            Source = r,
+            Row = r.RowNumber.ToString(CultureInfo.InvariantCulture),
+            Sheet = r.SourceSheet ?? "-",
+            Employee = r.MatchedEmployeeName is not null
+                ? $"{r.MatchedEmployeeName} ({r.MatchedEmployeeCode})"
+                : $"{r.RawEmployeeName ?? "Unknown"} ({r.EmployeeCode ?? "-"})",
+            Date = r.AttendanceDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "-",
+            Am = FormatTimePair(r.AmIn, r.AmOut),
+            Pm = FormatTimePair(r.PmIn, r.PmOut),
+            Ot = FormatTimePair(r.OtIn, r.OtOut),
+            Status = MctTableHelper.CreateStatusTag(r.Status),
+            Resolution = r.ConflictResolution ?? "-",
+            Message = r.ErrorMessage ?? r.Remarks ?? "Ready",
+            Action = new AntdUI.CellLink("edit", "Edit")
+        }).ToList();
+
+        bool hasRows = page.Count > 0;
+        _stagedGrid.Visible = hasRows;
+        _stagedEmpty.Visible = !hasRows;
+        _stagedPagination.SetPageInfo(page.Count, filtered.Count, _stagedPage, totalPages);
+    }
+
+    private void BindSummaryGrid()
+    {
+        int totalUnconfirmed = _periodSummary?.TotalUnconfirmedDays ?? 0;
+        _unconfirmedBanner.Visible = totalUnconfirmed > 0;
+        _unconfirmedBannerLabel.Text =
+            $"Warning: {totalUnconfirmed} unconfirmed working day(s) remain in {_periodSummary?.PeriodLabel ?? "this cutoff"}. Release Payslips is blocked until all working days are confirmed or projected.";
+
+        string q = _summarySearch.Text.Trim();
+        List<AttendanceEmployeeSummaryRow> rows = (_periodSummary?.Employees ?? [])
+            .Where(e => string.IsNullOrEmpty(q)
+                || e.EmployeeName.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || e.EmployeeCode.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        _summaryGrid.DataSource = rows.Select(r => new SummaryRow
+        {
+            Employee = $"{r.EmployeeName} ({r.EmployeeCode})",
+            Scheduled = r.ScheduledWorkingDays.ToString(CultureInfo.InvariantCulture),
+            Actual = r.ActualDaysWorked.ToString("0.##", CultureInfo.InvariantCulture),
+            Projected = r.ProjectedDaysWorked.ToString("0.##", CultureInfo.InvariantCulture),
+            Absent = r.AbsentDays.ToString(CultureInfo.InvariantCulture),
+            Late = r.LateMinutes.ToString(CultureInfo.InvariantCulture),
+            Undertime = r.UndertimeHours.ToString("0.##", CultureInfo.InvariantCulture),
+            Overtime = r.OvertimeHours.ToString("0.##", CultureInfo.InvariantCulture),
+            Unconfirmed = new AntdUI.CellTag(
+                r.UnconfirmedDays.ToString(CultureInfo.InvariantCulture),
+                r.UnconfirmedDays > 0 ? AntdUI.TTypeMini.Warn : AntdUI.TTypeMini.Success)
+        }).ToList();
+
+        bool hasRows = rows.Count > 0;
+        _summaryGrid.Visible = hasRows;
+        _summaryEmpty.Visible = !hasRows;
+    }
+
+    private void BindFilesAndAdjustments()
+    {
+        _filesGrid.DataSource = _uploadedFiles.Select(f => new FileHistoryRow
+        {
+            Source = f,
+            FileName = f.DuplicateOverride ? $"{f.FileName} (Override)" : f.FileName,
+            Period = f.PeriodLabel,
+            Uploaded = f.UploadedAt.ToLocalTime().ToString("MMM d, yyyy HH:mm", CultureInfo.InvariantCulture),
+            Sizes = $"{FormatBytes(f.OriginalSizeBytes)} / {FormatBytes(f.StoredSizeBytes)}",
+            Compression = f.Compression,
+            Status = MctTableHelper.CreateStatusTag(f.Status),
+            Action = f.HasRetainedFile
+                ? new AntdUI.CellLink("download", "Download Original")
+                : new AntdUI.CellText("No retained file")
+        }).ToList();
+        _filesGrid.Visible = _uploadedFiles.Count > 0;
+        _filesEmpty.Visible = _uploadedFiles.Count == 0;
+
+        _adjustmentsGrid.DataSource = _adjustments.Select(a => new AdjustmentRow
+        {
+            Source = a,
+            Employee = $"{a.EmployeeName} ({a.EmployeeCode})",
+            Date = UiKit.Date(a.AttendanceDate),
+            Cutoff = a.SourcePeriodLabel,
+            Comparison = $"{a.OriginalDaysWorked:0.##}d/{a.OriginalOvertimeHours:0.##}h -> {a.CorrectedDaysWorked:0.##}d/{a.CorrectedOvertimeHours:0.##}h",
+            Delta = (a.Amount > 0 ? "+" : string.Empty) + UiKit.Peso(a.Amount),
+            Status = MctTableHelper.CreateStatusTag(a.Status),
+            Reason = a.Status == "CANCELLED" && !string.IsNullOrWhiteSpace(a.VoidReason)
+                ? $"{a.Reason} (Voided: {a.VoidReason})"
+                : a.Reason,
+            Action = a.Status == "PENDING"
+                ? new AntdUI.CellLink("void", "Void")
+                : new AntdUI.CellText("-")
+        }).ToList();
+        _adjustmentsGrid.Visible = _adjustments.Count > 0;
+        _adjustmentsEmpty.Visible = _adjustments.Count == 0;
+    }
+
+    private static string DraftLabel(AttendanceDraftBatchDto b) =>
+        $"{b.FileName} ({b.PeriodLabel})";
+
+    private static string FormatTimePair(TimeOnly? a, TimeOnly? b)
+    {
+        if (a is null && b is null) return "-";
+        string s = a?.ToString("HH:mm", CultureInfo.InvariantCulture) ?? "--";
+        string e = b?.ToString("HH:mm", CultureInfo.InvariantCulture) ?? "--";
+        return $"{s}-{e}";
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes <= 0) return "-";
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:0.0} KB";
+        return $"{bytes / (1024.0 * 1024.0):0.00} MB";
     }
 }

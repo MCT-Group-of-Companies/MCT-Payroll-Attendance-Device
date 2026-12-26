@@ -14,7 +14,16 @@ public enum ServiceErrorCode
     /// <summary>A payroll was approved after the screen showed when a change would start. Show the new date and ask again.</summary>
     StartDateChanged = 4091,
 
-    ValidationError = 422
+    DuplicateFileDetected = 4092,
+    ApprovedCutoffConfirmationRequired = 4093,
+    DistributedCutoffLocked = 4094,
+
+    ValidationError = 422,
+    UnresolvedRowsExist = 4221,
+
+    StorageAuthExpired = 4011,
+    StorageUploadFailed = 5021,
+    StorageDownloadFailed = 5022
 }
 
 public sealed record ServiceResult<T>(

@@ -50,7 +50,7 @@ public sealed class SupabaseAuthClient : ISupabaseAuthClient
                 SignInResponse? parsed = JsonSerializer.Deserialize<SignInResponse>(body);
                 if (parsed?.User?.Id is { } userId && userId != Guid.Empty && !string.IsNullOrWhiteSpace(parsed.AccessToken))
                 {
-                    return SupabaseSignInResult.Ok(userId, parsed.AccessToken);
+                    return SupabaseSignInResult.Ok(userId, parsed.AccessToken, parsed.RefreshToken);
                 }
 
                 return SupabaseSignInResult.Unavailable("Supabase Auth returned an incomplete sign-in response.");
@@ -59,6 +59,64 @@ public sealed class SupabaseAuthClient : ISupabaseAuthClient
             if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.UnprocessableEntity)
             {
                 return SupabaseSignInResult.InvalidCredentials(ExtractErrorMessage(body));
+            }
+
+            return SupabaseSignInResult.Unavailable(
+                $"Supabase Auth service returned {(int)response.StatusCode}: {ExtractErrorMessage(body) ?? response.ReasonPhrase}");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return SupabaseSignInResult.Unavailable($"Unable to reach Supabase Auth: {ex.Message}");
+        }
+    }
+
+    public async Task<SupabaseSignInResult> RefreshSessionAsync(
+        string refreshToken,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken))
+        {
+            return SupabaseSignInResult.InvalidCredentials("Refresh token is missing.");
+        }
+
+        SupabaseAuthOptions options = _optionsProvider();
+        IReadOnlyList<string> errors = options.ValidateSignIn();
+        if (errors.Count > 0)
+        {
+            return SupabaseSignInResult.Unavailable(
+                $"Supabase Auth is not configured: {string.Join(" ", errors)}");
+        }
+
+        string endpoint = $"{options.SupabaseUrl.TrimEnd('/')}/auth/v1/token?grant_type=refresh_token";
+        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        {
+            Content = JsonContent.Create(new RefreshTokenPayload(refreshToken.Trim()))
+        };
+        AddSupabaseKeyHeaders(request, options.PublishableKey);
+
+        try
+        {
+            using HttpResponseMessage response = await SendAsync(request, options.TimeoutMs, ct);
+            string body = await response.Content.ReadAsStringAsync(ct);
+
+            if (response.IsSuccessStatusCode)
+            {
+                SignInResponse? parsed = JsonSerializer.Deserialize<SignInResponse>(body);
+                if (parsed?.User?.Id is { } userId && userId != Guid.Empty && !string.IsNullOrWhiteSpace(parsed.AccessToken))
+                {
+                    return SupabaseSignInResult.Ok(userId, parsed.AccessToken, parsed.RefreshToken ?? refreshToken);
+                }
+
+                return SupabaseSignInResult.Unavailable("Supabase Auth returned an incomplete token refresh response.");
+            }
+
+            if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                return SupabaseSignInResult.InvalidCredentials(ExtractErrorMessage(body) ?? "Supabase session refresh failed.");
             }
 
             return SupabaseSignInResult.Unavailable(
@@ -479,6 +537,9 @@ public sealed class SupabaseAuthClient : ISupabaseAuthClient
         [property: JsonPropertyName("email")] string Email,
         [property: JsonPropertyName("password")] string Password);
 
+    private sealed record RefreshTokenPayload(
+        [property: JsonPropertyName("refresh_token")] string RefreshToken);
+
     private sealed record RecoverPayload(
         [property: JsonPropertyName("email")] string Email);
 
@@ -487,6 +548,7 @@ public sealed class SupabaseAuthClient : ISupabaseAuthClient
 
     private sealed record SignInResponse(
         [property: JsonPropertyName("access_token")] string? AccessToken,
+        [property: JsonPropertyName("refresh_token")] string? RefreshToken,
         [property: JsonPropertyName("user")] SignInUser? User);
 
     private sealed record SignInUser(

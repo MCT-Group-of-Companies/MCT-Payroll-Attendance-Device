@@ -1,42 +1,21 @@
 using System.Data;
 using System.Globalization;
-using System.Text;
+using System.Security.Cryptography;
 using System.Text.Json;
-using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
 using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services.Auth;
+using MCT.PayrollAttendance.Services.Employees;
 using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Services.Attendance;
 
-public sealed record AttendanceImportRowError(
-    int RowNumber,
-    string EmployeeCode,
-    string Reason);
-
-public sealed record AttendanceImportSummary(
-    long AttendanceFileId,
-    string FileName,
-    int ImportedCount,
-    int FailedCount,
-    IReadOnlyList<AttendanceImportRowError> RowErrors);
-
-/// <summary>A supervisor's correction of one day. Metrics are always recomputed from the punches.</summary>
-public sealed record AdjustAttendanceRequest(
-    string EmployeeCode,
-    DateOnly Date,
-    TimeOnly? AmIn,
-    TimeOnly? AmOut,
-    TimeOnly? PmIn,
-    TimeOnly? PmOut,
-    string? Remarks);
-
 public interface IAttendanceImportService
 {
+    // Legacy compatibility methods kept for existing callers and tests
     Task<ServiceResult<bool>> AdjustAsync(
         string? sessionToken,
         long companyId,
@@ -55,35 +34,2365 @@ public interface IAttendanceImportService
         long companyId,
         bool isActiveCompanyContext = false,
         CancellationToken ct = default);
+
+    // Staged upload, cleaning, commit, and cancel
+    Task<ServiceResult<AttendanceDraftBatchDto>> UploadAndExtractAsync(
+        string? sessionToken,
+        long companyId,
+        DateOnly periodStart,
+        string filePath,
+        bool allowDuplicateOverride = false,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<IReadOnlyList<AttendanceDraftBatchDto>>> ListDraftBatchesAsync(
+        string? sessionToken,
+        long companyId,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<AttendanceDraftBatchDto>> GetDraftBatchAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<AttendanceDraftBatchDto>> UpdateStagedRowAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        UpdateStagedRowRequest request,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<AttendanceDraftBatchDto>> ApplyBatchConflictResolutionAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        string conflictResolution,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<CommitBatchSummary>> CommitDraftBatchAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        bool confirmReopenApproved = false,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<bool>> CancelDraftBatchAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        CancellationToken ct = default);
+
+    // Period-scoped daily attendance, manual edits, projected days, and summary review
+    Task<ServiceResult<IReadOnlyList<AttendanceRecord>>> ListDailyAttendanceAsync(
+        string? sessionToken,
+        long companyId,
+        DateOnly periodStart,
+        string? search = null,
+        string? statusFilter = null,
+        bool includeUnconfirmed = true,
+        bool isActiveCompanyContext = false,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<AdjustAttendanceResult>> AdjustDailyAttendanceAsync(
+        string? sessionToken,
+        long companyId,
+        AdjustAttendanceRequest request,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<ProjectedUpdateSummary>> SetProjectedAttendanceAsync(
+        string? sessionToken,
+        long companyId,
+        SetProjectedAttendanceRequest request,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<ProjectedUpdateSummary>> RemoveProjectedAttendanceAsync(
+        string? sessionToken,
+        long companyId,
+        RemoveProjectedAttendanceRequest request,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<AttendancePeriodSummaryDto>> GetAttendanceSummaryAsync(
+        string? sessionToken,
+        long companyId,
+        DateOnly periodStart,
+        bool isActiveCompanyContext = false,
+        CancellationToken ct = default);
+
+    // Retained uploaded files
+    Task<ServiceResult<IReadOnlyList<UploadedAttendanceFileDto>>> ListUploadedFilesAsync(
+        string? sessionToken,
+        long companyId,
+        DateOnly? periodStart = null,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<bool>> DownloadOriginalFileAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        string destinationPath,
+        CancellationToken ct = default);
+
+    // Post-distribution attendance adjustments
+    Task<ServiceResult<AttendanceAdjustmentPreviewDto>> PreviewPostDistributionAdjustmentAsync(
+        string? sessionToken,
+        long companyId,
+        CreatePostDistributionAdjustmentRequest request,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<AttendanceAdjustmentDto>> CreatePostDistributionAdjustmentAsync(
+        string? sessionToken,
+        long companyId,
+        CreatePostDistributionAdjustmentRequest request,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<IReadOnlyList<AttendanceAdjustmentDto>>> ListAdjustmentsAsync(
+        string? sessionToken,
+        long companyId,
+        CancellationToken ct = default);
+
+    Task<ServiceResult<AttendanceAdjustmentDto>> VoidAdjustmentAsync(
+        string? sessionToken,
+        long companyId,
+        long adjustmentId,
+        string voidReason,
+        CancellationToken ct = default);
 }
 
 /// <summary>
-/// PostgreSQL-backed attendance import and query service supporting .xlsx (ClosedXML) and .csv
-/// with strict per-row ActiveCompanyId and ACTIVE EMPLOYEE isolation.
+/// PostgreSQL-backed attendance and timekeeping service supporting biometric Card Report (.xls/.xlsx)
+/// and flat CSV/Excel staged cleaning, adaptive GZip Supabase Storage retention, dynamic unconfirmed days,
+/// projected attendance reconciliation, Approved cutoff reopen cleanup, and post-distribution adjustments.
 /// </summary>
 public sealed class AttendanceImportService : IAttendanceImportService
 {
     public const string AuditModuleAttendance = "ATTENDANCE";
 
-    private static readonly string[] DateFormats =
-    [
-        "yyyy-MM-dd", "MM/dd/yyyy", "M/d/yyyy", "dd/MM/yyyy", "d/M/yyyy",
-        "yyyy/MM/dd", "MMM d, yyyy", "MMMM d, yyyy", "dd-MMM-yyyy"
-    ];
+    public const string RowStatusValid = "VALID";
+    public const string RowStatusWarningConflict = "WARNING_CONFLICT";
+    public const string RowStatusWarningIncomplete = "WARNING_INCOMPLETE";
+    public const string RowStatusWarningNameMatch = "WARNING_NAME_MATCH";
+    public const string RowStatusError = "ERROR";
+    public const string RowStatusExcluded = "EXCLUDED";
+
+    public const string ConflictOverwrite = "OVERWRITE";
+    public const string ConflictKeep = "KEEP";
+    public const string ConflictReconcileProjected = "RECONCILE_PROJECTED";
 
     private readonly IAuthorizationService _authorizationService;
     private readonly Func<PayrollDbContext> _contextFactory;
     private readonly TimeProvider _timeProvider;
+    private readonly ISupabaseStorageClient _storageClient;
+    private readonly AttendanceFileParserDispatcher _parserDispatcher;
 
     public AttendanceImportService(
         IAuthorizationService authorizationService,
         Func<PayrollDbContext>? contextFactory = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        ISupabaseStorageClient? storageClient = null,
+        AttendanceFileParserDispatcher? parserDispatcher = null)
     {
         _authorizationService = authorizationService ?? throw new ArgumentNullException(nameof(authorizationService));
         _contextFactory = contextFactory ?? DbContextFactory.Create;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _storageClient = storageClient ?? new SupabaseStorageClient();
+        _parserDispatcher = parserDispatcher ?? new AttendanceFileParserDispatcher();
     }
+
+    // =========================================================================
+    // 1. Staged Upload, Cleaning, Commit (with Pruning), and Cancel
+    // =========================================================================
+
+    public async Task<ServiceResult<AttendanceDraftBatchDto>> UploadAndExtractAsync(
+        string? sessionToken,
+        long companyId,
+        DateOnly periodStart,
+        string filePath,
+        bool allowDuplicateOverride = false,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.FromAuthorizationFailure(auth);
+        }
+
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                "The selected attendance file could not be found.",
+                auth);
+        }
+
+        string fileName = Path.GetFileName(filePath);
+        string ext = Path.GetExtension(fileName).ToLowerInvariant();
+        if (ext is not ".xls" and not ".xlsx" and not ".csv")
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Unsupported file format. Please upload an Excel (.xls, .xlsx) or CSV (.csv) attendance file.",
+                auth);
+        }
+
+        byte[] rawBytes;
+        try
+        {
+            rawBytes = await File.ReadAllBytesAsync(filePath, ct);
+        }
+        catch (Exception ex)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                $"Unable to read attendance file: {ex.Message}",
+                auth);
+        }
+
+        if (rawBytes.Length == 0)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                "The selected attendance file is empty.",
+                auth);
+        }
+
+        if (rawBytes.Length > _storageClient.MaxAllowedBytes)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                $"The file exceeds the maximum allowed size of {_storageClient.MaxAllowedBytes / (1024 * 1024)} MB.",
+                auth);
+        }
+
+        string fileHash = Convert.ToHexString(SHA256.HashData(rawBytes)).ToLowerInvariant();
+
+        // Check for duplicate file hash in DRAFT or COMMITTED batches (ignoring CANCELLED).
+        AttendanceFileEntity? existingDuplicate;
+        await using (var checkDb = _contextFactory())
+        {
+            existingDuplicate = (await checkDb.AttendanceFiles
+                .AsNoTracking()
+                .Where(f => f.CompanyId == companyId
+                    && f.FileHash == fileHash
+                    && (f.Status == "DRAFT" || f.Status == "COMMITTED"))
+                .OrderByDescending(f => f.AttendanceFileId)
+                .ToListAsync(ct))
+                .OrderByDescending(f => f.UploadedAt)
+                .FirstOrDefault();
+        }
+
+        if (existingDuplicate is not null && !allowDuplicateOverride)
+        {
+            var dupInfo = new DuplicateFileInfo(
+                existingDuplicate.AttendanceFileId,
+                existingDuplicate.FileName,
+                existingDuplicate.Status,
+                existingDuplicate.UploadedAt);
+
+            var dupShell = new AttendanceDraftBatchDto(
+                AttendanceFileId: existingDuplicate.AttendanceFileId,
+                CompanyId: companyId,
+                PayrollPeriodId: existingDuplicate.PayrollPeriodId,
+                PeriodStart: periodStart,
+                PeriodEnd: periodStart,
+                PeriodLabel: string.Empty,
+                FileName: fileName,
+                Status: existingDuplicate.Status,
+                DuplicateOverride: false,
+                OriginalSizeBytes: rawBytes.Length,
+                StoredSizeBytes: 0,
+                Compression: string.Empty,
+                UploadedAt: existingDuplicate.UploadedAt,
+                ExtractedRowCount: 0,
+                ValidCount: 0,
+                ErrorCount: 0,
+                WarningNameMatchCount: 0,
+                WarningIncompleteCount: 0,
+                WarningConflictCount: 0,
+                UnresolvedConflictCount: 0,
+                ExcludedCount: 0,
+                CanCommit: false,
+                Rows: [],
+                AvailableEmployees: [],
+                DuplicateInfo: dupInfo);
+
+            return new ServiceResult<AttendanceDraftBatchDto>(
+                false,
+                dupShell,
+                ServiceErrorCode.DuplicateFileDetected,
+                $"This exact file was already uploaded as '{existingDuplicate.FileName}' ({existingDuplicate.Status}) on {existingDuplicate.UploadedAt.ToLocalTime():MMM d, yyyy h:mm tt}.",
+                auth);
+        }
+
+        IReadOnlyList<ExtractedAttendanceRow> extracted;
+        try
+        {
+            extracted = _parserDispatcher.Parse(fileName, rawBytes);
+        }
+        catch (Exception ex)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                $"Unable to parse attendance file: {ex.Message}",
+                auth);
+        }
+
+        if (extracted.Count == 0)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                "The attendance file contains no extractable attendance rows.",
+                auth);
+        }
+
+        // Upload original file to Supabase Storage before DB write; compensate with delete if DB transaction fails.
+        ServiceResult<StorageUploadOutcome> uploadResult = await _storageClient.UploadAdaptiveAsync(
+            companyId,
+            fileName,
+            rawBytes,
+            ct);
+
+        if (!uploadResult.IsSuccess || uploadResult.Data is null)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(
+                uploadResult.ErrorCode,
+                uploadResult.Message,
+                auth);
+        }
+
+        StorageUploadOutcome stored = uploadResult.Data;
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+
+        try
+        {
+            await using var db = _contextFactory();
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+
+            SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+            CompanyShifts shifts = await CompanyShifts.LoadAsync(db, companyId, ct);
+            PayrollPeriod period = PaySchedule.ForDate(periodStart, history);
+            PayrollPeriodEntity periodRow = await PayrollPeriodStore.GetOrCreateAsync(db, companyId, period, now, ct);
+
+            var fileEntity = new AttendanceFileEntity
+            {
+                CompanyId = companyId,
+                PayrollPeriodId = periodRow.PayrollPeriodId,
+                FileName = fileName.Length <= 250 ? fileName : fileName[..250],
+                FileHash = fileHash,
+                OriginalSizeBytes = stored.OriginalSizeBytes,
+                StoredSizeBytes = stored.StoredSizeBytes,
+                ContentType = stored.ContentType,
+                Compression = stored.Compression,
+                StorageBucket = stored.Bucket,
+                StoragePath = stored.StoragePath,
+                DuplicateOverride = allowDuplicateOverride && existingDuplicate is not null,
+                ExtractedRowCount = extracted.Count,
+                CommittedRowCount = 0,
+                Status = "DRAFT",
+                UploadedBy = auth.Actor.EmployeeId,
+                UploadedAt = now
+            };
+            db.AttendanceFiles.Add(fileEntity);
+            await db.SaveChangesAsync(ct);
+
+            var stagedEntities = new List<AttendanceImportEntity>(extracted.Count);
+            var parseErrorsByRow = new Dictionary<int, string>();
+            var badTimeRows = new HashSet<int>();
+
+            foreach (ExtractedAttendanceRow row in extracted)
+            {
+                if (!string.IsNullOrWhiteSpace(row.ParseError))
+                {
+                    parseErrorsByRow[row.RowNumber] = row.ParseError!;
+                }
+                if (row.HasBadTime)
+                {
+                    badTimeRows.Add(row.RowNumber);
+                }
+
+                var entity = new AttendanceImportEntity
+                {
+                    AttendanceFileId = fileEntity.AttendanceFileId,
+                    RowNumber = row.RowNumber,
+                    SourceSheet = Truncate(row.SourceSheet, 40),
+                    EmployeeCode = Truncate(row.EmployeeCode, 50),
+                    RawEmployeeName = Truncate(row.RawEmployeeName, 150),
+                    AttendanceDate = row.AttendanceDate,
+                    AmIn = row.AmIn,
+                    AmOut = row.AmOut,
+                    PmIn = row.PmIn,
+                    PmOut = row.PmOut,
+                    OtIn = row.OtIn,
+                    OtOut = row.OtOut,
+                    Remarks = Truncate(row.Remarks, 250),
+                    DaysWorked = row.DaysWorked,
+                    OvertimeHours = row.OvertimeHours,
+                    UndertimeHours = row.UndertimeHours,
+                    Status = RowStatusValid,
+                    IsExcluded = false,
+                    UpdatedBy = auth.Actor.EmployeeId,
+                    UpdatedAt = now
+                };
+                stagedEntities.Add(entity);
+            }
+
+            db.AttendanceImports.AddRange(stagedEntities);
+
+            var validationCtx = await LoadValidationContextAsync(db, companyId, period, ct);
+            ValidateStagedRows(
+                stagedEntities,
+                validationCtx,
+                shifts,
+                history,
+                now,
+                auth.Actor.EmployeeId,
+                parseErrorsByRow,
+                badTimeRows);
+
+            db.AuditLogs.Add(new AuditLogEntity
+            {
+                EmployeeId = auth.Actor.EmployeeId,
+                CompanyId = companyId,
+                Module = AuditModuleAttendance,
+                Action = "UPLOAD_DRAFT",
+                TableName = "attendance_files",
+                RecordId = fileEntity.AttendanceFileId,
+                NewValues = JsonSerializer.Serialize(new
+                {
+                    file_name = fileEntity.FileName,
+                    file_hash = fileEntity.FileHash,
+                    duplicate_override = fileEntity.DuplicateOverride,
+                    extracted_row_count = fileEntity.ExtractedRowCount,
+                    compression = fileEntity.Compression,
+                    original_size_bytes = fileEntity.OriginalSizeBytes,
+                    stored_size_bytes = fileEntity.StoredSizeBytes
+                }),
+                CreatedAt = now
+            });
+
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+
+            AttendanceDraftBatchDto dto = BuildDraftBatchDto(fileEntity, period, stagedEntities, validationCtx);
+            return ServiceResult<AttendanceDraftBatchDto>.Ok(dto, auth);
+        }
+        catch
+        {
+            // Compensating delete so failed DB persistence never leaves an orphaned storage object.
+            try
+            {
+                await _storageClient.DeleteObjectAsync(stored.Bucket, stored.StoragePath, CancellationToken.None);
+            }
+            catch
+            {
+                // Best-effort cleanup.
+            }
+            throw;
+        }
+    }
+
+    public async Task<ServiceResult<IReadOnlyList<AttendanceDraftBatchDto>>> ListDraftBatchesAsync(
+        string? sessionToken,
+        long companyId,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<IReadOnlyList<AttendanceDraftBatchDto>>.FromAuthorizationFailure(auth);
+        }
+
+        await using var db = _contextFactory();
+        List<AttendanceFileEntity> drafts = (await db.AttendanceFiles
+            .AsNoTracking()
+            .Include(f => f.PayrollPeriod)
+            .Include(f => f.Imports)
+            .Where(f => f.CompanyId == companyId && f.Status == "DRAFT")
+            .OrderByDescending(f => f.AttendanceFileId)
+            .ToListAsync(ct))
+            .OrderByDescending(f => f.UploadedAt)
+            .ToList();
+
+        if (drafts.Count == 0)
+        {
+            return ServiceResult<IReadOnlyList<AttendanceDraftBatchDto>>.Ok([], auth);
+        }
+
+        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        CompanyShifts shifts = await CompanyShifts.LoadAsync(db, companyId, ct);
+        var result = new List<AttendanceDraftBatchDto>(drafts.Count);
+
+        foreach (AttendanceFileEntity draft in drafts)
+        {
+            var period = new PayrollPeriod(
+                draft.PayrollPeriod.StartDate,
+                draft.PayrollPeriod.EndDate,
+                draft.PayrollPeriod.PayDate,
+                draft.PayrollPeriod.Cutoff);
+            ValidationContext ctx = await LoadValidationContextAsync(db, companyId, period, ct);
+            List<AttendanceImportEntity> ordered = draft.Imports.OrderBy(i => i.RowNumber).ToList();
+            ValidateStagedRows(ordered, ctx, shifts, history, _timeProvider.GetUtcNow(), auth.Actor.EmployeeId);
+            result.Add(BuildDraftBatchDto(draft, period, ordered, ctx));
+        }
+
+        return ServiceResult<IReadOnlyList<AttendanceDraftBatchDto>>.Ok(result, auth);
+    }
+
+    public async Task<ServiceResult<AttendanceDraftBatchDto>> GetDraftBatchAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.FromAuthorizationFailure(auth);
+        }
+
+        await using var db = _contextFactory();
+        AttendanceFileEntity? draft = await db.AttendanceFiles
+            .AsNoTracking()
+            .Include(f => f.PayrollPeriod)
+            .Include(f => f.Imports)
+            .FirstOrDefaultAsync(f => f.AttendanceFileId == attendanceFileId && f.CompanyId == companyId, ct);
+
+        if (draft is null)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(ServiceErrorCode.NotFound, "Draft attendance batch not found.", auth);
+        }
+
+        var period = new PayrollPeriod(
+            draft.PayrollPeriod.StartDate,
+            draft.PayrollPeriod.EndDate,
+            draft.PayrollPeriod.PayDate,
+            draft.PayrollPeriod.Cutoff);
+        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        CompanyShifts shifts = await CompanyShifts.LoadAsync(db, companyId, ct);
+        ValidationContext ctx = await LoadValidationContextAsync(db, companyId, period, ct);
+        List<AttendanceImportEntity> ordered = draft.Imports.OrderBy(i => i.RowNumber).ToList();
+        ValidateStagedRows(ordered, ctx, shifts, history, _timeProvider.GetUtcNow(), auth.Actor.EmployeeId);
+
+        return ServiceResult<AttendanceDraftBatchDto>.Ok(BuildDraftBatchDto(draft, period, ordered, ctx), auth);
+    }
+
+    public Task<ServiceResult<AttendanceDraftBatchDto>> UpdateStagedRowAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        UpdateStagedRowRequest request,
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => UpdateStagedRowCoreAsync(sessionToken, companyId, attendanceFileId, request, ct));
+
+    private async Task<ServiceResult<AttendanceDraftBatchDto>> UpdateStagedRowCoreAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        UpdateStagedRowRequest request,
+        CancellationToken ct)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.FromAuthorizationFailure(auth);
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Remarks) && request.Remarks.Trim().Length > 250)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(ServiceErrorCode.ValidationError, "Remarks must be 250 characters or fewer.", auth);
+        }
+
+        if (request.ConflictResolution is not null
+            && request.ConflictResolution is not (ConflictOverwrite or ConflictKeep or ConflictReconcileProjected))
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(ServiceErrorCode.ValidationError, "Invalid conflict resolution.", auth);
+        }
+
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+
+        AttendanceFileEntity? draft = await db.AttendanceFiles
+            .Include(f => f.PayrollPeriod)
+            .Include(f => f.Imports)
+            .FirstOrDefaultAsync(f => f.AttendanceFileId == attendanceFileId && f.CompanyId == companyId, ct);
+
+        if (draft is null)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(ServiceErrorCode.NotFound, "Draft attendance batch not found.", auth);
+        }
+
+        if (draft.Status != "DRAFT")
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(ServiceErrorCode.Conflict, "This attendance batch is no longer in DRAFT status.", auth);
+        }
+
+        AttendanceImportEntity? row = draft.Imports.FirstOrDefault(i => i.ImportId == request.ImportId);
+        if (row is null)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(ServiceErrorCode.NotFound, "Staged attendance row not found.", auth);
+        }
+
+        var period = new PayrollPeriod(
+            draft.PayrollPeriod.StartDate,
+            draft.PayrollPeriod.EndDate,
+            draft.PayrollPeriod.PayDate,
+            draft.PayrollPeriod.Cutoff);
+        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        CompanyShifts shifts = await CompanyShifts.LoadAsync(db, companyId, ct);
+        ValidationContext ctx = await LoadValidationContextAsync(db, companyId, period, ct);
+
+        long? prevEmpId = row.MatchedEmployeeId;
+        DateOnly? prevDate = row.AttendanceDate;
+        string? prevCode = row.EmployeeCode;
+
+        row.IsExcluded = request.IsExcluded;
+        row.AttendanceDate = request.AttendanceDate;
+        row.AmIn = request.AmIn;
+        row.AmOut = request.AmOut;
+        row.PmIn = request.PmIn;
+        row.PmOut = request.PmOut;
+        row.OtIn = request.OtIn;
+        row.OtOut = request.OtOut;
+        row.Remarks = string.IsNullOrWhiteSpace(request.Remarks) ? null : request.Remarks.Trim();
+
+        // Apply employee selection or confirmation.
+        if (request.MatchedEmployeeId.HasValue
+            && ctx.ActiveCompanyEmployeesById.TryGetValue(request.MatchedEmployeeId.Value, out EmployeeEntity? chosen))
+        {
+            if (request.ConfirmNameMatch || request.MatchedEmployeeId != prevEmpId)
+            {
+                row.MatchedEmployeeId = chosen.EmployeeId;
+                row.EmployeeCode = chosen.EmployeeCode;
+            }
+            else
+            {
+                row.EmployeeCode = Truncate(request.EmployeeCode?.Trim(), 50);
+            }
+        }
+        else
+        {
+            row.MatchedEmployeeId = null;
+            row.EmployeeCode = Truncate(request.EmployeeCode?.Trim(), 50);
+        }
+
+        // Editing employee or date resets conflict resolution so conflicts re-evaluate cleanly.
+        bool identityChanged = prevEmpId != row.MatchedEmployeeId
+            || prevDate != row.AttendanceDate
+            || !string.Equals(prevCode, row.EmployeeCode, StringComparison.OrdinalIgnoreCase);
+
+        row.ConflictResolution = identityChanged ? null : request.ConflictResolution;
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        row.UpdatedBy = auth.Actor.EmployeeId;
+        row.UpdatedAt = now;
+
+        List<AttendanceImportEntity> ordered = draft.Imports.OrderBy(i => i.RowNumber).ToList();
+        ValidateStagedRows(ordered, ctx, shifts, history, now, auth.Actor.EmployeeId);
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        return ServiceResult<AttendanceDraftBatchDto>.Ok(BuildDraftBatchDto(draft, period, ordered, ctx), auth);
+    }
+
+    public Task<ServiceResult<AttendanceDraftBatchDto>> ApplyBatchConflictResolutionAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        string conflictResolution,
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => ApplyBatchConflictResolutionCoreAsync(sessionToken, companyId, attendanceFileId, conflictResolution, ct));
+
+    private async Task<ServiceResult<AttendanceDraftBatchDto>> ApplyBatchConflictResolutionCoreAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        string conflictResolution,
+        CancellationToken ct)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.FromAuthorizationFailure(auth);
+        }
+
+        string normalized = (conflictResolution ?? string.Empty).Trim().ToUpperInvariant();
+        if (normalized is not (ConflictOverwrite or ConflictKeep))
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Bulk conflict resolution must be OVERWRITE or KEEP.",
+                auth);
+        }
+
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+
+        AttendanceFileEntity? draft = await db.AttendanceFiles
+            .Include(f => f.PayrollPeriod)
+            .Include(f => f.Imports)
+            .FirstOrDefaultAsync(f => f.AttendanceFileId == attendanceFileId && f.CompanyId == companyId, ct);
+
+        if (draft is null)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(ServiceErrorCode.NotFound, "Draft attendance batch not found.", auth);
+        }
+
+        if (draft.Status != "DRAFT")
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(ServiceErrorCode.Conflict, "This attendance batch is no longer in DRAFT status.", auth);
+        }
+
+        var period = new PayrollPeriod(
+            draft.PayrollPeriod.StartDate,
+            draft.PayrollPeriod.EndDate,
+            draft.PayrollPeriod.PayDate,
+            draft.PayrollPeriod.Cutoff);
+        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        CompanyShifts shifts = await CompanyShifts.LoadAsync(db, companyId, ct);
+        ValidationContext ctx = await LoadValidationContextAsync(db, companyId, period, ct);
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+
+        List<AttendanceImportEntity> ordered = draft.Imports.OrderBy(i => i.RowNumber).ToList();
+        ValidateStagedRows(ordered, ctx, shifts, history, now, auth.Actor.EmployeeId);
+
+        foreach (AttendanceImportEntity row in ordered)
+        {
+            if (row.IsExcluded || row.Status != RowStatusWarningConflict)
+            {
+                continue;
+            }
+
+            // Projected conflicts stay RECONCILE_PROJECTED and are untouched by bulk Keep All / Overwrite All.
+            if (string.Equals(row.ConflictResolution, ConflictReconcileProjected, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            row.ConflictResolution = normalized;
+            row.UpdatedBy = auth.Actor.EmployeeId;
+            row.UpdatedAt = now;
+        }
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        return ServiceResult<AttendanceDraftBatchDto>.Ok(BuildDraftBatchDto(draft, period, ordered, ctx), auth);
+    }
+
+    public Task<ServiceResult<CommitBatchSummary>> CommitDraftBatchAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        bool confirmReopenApproved = false,
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => CommitDraftBatchCoreAsync(sessionToken, companyId, attendanceFileId, confirmReopenApproved, ct));
+
+    private async Task<ServiceResult<CommitBatchSummary>> CommitDraftBatchCoreAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        bool confirmReopenApproved,
+        CancellationToken ct)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<CommitBatchSummary>.FromAuthorizationFailure(auth);
+        }
+
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+
+        if (db.Database.IsNpgsql())
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT 1 FROM attendance_files WHERE attendance_file_id = {attendanceFileId} AND company_id = {companyId} FOR UPDATE",
+                ct);
+        }
+
+        AttendanceFileEntity? draft = await db.AttendanceFiles
+            .Include(f => f.PayrollPeriod)
+            .Include(f => f.Imports)
+            .FirstOrDefaultAsync(f => f.AttendanceFileId == attendanceFileId && f.CompanyId == companyId, ct);
+
+        if (draft is null)
+        {
+            return ServiceResult<CommitBatchSummary>.Fail(ServiceErrorCode.NotFound, "Draft attendance batch not found.", auth);
+        }
+
+        if (draft.Status != "DRAFT")
+        {
+            return ServiceResult<CommitBatchSummary>.Fail(ServiceErrorCode.Conflict, $"This attendance batch is already {draft.Status}.", auth);
+        }
+
+        var period = new PayrollPeriod(
+            draft.PayrollPeriod.StartDate,
+            draft.PayrollPeriod.EndDate,
+            draft.PayrollPeriod.PayDate,
+            draft.PayrollPeriod.Cutoff);
+        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        CompanyShifts shifts = await CompanyShifts.LoadAsync(db, companyId, ct);
+        ValidationContext ctx = await LoadValidationContextAsync(db, companyId, period, ct);
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+
+        List<AttendanceImportEntity> ordered = draft.Imports.OrderBy(i => i.RowNumber).ToList();
+        ValidateStagedRows(ordered, ctx, shifts, history, now, auth.Actor.EmployeeId);
+
+        List<AttendanceImportEntity> activeRows = ordered.Where(r => !r.IsExcluded).ToList();
+        if (activeRows.Count == 0)
+        {
+            return ServiceResult<CommitBatchSummary>.Fail(
+                ServiceErrorCode.ValidationError,
+                "All rows are excluded. Use Cancel Draft instead of committing an empty batch.",
+                auth);
+        }
+
+        bool hasUnresolved = activeRows.Any(r =>
+            r.Status is RowStatusError or RowStatusWarningNameMatch or RowStatusWarningIncomplete
+            || (r.Status == RowStatusWarningConflict && string.IsNullOrWhiteSpace(r.ConflictResolution)));
+        if (hasUnresolved)
+        {
+            return ServiceResult<CommitBatchSummary>.Fail(
+                ServiceErrorCode.UnresolvedRowsExist,
+                "Resolve all errors, name match confirmations, incomplete punches, and conflict choices before committing.",
+                auth);
+        }
+
+        List<AttendanceImportEntity> rowsToWrite = activeRows
+            .Where(r => !string.Equals(r.ConflictResolution, ConflictKeep, StringComparison.Ordinal))
+            .ToList();
+        int keptCount = activeRows.Count - rowsToWrite.Count;
+
+        // Check payroll locks ONLY on dates that will actually be written (KEEP rows perform no write).
+        List<DateOnly> writtenDates = rowsToWrite
+            .Where(r => r.AttendanceDate.HasValue)
+            .Select(r => r.AttendanceDate!.Value)
+            .Distinct()
+            .ToList();
+
+        var lockCheck = await CheckAndHandlePayrollLocksAsync(
+            db, companyId, writtenDates, confirmReopenApproved, auth.Actor.EmployeeId, now,
+            $"Attendance batch '{draft.FileName}' committed", ct);
+        if (!lockCheck.IsSuccess)
+        {
+            return ServiceResult<CommitBatchSummary>.Fail(lockCheck.ErrorCode, lockCheck.Message, auth);
+        }
+
+        int committedCount = 0;
+        int reconciledCount = 0;
+        var diffs = new List<object>();
+
+        foreach (AttendanceImportEntity row in rowsToWrite)
+        {
+            long empId = row.MatchedEmployeeId!.Value;
+            DateOnly attDate = row.AttendanceDate!.Value;
+            EmployeeEntity emp = ctx.ActiveCompanyEmployeesById[empId];
+            ShiftTimes shift = ShiftTimes.Of(shifts.For(emp.ShiftId));
+            SettingsSnapshot settings = PaySchedule.SettingsFor(attDate, history);
+
+            bool hasPunches = row.AmIn.HasValue || row.AmOut.HasValue || row.PmIn.HasValue || row.PmOut.HasValue
+                || row.OtIn.HasValue || row.OtOut.HasValue;
+
+            PunchMetrics metrics = hasPunches
+                ? PunchMetrics.Compute(row.AmIn, row.AmOut, row.PmIn, row.PmOut, row.OtIn, row.OtOut, shift, settings)
+                : row.DaysWorked.HasValue
+                    ? new PunchMetrics(
+                        NormalizeAttendanceStatus(null, row.DaysWorked.Value),
+                        Math.Clamp(row.DaysWorked.Value, 0m, 1m),
+                        0,
+                        (int)Math.Round(Math.Max(0m, row.UndertimeHours ?? 0m) * 60m),
+                        (int)Math.Round(Math.Max(0m, row.OvertimeHours ?? 0m) * 60m),
+                        0)
+                    : PunchMetrics.Absent;
+
+            AttendanceEntity? existing = await db.AttendanceRecords
+                .FirstOrDefaultAsync(a => a.EmployeeId == empId && a.CompanyId == companyId && a.AttendanceDate == attDate, ct);
+
+            string? beforeSnapshot = existing is null ? null : Describe(existing);
+            bool wasProjected = existing?.IsProjected == true;
+
+            if (existing is null)
+            {
+                existing = new AttendanceEntity
+                {
+                    EmployeeId = empId,
+                    CompanyId = companyId,
+                    AttendanceDate = attDate,
+                    CreatedAt = now
+                };
+                db.AttendanceRecords.Add(existing);
+            }
+
+            metrics.ApplyTo(existing);
+            existing.ScheduledMinutes = shift.WorkingMinutes;
+            existing.AmIn = row.AmIn;
+            existing.AmOut = row.AmOut;
+            existing.PmIn = row.PmIn;
+            existing.PmOut = row.PmOut;
+            existing.OtIn = row.OtIn;
+            existing.OtOut = row.OtOut;
+            existing.IsProjected = false;
+            if (wasProjected)
+            {
+                existing.ReconciledFromProjected = true;
+                reconciledCount++;
+            }
+            existing.AttendanceFileId = draft.AttendanceFileId;
+            existing.ImportId = null; // Staging rows are pruned below.
+            existing.Remarks = row.Remarks ?? existing.Remarks;
+            existing.RecordedBy = auth.Actor.EmployeeId;
+            existing.UpdatedAt = now;
+
+            if (beforeSnapshot is not null)
+            {
+                diffs.Add(new
+                {
+                    employee_code = emp.EmployeeCode,
+                    date = attDate,
+                    reconciled_from_projected = wasProjected,
+                    before = beforeSnapshot,
+                    after = Describe(existing)
+                });
+            }
+
+            committedCount++;
+        }
+
+        draft.Status = "COMMITTED";
+        draft.CommittedBy = auth.Actor.EmployeeId;
+        draft.CommittedAt = now;
+        draft.CommittedRowCount = committedCount;
+
+        // Prune temporary staging rows on commit to reclaim PostgreSQL storage.
+        db.AttendanceImports.RemoveRange(draft.Imports);
+
+        db.AuditLogs.Add(new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = companyId,
+            Module = AuditModuleAttendance,
+            Action = "COMMIT_DRAFT",
+            TableName = "attendance_files",
+            RecordId = draft.AttendanceFileId,
+            NewValues = JsonSerializer.Serialize(new
+            {
+                file_name = draft.FileName,
+                committed_count = committedCount,
+                kept_count = keptCount,
+                excluded_count = ordered.Count - activeRows.Count,
+                reconciled_count = reconciledCount,
+                reopened_periods = lockCheck.Data,
+                overwritten_or_reconciled = diffs
+            }),
+            CreatedAt = now
+        });
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        return ServiceResult<CommitBatchSummary>.Ok(
+            new CommitBatchSummary(
+                draft.AttendanceFileId,
+                committedCount,
+                keptCount,
+                reconciledCount,
+                lockCheck.Data ?? []),
+            auth);
+    }
+
+    public Task<ServiceResult<bool>> CancelDraftBatchAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => CancelDraftBatchCoreAsync(sessionToken, companyId, attendanceFileId, ct));
+
+    private async Task<ServiceResult<bool>> CancelDraftBatchCoreAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        CancellationToken ct)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<bool>.FromAuthorizationFailure(auth);
+        }
+
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+
+        AttendanceFileEntity? draft = await db.AttendanceFiles
+            .Include(f => f.Imports)
+            .FirstOrDefaultAsync(f => f.AttendanceFileId == attendanceFileId && f.CompanyId == companyId, ct);
+
+        if (draft is null)
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorCode.NotFound, "Draft attendance batch not found.", auth);
+        }
+
+        if (draft.Status != "DRAFT")
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorCode.Conflict, $"Cannot cancel a batch in {draft.Status} status.", auth);
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        int prunedCount = draft.Imports.Count;
+        draft.Status = "CANCELLED";
+        db.AttendanceImports.RemoveRange(draft.Imports);
+
+        db.AuditLogs.Add(new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = companyId,
+            Module = AuditModuleAttendance,
+            Action = "CANCEL_DRAFT",
+            TableName = "attendance_files",
+            RecordId = draft.AttendanceFileId,
+            NewValues = JsonSerializer.Serialize(new
+            {
+                file_name = draft.FileName,
+                pruned_staging_rows = prunedCount
+            }),
+            CreatedAt = now
+        });
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ServiceResult<bool>.Ok(true, auth);
+    }
+
+    // =========================================================================
+    // 2. Daily Attendance (with Dynamic Virtual UNCONFIRMED), Manual Edit,
+    //    Projected Attendance, and Summary Review
+    // =========================================================================
+
+    public async Task<ServiceResult<IReadOnlyList<AttendanceRecord>>> ListDailyAttendanceAsync(
+        string? sessionToken,
+        long companyId,
+        DateOnly periodStart,
+        string? search = null,
+        string? statusFilter = null,
+        bool includeUnconfirmed = true,
+        bool isActiveCompanyContext = false,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            isActiveCompanyContext: isActiveCompanyContext,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<IReadOnlyList<AttendanceRecord>>.FromAuthorizationFailure(auth);
+        }
+
+        await using var db = _contextFactory();
+        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        CompanyShifts shifts = await CompanyShifts.LoadAsync(db, companyId, ct);
+        PayrollPeriod period = PaySchedule.ForDate(periodStart, history);
+
+        string companyName = await db.Companies
+            .AsNoTracking()
+            .Where(c => c.CompanyId == companyId)
+            .Select(c => c.CompanyName)
+            .FirstOrDefaultAsync(ct) ?? string.Empty;
+
+        List<AttendanceEntity> storedEntities = await db.AttendanceRecords
+            .AsNoTracking()
+            .Include(a => a.Employee)
+            .Include(a => a.Company)
+            .Where(a => a.CompanyId == companyId
+                && a.Employee.Role == AuthRepository.RoleEmployee
+                && a.AttendanceDate >= period.Start
+                && a.AttendanceDate <= period.End)
+            .ToListAsync(ct);
+
+        var combined = new List<AttendanceRecord>(storedEntities.Select(MapAttendanceRecord));
+
+        if (includeUnconfirmed)
+        {
+            HashSet<DateOnly> holidays = (await db.Holidays
+                .AsNoTracking()
+                .Where(h => h.CompanyId == companyId && h.HolidayDate >= period.Start && h.HolidayDate <= period.End)
+                .Select(h => h.HolidayDate)
+                .ToListAsync(ct))
+                .ToHashSet();
+
+            var activeEmployees = await db.Employees
+                .AsNoTracking()
+                .Where(e => e.Role == AuthRepository.RoleEmployee
+                    && e.Status == "ACTIVE"
+                    && e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
+                .Select(e => new { e.EmployeeId, e.EmployeeCode, e.EmployeeName, e.WorkingDays, e.DateHired, e.ShiftId })
+                .ToListAsync(ct);
+
+            var recordedKeys = storedEntities
+                .Select(a => (a.EmployeeId, a.AttendanceDate))
+                .ToHashSet();
+
+            foreach (var emp in activeEmployees)
+            {
+                ShiftEntity? shift = shifts.ForOrNull(emp.ShiftId);
+                int scheduledMinutes = shift is not null ? ShiftTimes.Of(shift).WorkingMinutes : 480;
+
+                foreach (DateOnly day in AttendanceUnconfirmedHelper.GetScheduledWorkingDays(
+                    period.Start, period.End, emp.WorkingDays, emp.DateHired, holidays))
+                {
+                    if (recordedKeys.Contains((emp.EmployeeId, day)))
+                    {
+                        continue;
+                    }
+
+                    combined.Add(new AttendanceRecord(
+                        EmployeeId: emp.EmployeeCode,
+                        Initials: EmployeeDirectoryService.ComputeInitials(emp.EmployeeName),
+                        EmployeeName: emp.EmployeeName,
+                        Role: "Staff",
+                        Company: companyName,
+                        Date: day.ToDateTime(TimeOnly.MinValue),
+                        AmIn: null,
+                        AmOut: null,
+                        PmIn: null,
+                        PmOut: null,
+                        OvertimeMinutes: 0,
+                        LateMinutes: 0,
+                        WorkedHours: 0,
+                        Location: "Unconfirmed working day",
+                        Status: "Unconfirmed",
+                        Source: "Unconfirmed",
+                        UndertimeMinutes: 0,
+                        Remarks: string.Empty,
+                        DaysWorked: 0m,
+                        NightMinutes: 0,
+                        ScheduledMinutes: scheduledMinutes,
+                        OtIn: null,
+                        OtOut: null,
+                        IsProjected: false,
+                        IsVirtualUnconfirmed: true,
+                        ReconciledFromProjected: false,
+                        AttendanceId: null,
+                        DbEmployeeId: emp.EmployeeId));
+                }
+            }
+        }
+
+        string q = (search ?? string.Empty).Trim();
+        string sf = (statusFilter ?? string.Empty).Trim();
+
+        IEnumerable<AttendanceRecord> filtered = combined;
+        if (!string.IsNullOrEmpty(q))
+        {
+            filtered = filtered.Where(r =>
+                r.EmployeeName.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || r.EmployeeId.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || r.Location.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || r.Status.Contains(q, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrEmpty(sf) && !sf.Equals("All", StringComparison.OrdinalIgnoreCase))
+        {
+            filtered = sf.ToLowerInvariant() switch
+            {
+                "projected" => filtered.Where(r => r.IsProjected),
+                "actual" => filtered.Where(r => !r.IsProjected && !r.IsVirtualUnconfirmed),
+                "unconfirmed" => filtered.Where(r => r.IsUnconfirmed),
+                _ => filtered.Where(r => r.Status.Equals(sf, StringComparison.OrdinalIgnoreCase))
+            };
+        }
+
+        List<AttendanceRecord> ordered = filtered
+            .OrderByDescending(r => r.Date)
+            .ThenBy(r => r.EmployeeName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return ServiceResult<IReadOnlyList<AttendanceRecord>>.Ok(ordered, auth);
+    }
+
+    public Task<ServiceResult<AdjustAttendanceResult>> AdjustDailyAttendanceAsync(
+        string? sessionToken,
+        long companyId,
+        AdjustAttendanceRequest request,
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => AdjustDailyAttendanceCoreAsync(sessionToken, companyId, request, requireRemarks: true, ct));
+
+    public async Task<ServiceResult<bool>> AdjustAsync(
+        string? sessionToken,
+        long companyId,
+        AdjustAttendanceRequest request,
+        CancellationToken ct = default)
+    {
+        var result = await ConcurrentWrite.RunAsync(() =>
+            AdjustDailyAttendanceCoreAsync(sessionToken, companyId, request, requireRemarks: false, ct));
+        if (result.IsSuccess)
+        {
+            return ServiceResult<bool>.Ok(true, result.Authorization);
+        }
+
+        // Preserve Conflict error code for legacy callers when an APPROVED cutoff was not confirmed.
+        ServiceErrorCode code = result.ErrorCode == ServiceErrorCode.ApprovedCutoffConfirmationRequired && !request.ConfirmReopenApproved
+            ? ServiceErrorCode.Conflict
+            : result.ErrorCode;
+        return ServiceResult<bool>.Fail(code, result.Message, result.Authorization);
+    }
+
+    private async Task<ServiceResult<AdjustAttendanceResult>> AdjustDailyAttendanceCoreAsync(
+        string? sessionToken,
+        long companyId,
+        AdjustAttendanceRequest request,
+        bool requireRemarks,
+        CancellationToken ct)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<AdjustAttendanceResult>.FromAuthorizationFailure(auth);
+        }
+
+        string? remarks = string.IsNullOrWhiteSpace(request.Remarks) ? null : request.Remarks.Trim();
+        if (requireRemarks && string.IsNullOrWhiteSpace(remarks))
+        {
+            return ServiceResult<AdjustAttendanceResult>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Remarks / reason for the adjustment is required.",
+                auth);
+        }
+
+        if (remarks?.Length > 250)
+        {
+            return ServiceResult<AdjustAttendanceResult>.Fail(
+                ServiceErrorCode.ValidationError,
+                "The reason must be 250 characters or fewer.",
+                auth);
+        }
+
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+
+        string code = (request.EmployeeCode ?? string.Empty).Trim().ToLowerInvariant();
+        EmployeeEntity? employee = await db.Employees
+            .Include(e => e.EmployeeCompanies)
+            .FirstOrDefaultAsync(e => e.EmployeeCode.ToLower() == code
+                && e.Role == AuthRepository.RoleEmployee
+                && e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId), ct);
+
+        if (employee is null)
+        {
+            return ServiceResult<AdjustAttendanceResult>.Fail(
+                ServiceErrorCode.NotFound,
+                "Employee was not found in the active company.",
+                auth);
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        var lockCheck = await CheckAndHandlePayrollLocksAsync(
+            db, companyId, [request.Date], request.ConfirmReopenApproved, auth.Actor.EmployeeId, now,
+            $"Manual attendance adjustment for {employee.EmployeeCode} on {request.Date:yyyy-MM-dd}", ct);
+        if (!lockCheck.IsSuccess)
+        {
+            return ServiceResult<AdjustAttendanceResult>.Fail(lockCheck.ErrorCode, lockCheck.Message, auth);
+        }
+
+        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        ShiftTimes shift = ShiftTimes.Of((await CompanyShifts.LoadAsync(db, companyId, ct)).For(employee.ShiftId));
+        PunchMetrics metrics = PunchMetrics.Compute(
+            request.AmIn, request.AmOut, request.PmIn, request.PmOut, request.OtIn, request.OtOut,
+            shift, PaySchedule.SettingsFor(request.Date, history));
+
+        if (metrics == PunchMetrics.Unconfirmed)
+        {
+            return ServiceResult<AdjustAttendanceResult>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Each clock-in needs a clock-out after it. Enter valid AM/PM or OT punch pairs, or leave all blank for absent.",
+                auth);
+        }
+
+        AttendanceEntity? row = await db.AttendanceRecords
+            .Include(a => a.Employee)
+            .Include(a => a.Company)
+            .FirstOrDefaultAsync(
+                a => a.CompanyId == companyId && a.EmployeeId == employee.EmployeeId && a.AttendanceDate == request.Date,
+                ct);
+
+        bool isNew = row is null;
+        string? before = row is null ? null : Describe(row);
+        bool wasProjected = row?.IsProjected == true;
+
+        if (row is null)
+        {
+            row = new AttendanceEntity
+            {
+                EmployeeId = employee.EmployeeId,
+                CompanyId = companyId,
+                AttendanceDate = request.Date,
+                CreatedAt = now
+            };
+            db.AttendanceRecords.Add(row);
+        }
+
+        metrics.ApplyTo(row);
+        row.ScheduledMinutes = shift.WorkingMinutes;
+        row.AmIn = request.AmIn;
+        row.AmOut = request.AmOut;
+        row.PmIn = request.PmIn;
+        row.PmOut = request.PmOut;
+        row.OtIn = request.OtIn;
+        row.OtOut = request.OtOut;
+        row.IsProjected = false;
+        if (wasProjected)
+        {
+            row.ReconciledFromProjected = true;
+        }
+        row.Remarks = remarks ?? row.Remarks;
+        row.RecordedBy = auth.Actor.EmployeeId;
+        row.UpdatedAt = now;
+
+        await db.SaveChangesAsync(ct);
+
+        db.AuditLogs.Add(new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = companyId,
+            Module = AuditModuleAttendance,
+            Action = isNew ? "CREATE" : "UPDATE",
+            TableName = "attendance",
+            RecordId = row.AttendanceId,
+            OldValues = before,
+            NewValues = Describe(row),
+            CreatedAt = now
+        });
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        if (row.Company is null)
+        {
+            row.Company = await db.Companies.AsNoTracking().FirstAsync(c => c.CompanyId == companyId, ct);
+        }
+        row.Employee = employee;
+
+        return ServiceResult<AdjustAttendanceResult>.Ok(
+            new AdjustAttendanceResult(MapAttendanceRecord(row), lockCheck.Data ?? []),
+            auth);
+    }
+
+    public Task<ServiceResult<ProjectedUpdateSummary>> SetProjectedAttendanceAsync(
+        string? sessionToken,
+        long companyId,
+        SetProjectedAttendanceRequest request,
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => SetProjectedAttendanceCoreAsync(sessionToken, companyId, request, ct));
+
+    private async Task<ServiceResult<ProjectedUpdateSummary>> SetProjectedAttendanceCoreAsync(
+        string? sessionToken,
+        long companyId,
+        SetProjectedAttendanceRequest request,
+        CancellationToken ct)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<ProjectedUpdateSummary>.FromAuthorizationFailure(auth);
+        }
+
+        string status = (request.ProjectedStatus ?? string.Empty).Trim().ToUpperInvariant();
+        if (status is not ("PRESENT" or "HALF_DAY" or "ABSENT"))
+        {
+            return ServiceResult<ProjectedUpdateSummary>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Projected attendance status must be PRESENT, HALF_DAY, or ABSENT.",
+                auth);
+        }
+
+        if (request.EmployeeIds.Count == 0 || request.Dates.Count == 0)
+        {
+            return ServiceResult<ProjectedUpdateSummary>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Select at least one employee and one date for projected attendance.",
+                auth);
+        }
+
+        string? remarks = string.IsNullOrWhiteSpace(request.Remarks) ? null : request.Remarks.Trim();
+        if (remarks?.Length > 250)
+        {
+            return ServiceResult<ProjectedUpdateSummary>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Remarks must be 250 characters or fewer.",
+                auth);
+        }
+
+        DateOnly todayLocal = DateOnly.FromDateTime(_timeProvider.GetLocalNow().DateTime);
+        List<DateOnly> distinctDates = request.Dates.Distinct().Order().ToList();
+        if (distinctDates.Any(d => d < todayLocal))
+        {
+            return ServiceResult<ProjectedUpdateSummary>.Fail(
+                ServiceErrorCode.ValidationError,
+                $"Projected attendance can only be declared for today ({todayLocal:yyyy-MM-dd}) or future working days.",
+                auth);
+        }
+
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+
+        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        CompanyShifts shifts = await CompanyShifts.LoadAsync(db, companyId, ct);
+        PayrollPeriod period = PaySchedule.ForDate(request.PeriodStart, history);
+
+        if (distinctDates.Any(d => d < period.Start || d > period.End))
+        {
+            return ServiceResult<ProjectedUpdateSummary>.Fail(
+                ServiceErrorCode.ValidationError,
+                $"All projected dates must fall within the selected cutoff ({period.Label}).",
+                auth);
+        }
+
+        List<long> distinctEmpIds = request.EmployeeIds.Distinct().ToList();
+        List<EmployeeEntity> employees = await db.Employees
+            .AsNoTracking()
+            .Where(e => distinctEmpIds.Contains(e.EmployeeId)
+                && e.Role == AuthRepository.RoleEmployee
+                && e.Status == "ACTIVE"
+                && e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
+            .ToListAsync(ct);
+
+        if (employees.Count == 0)
+        {
+            return ServiceResult<ProjectedUpdateSummary>.Fail(
+                ServiceErrorCode.ValidationError,
+                "No active regular employees in the active company matched the selection.",
+                auth);
+        }
+
+        HashSet<DateOnly> holidays = (await db.Holidays
+            .AsNoTracking()
+            .Where(h => h.CompanyId == companyId && distinctDates.Contains(h.HolidayDate))
+            .Select(h => h.HolidayDate)
+            .ToListAsync(ct))
+            .ToHashSet();
+
+        List<AttendanceEntity> existingRows = await db.AttendanceRecords
+            .Where(a => a.CompanyId == companyId
+                && distinctEmpIds.Contains(a.EmployeeId)
+                && distinctDates.Contains(a.AttendanceDate))
+            .ToListAsync(ct);
+        var existingByKey = existingRows.ToDictionary(a => (a.EmployeeId, a.AttendanceDate));
+
+        decimal daysWorked = status switch
+        {
+            "PRESENT" => 1.0m,
+            "HALF_DAY" => 0.5m,
+            _ => 0.0m
+        };
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        int updatedCount = 0;
+        int skippedNonWorking = 0;
+        int skippedActual = 0;
+        var datesToWrite = new HashSet<DateOnly>();
+        var pendingOps = new List<(EmployeeEntity Emp, DateOnly Date, AttendanceEntity? Existing)>();
+
+        foreach (EmployeeEntity emp in employees)
+        {
+            foreach (DateOnly date in distinctDates)
+            {
+                if (date < emp.DateHired
+                    || AttendanceUnconfirmedHelper.IsRestDay(emp.WorkingDays, date)
+                    || holidays.Contains(date))
+                {
+                    skippedNonWorking++;
+                    continue;
+                }
+
+                existingByKey.TryGetValue((emp.EmployeeId, date), out AttendanceEntity? existing);
+                if (existing is not null && !existing.IsProjected)
+                {
+                    skippedActual++;
+                    continue;
+                }
+
+                pendingOps.Add((emp, date, existing));
+                datesToWrite.Add(date);
+            }
+        }
+
+        IReadOnlyList<string> reopenedPeriods = [];
+        if (pendingOps.Count > 0)
+        {
+            var lockCheck = await CheckAndHandlePayrollLocksAsync(
+                db, companyId, datesToWrite.ToList(), request.ConfirmReopenApproved, auth.Actor.EmployeeId, now,
+                $"Projected attendance ({status}) declared", ct);
+            if (!lockCheck.IsSuccess)
+            {
+                return ServiceResult<ProjectedUpdateSummary>.Fail(lockCheck.ErrorCode, lockCheck.Message, auth);
+            }
+            reopenedPeriods = lockCheck.Data ?? [];
+
+            foreach (var (emp, date, existing) in pendingOps)
+            {
+                ShiftTimes shift = ShiftTimes.Of(shifts.For(emp.ShiftId));
+                AttendanceEntity target = existing ?? new AttendanceEntity
+                {
+                    EmployeeId = emp.EmployeeId,
+                    CompanyId = companyId,
+                    AttendanceDate = date,
+                    CreatedAt = now
+                };
+                if (existing is null)
+                {
+                    db.AttendanceRecords.Add(target);
+                }
+
+                target.AttendanceStatus = status;
+                target.IsProjected = true;
+                target.ReconciledFromProjected = false;
+                target.DaysWorked = daysWorked;
+                target.ScheduledMinutes = shift.WorkingMinutes;
+                target.LateMinutes = 0;
+                target.OvertimeHours = 0m;
+                target.UndertimeHours = 0m;
+                target.NightMinutes = 0;
+                target.AmIn = null;
+                target.AmOut = null;
+                target.PmIn = null;
+                target.PmOut = null;
+                target.OtIn = null;
+                target.OtOut = null;
+                target.Remarks = remarks ?? "Projected Attendance";
+                target.RecordedBy = auth.Actor.EmployeeId;
+                target.UpdatedAt = now;
+                updatedCount++;
+            }
+
+            db.AuditLogs.Add(new AuditLogEntity
+            {
+                EmployeeId = auth.Actor.EmployeeId,
+                CompanyId = companyId,
+                Module = AuditModuleAttendance,
+                Action = "SET_PROJECTED",
+                TableName = "attendance",
+                RecordId = null,
+                NewValues = JsonSerializer.Serialize(new
+                {
+                    period = period.Label,
+                    status,
+                    updated_count = updatedCount,
+                    skipped_non_working = skippedNonWorking,
+                    skipped_actual = skippedActual,
+                    reopened_periods = reopenedPeriods
+                }),
+                CreatedAt = now
+            });
+
+            await db.SaveChangesAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
+        return ServiceResult<ProjectedUpdateSummary>.Ok(
+            new ProjectedUpdateSummary(updatedCount, skippedNonWorking, skippedActual, reopenedPeriods),
+            auth);
+    }
+
+    public Task<ServiceResult<ProjectedUpdateSummary>> RemoveProjectedAttendanceAsync(
+        string? sessionToken,
+        long companyId,
+        RemoveProjectedAttendanceRequest request,
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => RemoveProjectedAttendanceCoreAsync(sessionToken, companyId, request, ct));
+
+    private async Task<ServiceResult<ProjectedUpdateSummary>> RemoveProjectedAttendanceCoreAsync(
+        string? sessionToken,
+        long companyId,
+        RemoveProjectedAttendanceRequest request,
+        CancellationToken ct)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<ProjectedUpdateSummary>.FromAuthorizationFailure(auth);
+        }
+
+        if (request.EmployeeIds.Count == 0 || request.Dates.Count == 0)
+        {
+            return ServiceResult<ProjectedUpdateSummary>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Select at least one employee and one date to remove projected attendance.",
+                auth);
+        }
+
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+
+        List<long> empIds = request.EmployeeIds.Distinct().ToList();
+        List<DateOnly> dates = request.Dates.Distinct().ToList();
+
+        List<AttendanceEntity> existing = await db.AttendanceRecords
+            .Where(a => a.CompanyId == companyId && empIds.Contains(a.EmployeeId) && dates.Contains(a.AttendanceDate))
+            .ToListAsync(ct);
+
+        List<AttendanceEntity> projectedRows = existing.Where(a => a.IsProjected).ToList();
+        int skippedActual = existing.Count - projectedRows.Count;
+
+        IReadOnlyList<string> reopenedPeriods = [];
+        if (projectedRows.Count > 0)
+        {
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            var lockCheck = await CheckAndHandlePayrollLocksAsync(
+                db, companyId, projectedRows.Select(p => p.AttendanceDate).Distinct().ToList(),
+                request.ConfirmReopenApproved, auth.Actor.EmployeeId, now,
+                "Projected attendance removed", ct);
+            if (!lockCheck.IsSuccess)
+            {
+                return ServiceResult<ProjectedUpdateSummary>.Fail(lockCheck.ErrorCode, lockCheck.Message, auth);
+            }
+            reopenedPeriods = lockCheck.Data ?? [];
+
+            db.AttendanceRecords.RemoveRange(projectedRows);
+            db.AuditLogs.Add(new AuditLogEntity
+            {
+                EmployeeId = auth.Actor.EmployeeId,
+                CompanyId = companyId,
+                Module = AuditModuleAttendance,
+                Action = "REMOVE_PROJECTED",
+                TableName = "attendance",
+                RecordId = null,
+                NewValues = JsonSerializer.Serialize(new
+                {
+                    removed_count = projectedRows.Count,
+                    skipped_actual = skippedActual,
+                    reopened_periods = reopenedPeriods
+                }),
+                CreatedAt = now
+            });
+
+            await db.SaveChangesAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
+        return ServiceResult<ProjectedUpdateSummary>.Ok(
+            new ProjectedUpdateSummary(projectedRows.Count, 0, skippedActual, reopenedPeriods),
+            auth);
+    }
+
+    public async Task<ServiceResult<AttendancePeriodSummaryDto>> GetAttendanceSummaryAsync(
+        string? sessionToken,
+        long companyId,
+        DateOnly periodStart,
+        bool isActiveCompanyContext = false,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            isActiveCompanyContext: isActiveCompanyContext,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<AttendancePeriodSummaryDto>.FromAuthorizationFailure(auth);
+        }
+
+        await using var db = _contextFactory();
+        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        PayrollPeriod period = PaySchedule.ForDate(periodStart, history);
+
+        HashSet<DateOnly> holidays = (await db.Holidays
+            .AsNoTracking()
+            .Where(h => h.CompanyId == companyId && h.HolidayDate >= period.Start && h.HolidayDate <= period.End)
+            .Select(h => h.HolidayDate)
+            .ToListAsync(ct))
+            .ToHashSet();
+
+        var activeEmployees = await db.Employees
+            .AsNoTracking()
+            .Where(e => e.Role == AuthRepository.RoleEmployee
+                && e.Status == "ACTIVE"
+                && e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
+            .Select(e => new { e.EmployeeId, e.EmployeeCode, e.EmployeeName, e.WorkingDays, e.DateHired, IsActive = true })
+            .ToListAsync(ct);
+
+        List<AttendanceEntity> recorded = await db.AttendanceRecords
+            .AsNoTracking()
+            .Include(a => a.Employee)
+            .Where(a => a.CompanyId == companyId
+                && a.Employee.Role == AuthRepository.RoleEmployee
+                && a.AttendanceDate >= period.Start
+                && a.AttendanceDate <= period.End)
+            .ToListAsync(ct);
+
+        var activeIds = activeEmployees.Select(e => e.EmployeeId).ToHashSet();
+        var inactiveWithRecords = recorded
+            .Where(a => !activeIds.Contains(a.EmployeeId))
+            .Select(a => a.Employee)
+            .DistinctBy(e => e.EmployeeId)
+            .Select(e => new { e.EmployeeId, e.EmployeeCode, e.EmployeeName, e.WorkingDays, e.DateHired, IsActive = false })
+            .ToList();
+
+        var allPeople = activeEmployees.Concat(inactiveWithRecords)
+            .OrderBy(e => e.EmployeeName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var recordsByEmp = recorded.GroupBy(a => a.EmployeeId).ToDictionary(g => g.Key, g => g.ToList());
+        var rows = new List<AttendanceEmployeeSummaryRow>(allPeople.Count);
+        int totalUnconfirmed = 0;
+
+        foreach (var emp in allPeople)
+        {
+            List<AttendanceEntity> empDays = recordsByEmp.GetValueOrDefault(emp.EmployeeId, []);
+            HashSet<DateOnly> recordedDates = empDays.Select(d => d.AttendanceDate).ToHashSet();
+
+            int scheduledWorkingDays = 0;
+            int virtualUnconfirmed = 0;
+            if (emp.IsActive)
+            {
+                List<DateOnly> workingDays = AttendanceUnconfirmedHelper.GetScheduledWorkingDays(
+                    period.Start, period.End, emp.WorkingDays, emp.DateHired, holidays);
+                scheduledWorkingDays = workingDays.Count;
+                virtualUnconfirmed = workingDays.Count(d => !recordedDates.Contains(d));
+            }
+
+            int explicitUnconfirmed = empDays.Count(d =>
+                string.Equals(d.AttendanceStatus, PunchMetrics.Unconfirmed.Status, StringComparison.OrdinalIgnoreCase));
+            int empUnconfirmed = virtualUnconfirmed + explicitUnconfirmed;
+            totalUnconfirmed += empUnconfirmed;
+
+            decimal actualWorked = empDays.Where(d => !d.IsProjected).Sum(d => d.DaysWorked);
+            decimal projectedWorked = empDays.Where(d => d.IsProjected).Sum(d => d.DaysWorked);
+            int absentDays = empDays.Count(d => string.Equals(d.AttendanceStatus, "ABSENT", StringComparison.OrdinalIgnoreCase));
+            int lateMinutes = empDays.Sum(d => d.LateMinutes);
+            decimal undertimeHours = empDays.Sum(d => d.UndertimeHours);
+            decimal overtimeHours = empDays.Sum(d => d.OvertimeHours);
+
+            rows.Add(new AttendanceEmployeeSummaryRow(
+                emp.EmployeeId,
+                emp.EmployeeCode,
+                emp.EmployeeName,
+                scheduledWorkingDays,
+                actualWorked,
+                projectedWorked,
+                absentDays,
+                lateMinutes,
+                undertimeHours,
+                overtimeHours,
+                empUnconfirmed));
+        }
+
+        return ServiceResult<AttendancePeriodSummaryDto>.Ok(
+            new AttendancePeriodSummaryDto(period.Start, period.End, period.Label, totalUnconfirmed, rows),
+            auth);
+    }
+
+    // =========================================================================
+    // 3. Retained Uploaded Files & Original Download
+    // =========================================================================
+
+    public async Task<ServiceResult<IReadOnlyList<UploadedAttendanceFileDto>>> ListUploadedFilesAsync(
+        string? sessionToken,
+        long companyId,
+        DateOnly? periodStart = null,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<IReadOnlyList<UploadedAttendanceFileDto>>.FromAuthorizationFailure(auth);
+        }
+
+        await using var db = _contextFactory();
+        IQueryable<AttendanceFileEntity> query = db.AttendanceFiles
+            .AsNoTracking()
+            .Include(f => f.PayrollPeriod)
+            .Include(f => f.UploadedByEmployee)
+            .Where(f => f.CompanyId == companyId);
+
+        if (periodStart.HasValue)
+        {
+            query = query.Where(f => f.PayrollPeriod.StartDate == periodStart.Value);
+        }
+
+        List<AttendanceFileEntity> files = (await query
+            .OrderByDescending(f => f.AttendanceFileId)
+            .ToListAsync(ct))
+            .OrderByDescending(f => f.UploadedAt)
+            .ToList();
+
+        IReadOnlyList<UploadedAttendanceFileDto> list = files.Select(f =>
+        {
+            var p = new PayrollPeriod(f.PayrollPeriod.StartDate, f.PayrollPeriod.EndDate, f.PayrollPeriod.PayDate, f.PayrollPeriod.Cutoff);
+            return new UploadedAttendanceFileDto(
+                f.AttendanceFileId,
+                f.FileName,
+                p.Label,
+                p.Start,
+                p.End,
+                f.UploadedAt,
+                f.UploadedByEmployee?.EmployeeName,
+                f.OriginalSizeBytes,
+                f.StoredSizeBytes,
+                f.Compression,
+                f.Status,
+                f.DuplicateOverride,
+                f.ExtractedRowCount,
+                f.CommittedRowCount,
+                !string.IsNullOrWhiteSpace(f.StorageBucket) && !string.IsNullOrWhiteSpace(f.StoragePath));
+        }).ToList();
+
+        return ServiceResult<IReadOnlyList<UploadedAttendanceFileDto>>.Ok(list, auth);
+    }
+
+    public async Task<ServiceResult<bool>> DownloadOriginalFileAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        string destinationPath,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<bool>.FromAuthorizationFailure(auth);
+        }
+
+        if (string.IsNullOrWhiteSpace(destinationPath))
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorCode.ValidationError, "Destination path is required.", auth);
+        }
+
+        await using var db = _contextFactory();
+        AttendanceFileEntity? file = await db.AttendanceFiles
+            .AsNoTracking()
+            .FirstOrDefaultAsync(f => f.AttendanceFileId == attendanceFileId && f.CompanyId == companyId, ct);
+
+        if (file is null)
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorCode.NotFound, "Uploaded attendance file not found.", auth);
+        }
+
+        if (string.IsNullOrWhiteSpace(file.StorageBucket) || string.IsNullOrWhiteSpace(file.StoragePath))
+        {
+            return ServiceResult<bool>.Fail(
+                ServiceErrorCode.NotFound,
+                "This legacy attendance import does not have a retained file in storage.",
+                auth);
+        }
+
+        ServiceResult<byte[]> download = await _storageClient.DownloadAndDecompressAsync(
+            file.StorageBucket,
+            file.StoragePath,
+            file.Compression,
+            ct);
+
+        if (!download.IsSuccess || download.Data is null)
+        {
+            return ServiceResult<bool>.Fail(download.ErrorCode, download.Message, auth);
+        }
+
+        string? dir = Path.GetDirectoryName(destinationPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+        await File.WriteAllBytesAsync(destinationPath, download.Data, ct);
+
+        db.AuditLogs.Add(new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = companyId,
+            Module = AuditModuleAttendance,
+            Action = "DOWNLOAD_FILE",
+            TableName = "attendance_files",
+            RecordId = file.AttendanceFileId,
+            NewValues = JsonSerializer.Serialize(new { file_name = file.FileName, storage_path = file.StoragePath }),
+            CreatedAt = _timeProvider.GetUtcNow()
+        });
+        await db.SaveChangesAsync(ct);
+
+        return ServiceResult<bool>.Ok(true, auth);
+    }
+
+    // =========================================================================
+    // 4. Post-Distribution Attendance Adjustments (payroll_adjustments + 1:1 detail)
+    // =========================================================================
+
+    public async Task<ServiceResult<AttendanceAdjustmentPreviewDto>> PreviewPostDistributionAdjustmentAsync(
+        string? sessionToken,
+        long companyId,
+        CreatePostDistributionAdjustmentRequest request,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<AttendanceAdjustmentPreviewDto>.FromAuthorizationFailure(auth);
+        }
+
+        await using var db = _contextFactory();
+        var calc = await EvaluateAdjustmentDeltaAsync(db, companyId, request, ct);
+        if (!calc.IsSuccess || calc.Data is null)
+        {
+            return ServiceResult<AttendanceAdjustmentPreviewDto>.Fail(calc.ErrorCode, calc.Message, auth);
+        }
+
+        AdjustmentCalculation c = calc.Data;
+        return ServiceResult<AttendanceAdjustmentPreviewDto>.Ok(
+            new AttendanceAdjustmentPreviewDto(
+                c.SourceAttendance?.AttendanceId,
+                c.OriginalDaysWorked,
+                c.OriginalOvertimeHours,
+                c.OriginalUndertimeHours,
+                c.OriginalLateMinutes,
+                c.OriginalNightMinutes,
+                c.DailyRate,
+                c.ScheduledMinutes,
+                c.PayDelta),
+            auth);
+    }
+
+    public Task<ServiceResult<AttendanceAdjustmentDto>> CreatePostDistributionAdjustmentAsync(
+        string? sessionToken,
+        long companyId,
+        CreatePostDistributionAdjustmentRequest request,
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => CreatePostDistributionAdjustmentCoreAsync(sessionToken, companyId, request, ct));
+
+    private async Task<ServiceResult<AttendanceAdjustmentDto>> CreatePostDistributionAdjustmentCoreAsync(
+        string? sessionToken,
+        long companyId,
+        CreatePostDistributionAdjustmentRequest request,
+        CancellationToken ct)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<AttendanceAdjustmentDto>.FromAuthorizationFailure(auth);
+        }
+
+        string reason = (request.Reason ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            return ServiceResult<AttendanceAdjustmentDto>.Fail(ServiceErrorCode.ValidationError, "Adjustment reason is required.", auth);
+        }
+        if (reason.Length > 250)
+        {
+            return ServiceResult<AttendanceAdjustmentDto>.Fail(ServiceErrorCode.ValidationError, "Reason must be 250 characters or fewer.", auth);
+        }
+
+        if (request.CorrectedDaysWorked is < 0m or > 1m
+            || request.CorrectedOvertimeHours < 0m
+            || request.CorrectedUndertimeHours < 0m
+            || request.CorrectedLateMinutes < 0
+            || request.CorrectedNightMinutes < 0)
+        {
+            return ServiceResult<AttendanceAdjustmentDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Corrected attendance metrics cannot be negative, and days worked must be between 0 and 1.",
+                auth);
+        }
+
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+
+        var calcResult = await EvaluateAdjustmentDeltaAsync(db, companyId, request, ct);
+        if (!calcResult.IsSuccess || calcResult.Data is null)
+        {
+            return ServiceResult<AttendanceAdjustmentDto>.Fail(calcResult.ErrorCode, calcResult.Message, auth);
+        }
+
+        AdjustmentCalculation calc = calcResult.Data;
+        if (calc.PayDelta == 0m)
+        {
+            return ServiceResult<AttendanceAdjustmentDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                "The corrected metrics produce a zero pay difference. No adjustment was created.",
+                auth);
+        }
+
+        bool duplicatePending = await db.PayrollAdjustments
+            .AnyAsync(a => a.EmployeeId == request.EmployeeId
+                && a.AdjustmentType == "ATTENDANCE"
+                && a.Status == "PENDING"
+                && a.OriginPayrollDetail.Payroll.CompanyId == companyId
+                && a.AttendanceDetail != null
+                && a.AttendanceDetail.AttendanceDate == request.AttendanceDate, ct);
+
+        if (duplicatePending)
+        {
+            return ServiceResult<AttendanceAdjustmentDto>.Fail(
+                ServiceErrorCode.ValidationError,
+                $"A PENDING attendance adjustment already exists for {calc.Employee.EmployeeCode} on {request.AttendanceDate:yyyy-MM-dd}. Void it first before creating a replacement.",
+                auth);
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        var adjustment = new PayrollAdjustmentEntity
+        {
+            EmployeeId = request.EmployeeId,
+            OriginPayrollDetailId = calc.OriginDetail.PayrollDetailId,
+            AdjustmentType = "ATTENDANCE",
+            Amount = calc.PayDelta,
+            Reason = reason,
+            Status = "PENDING",
+            AppliedPayrollId = null,
+            CreatedBy = auth.Actor.EmployeeId,
+            CreatedAt = now,
+            UpdatedAt = now,
+            AttendanceDetail = new AttendanceAdjustmentDetailEntity
+            {
+                SourceAttendanceId = calc.SourceAttendance?.AttendanceId,
+                AttendanceDate = request.AttendanceDate,
+                OriginalDaysWorked = calc.OriginalDaysWorked,
+                CorrectedDaysWorked = request.CorrectedDaysWorked,
+                OriginalOvertimeHours = calc.OriginalOvertimeHours,
+                CorrectedOvertimeHours = request.CorrectedOvertimeHours,
+                OriginalUndertimeHours = calc.OriginalUndertimeHours,
+                CorrectedUndertimeHours = request.CorrectedUndertimeHours,
+                OriginalLateMinutes = calc.OriginalLateMinutes,
+                CorrectedLateMinutes = request.CorrectedLateMinutes,
+                OriginalNightMinutes = calc.OriginalNightMinutes,
+                CorrectedNightMinutes = request.CorrectedNightMinutes
+            }
+        };
+
+        db.PayrollAdjustments.Add(adjustment);
+        await db.SaveChangesAsync(ct);
+
+        db.AuditLogs.Add(new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = companyId,
+            Module = AuditModuleAttendance,
+            Action = "CREATE_ADJUSTMENT",
+            TableName = "payroll_adjustments",
+            RecordId = adjustment.AdjustmentId,
+            NewValues = JsonSerializer.Serialize(new
+            {
+                employee_code = calc.Employee.EmployeeCode,
+                attendance_date = request.AttendanceDate,
+                origin_payroll_detail_id = calc.OriginDetail.PayrollDetailId,
+                daily_rate_used = calc.DailyRate,
+                scheduled_minutes_used = calc.ScheduledMinutes,
+                pay_delta = calc.PayDelta,
+                reason
+            }),
+            CreatedAt = now
+        });
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        var period = new PayrollPeriod(
+            calc.Payroll.PayrollPeriod.StartDate,
+            calc.Payroll.PayrollPeriod.EndDate,
+            calc.Payroll.PayrollPeriod.PayDate,
+            calc.Payroll.PayrollPeriod.Cutoff);
+
+        return ServiceResult<AttendanceAdjustmentDto>.Ok(
+            new AttendanceAdjustmentDto(
+                adjustment.AdjustmentId,
+                calc.Employee.EmployeeId,
+                calc.Employee.EmployeeCode,
+                calc.Employee.EmployeeName,
+                calc.OriginDetail.PayrollDetailId,
+                period.Start,
+                period.End,
+                period.Label,
+                request.AttendanceDate,
+                calc.SourceAttendance?.AttendanceId,
+                calc.OriginalDaysWorked,
+                request.CorrectedDaysWorked,
+                calc.OriginalOvertimeHours,
+                request.CorrectedOvertimeHours,
+                calc.OriginalUndertimeHours,
+                request.CorrectedUndertimeHours,
+                calc.OriginalLateMinutes,
+                request.CorrectedLateMinutes,
+                calc.OriginalNightMinutes,
+                request.CorrectedNightMinutes,
+                calc.DailyRate,
+                calc.ScheduledMinutes,
+                adjustment.Amount,
+                adjustment.Status,
+                adjustment.Reason,
+                adjustment.AppliedPayrollId,
+                auth.Actor.FullName,
+                adjustment.CreatedAt,
+                null,
+                null,
+                null),
+            auth);
+    }
+
+    public async Task<ServiceResult<IReadOnlyList<AttendanceAdjustmentDto>>> ListAdjustmentsAsync(
+        string? sessionToken,
+        long companyId,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<IReadOnlyList<AttendanceAdjustmentDto>>.FromAuthorizationFailure(auth);
+        }
+
+        await using var db = _contextFactory();
+        List<PayrollAdjustmentEntity> items = (await db.PayrollAdjustments
+            .AsNoTracking()
+            .Include(a => a.Employee).ThenInclude(e => e.Salary)
+            .Include(a => a.OriginPayrollDetail).ThenInclude(d => d.Payroll).ThenInclude(p => p.PayrollPeriod)
+            .Include(a => a.CreatedByEmployee)
+            .Include(a => a.AttendanceDetail!).ThenInclude(ad => ad.VoidedByEmployee)
+            .Include(a => a.AttendanceDetail!).ThenInclude(ad => ad.SourceAttendance)
+            .Where(a => a.AdjustmentType == "ATTENDANCE"
+                && a.AttendanceDetail != null
+                && a.OriginPayrollDetail.Payroll.CompanyId == companyId)
+            .OrderByDescending(a => a.AdjustmentId)
+            .ToListAsync(ct))
+            .OrderByDescending(a => a.CreatedAt)
+            .ToList();
+
+        CompanyShifts shifts = await CompanyShifts.LoadAsync(db, companyId, ct);
+
+        IReadOnlyList<AttendanceAdjustmentDto> dtos = items.Select(a =>
+        {
+            AttendanceAdjustmentDetailEntity d = a.AttendanceDetail!;
+            PayrollPeriodEntity p = a.OriginPayrollDetail.Payroll.PayrollPeriod;
+            var period = new PayrollPeriod(p.StartDate, p.EndDate, p.PayDate, p.Cutoff);
+            decimal rate = a.OriginPayrollDetail.DailyRate ?? a.Employee.Salary?.BasicSalary ?? 0m;
+            int sched = d.SourceAttendance?.ScheduledMinutes
+                ?? (shifts.ForOrNull(a.Employee.ShiftId) is { } sh ? ShiftTimes.Of(sh).WorkingMinutes : 480);
+
+            return new AttendanceAdjustmentDto(
+                a.AdjustmentId,
+                a.EmployeeId,
+                a.Employee.EmployeeCode,
+                a.Employee.EmployeeName,
+                a.OriginPayrollDetailId,
+                period.Start,
+                period.End,
+                period.Label,
+                d.AttendanceDate,
+                d.SourceAttendanceId,
+                d.OriginalDaysWorked,
+                d.CorrectedDaysWorked,
+                d.OriginalOvertimeHours,
+                d.CorrectedOvertimeHours,
+                d.OriginalUndertimeHours,
+                d.CorrectedUndertimeHours,
+                d.OriginalLateMinutes,
+                d.CorrectedLateMinutes,
+                d.OriginalNightMinutes,
+                d.CorrectedNightMinutes,
+                rate,
+                sched,
+                a.Amount,
+                a.Status,
+                a.Reason,
+                a.AppliedPayrollId,
+                a.CreatedByEmployee?.EmployeeName,
+                a.CreatedAt,
+                d.VoidedByEmployee?.EmployeeName,
+                d.VoidedAt,
+                d.VoidReason);
+        }).ToList();
+
+        return ServiceResult<IReadOnlyList<AttendanceAdjustmentDto>>.Ok(dtos, auth);
+    }
+
+    public Task<ServiceResult<AttendanceAdjustmentDto>> VoidAdjustmentAsync(
+        string? sessionToken,
+        long companyId,
+        long adjustmentId,
+        string voidReason,
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => VoidAdjustmentCoreAsync(sessionToken, companyId, adjustmentId, voidReason, ct));
+
+    private async Task<ServiceResult<AttendanceAdjustmentDto>> VoidAdjustmentCoreAsync(
+        string? sessionToken,
+        long companyId,
+        long adjustmentId,
+        string voidReason,
+        CancellationToken ct)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<AttendanceAdjustmentDto>.FromAuthorizationFailure(auth);
+        }
+
+        string trimmedReason = (voidReason ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(trimmedReason))
+        {
+            return ServiceResult<AttendanceAdjustmentDto>.Fail(ServiceErrorCode.ValidationError, "A void reason is required.", auth);
+        }
+        if (trimmedReason.Length > 250)
+        {
+            return ServiceResult<AttendanceAdjustmentDto>.Fail(ServiceErrorCode.ValidationError, "Void reason must be 250 characters or fewer.", auth);
+        }
+
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+
+        PayrollAdjustmentEntity? adj = await db.PayrollAdjustments
+            .Include(a => a.Employee).ThenInclude(e => e.Salary)
+            .Include(a => a.OriginPayrollDetail).ThenInclude(d => d.Payroll).ThenInclude(p => p.PayrollPeriod)
+            .Include(a => a.CreatedByEmployee)
+            .Include(a => a.AttendanceDetail!).ThenInclude(ad => ad.SourceAttendance)
+            .FirstOrDefaultAsync(a => a.AdjustmentId == adjustmentId
+                && a.AdjustmentType == "ATTENDANCE"
+                && a.AttendanceDetail != null
+                && a.OriginPayrollDetail.Payroll.CompanyId == companyId, ct);
+
+        if (adj is null)
+        {
+            return ServiceResult<AttendanceAdjustmentDto>.Fail(ServiceErrorCode.NotFound, "Attendance adjustment not found.", auth);
+        }
+
+        if (adj.Status == "APPLIED")
+        {
+            return ServiceResult<AttendanceAdjustmentDto>.Fail(
+                ServiceErrorCode.Conflict,
+                "This adjustment has already been applied to a payroll and cannot be voided.",
+                auth);
+        }
+
+        if (adj.Status == "CANCELLED")
+        {
+            return ServiceResult<AttendanceAdjustmentDto>.Fail(
+                ServiceErrorCode.Conflict,
+                "This adjustment is already cancelled.",
+                auth);
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        adj.Status = "CANCELLED";
+        adj.UpdatedAt = now;
+        adj.AttendanceDetail!.VoidedBy = auth.Actor.EmployeeId;
+        adj.AttendanceDetail.VoidedAt = now;
+        adj.AttendanceDetail.VoidReason = trimmedReason;
+
+        db.AuditLogs.Add(new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = companyId,
+            Module = AuditModuleAttendance,
+            Action = "VOID_ADJUSTMENT",
+            TableName = "payroll_adjustments",
+            RecordId = adj.AdjustmentId,
+            OldValues = JsonSerializer.Serialize(new { status = "PENDING", amount = adj.Amount }),
+            NewValues = JsonSerializer.Serialize(new { status = "CANCELLED", void_reason = trimmedReason }),
+            CreatedAt = now
+        });
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        PayrollPeriodEntity p = adj.OriginPayrollDetail.Payroll.PayrollPeriod;
+        var period = new PayrollPeriod(p.StartDate, p.EndDate, p.PayDate, p.Cutoff);
+        AttendanceAdjustmentDetailEntity d = adj.AttendanceDetail;
+        decimal rate = adj.OriginPayrollDetail.DailyRate ?? adj.Employee.Salary?.BasicSalary ?? 0m;
+
+        return ServiceResult<AttendanceAdjustmentDto>.Ok(
+            new AttendanceAdjustmentDto(
+                adj.AdjustmentId,
+                adj.EmployeeId,
+                adj.Employee.EmployeeCode,
+                adj.Employee.EmployeeName,
+                adj.OriginPayrollDetailId,
+                period.Start,
+                period.End,
+                period.Label,
+                d.AttendanceDate,
+                d.SourceAttendanceId,
+                d.OriginalDaysWorked,
+                d.CorrectedDaysWorked,
+                d.OriginalOvertimeHours,
+                d.CorrectedOvertimeHours,
+                d.OriginalUndertimeHours,
+                d.CorrectedUndertimeHours,
+                d.OriginalLateMinutes,
+                d.CorrectedLateMinutes,
+                d.OriginalNightMinutes,
+                d.CorrectedNightMinutes,
+                rate,
+                d.SourceAttendance?.ScheduledMinutes ?? 480,
+                adj.Amount,
+                adj.Status,
+                adj.Reason,
+                adj.AppliedPayrollId,
+                adj.CreatedByEmployee?.EmployeeName,
+                adj.CreatedAt,
+                auth.Actor.FullName,
+                d.VoidedAt,
+                d.VoidReason),
+            auth);
+    }
+
+    // =========================================================================
+    // 5. Legacy Direct Import & Company Listing (Backwards Compatible)
+    // =========================================================================
 
     public Task<ServiceResult<AttendanceImportSummary>> ImportAsync(
         string? sessionToken,
@@ -105,7 +2414,6 @@ public sealed class AttendanceImportService : IAttendanceImportService
             Permission.ManageAttendance,
             targetCompanyId: companyId,
             ct: ct);
-
         if (!auth.IsAllowed || auth.Actor is null)
         {
             return ServiceResult<AttendanceImportSummary>.FromAuthorizationFailure(auth);
@@ -119,19 +2427,18 @@ public sealed class AttendanceImportService : IAttendanceImportService
         }
 
         string extension = Path.GetExtension(filePath).ToLowerInvariant();
-        if (extension is not ".xlsx" and not ".csv")
+        if (extension is not ".xlsx" and not ".xls" and not ".csv")
         {
             return ServiceResult<AttendanceImportSummary>.Fail(
                 ServiceErrorCode.ValidationError,
-                "Unsupported file format. Please upload an Excel (.xlsx) or CSV (.csv) attendance file.");
+                "Unsupported file format. Please upload an Excel (.xls, .xlsx) or CSV (.csv) attendance file.");
         }
 
-        List<ParsedRow> parsedRows;
+        byte[] rawBytes = await File.ReadAllBytesAsync(filePath, ct);
+        IReadOnlyList<ExtractedAttendanceRow> parsedRows;
         try
         {
-            parsedRows = extension == ".xlsx"
-                ? ParseXlsxRows(filePath)
-                : ParseCsvRows(filePath);
+            parsedRows = _parserDispatcher.Parse(Path.GetFileName(filePath), rawBytes);
         }
         catch (Exception ex)
         {
@@ -149,35 +2456,37 @@ public sealed class AttendanceImportService : IAttendanceImportService
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await using var db = _contextFactory();
-
-        // Serializable, so a shift or payroll that changes during the import cannot leave days computed the old way.
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+
         SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
         CompanyShifts shifts = await CompanyShifts.LoadAsync(db, companyId, ct);
         List<(DateOnly Start, DateOnly End)> locked = await PayrollPeriodStore.LockedRangesAsync(db, companyId, ct);
 
         long resolvedPeriodId = await ResolveOrCreatePayrollPeriodAsync(
-            db,
-            companyId,
-            history,
-            payrollPeriodId,
+            db, companyId, history, payrollPeriodId,
             parsedRows.FirstOrDefault(r => r.AttendanceDate.HasValue)?.AttendanceDate ?? DateOnly.FromDateTime(now.UtcDateTime),
-            now,
-            ct);
+            now, ct);
 
         var fileEntity = new AttendanceFileEntity
         {
             CompanyId = companyId,
             PayrollPeriodId = resolvedPeriodId,
             FileName = Path.GetFileName(filePath),
+            FileHash = Convert.ToHexString(SHA256.HashData(rawBytes)).ToLowerInvariant(),
+            OriginalSizeBytes = rawBytes.Length,
+            StoredSizeBytes = 0,
+            ContentType = SupabaseStorageClient.ResolveOriginalContentType(filePath),
+            Compression = "NONE",
+            ExtractedRowCount = parsedRows.Count,
             Status = "COMMITTED",
             UploadedBy = auth.Actor.EmployeeId,
-            UploadedAt = now
+            UploadedAt = now,
+            CommittedBy = auth.Actor.EmployeeId,
+            CommittedAt = now
         };
         db.AttendanceFiles.Add(fileEntity);
         await db.SaveChangesAsync(ct);
 
-        // Load all employees referenced by code in a single query.
         var distinctCodes = parsedRows
             .Where(r => !string.IsNullOrWhiteSpace(r.EmployeeCode))
             .Select(r => r.EmployeeCode!.Trim().ToLowerInvariant())
@@ -193,42 +2502,43 @@ public sealed class AttendanceImportService : IAttendanceImportService
         int importedCount = 0;
         var rowErrors = new List<AttendanceImportRowError>();
 
-        foreach (var parsed in parsedRows)
+        foreach (ExtractedAttendanceRow row in parsedRows)
         {
-            ParsedRow row = parsed;
             string codeRaw = (row.EmployeeCode ?? string.Empty).Trim();
             string codeKey = codeRaw.ToLowerInvariant();
-
-            string? errorReason = null;
+            string? errorReason = row.ParseError;
             EmployeeEntity? matched = null;
 
-            if (string.IsNullOrWhiteSpace(codeRaw))
+            if (errorReason is null)
             {
-                errorReason = "Missing employee_code.";
-            }
-            else if (!row.AttendanceDate.HasValue)
-            {
-                errorReason = "Missing or invalid attendance_date.";
-            }
-            else if (!employeesByCode.TryGetValue(codeKey, out matched))
-            {
-                errorReason = $"Unknown employee code '{codeRaw}'.";
-            }
-            else if (!string.Equals(matched.Role, AuthRepository.RoleEmployee, StringComparison.OrdinalIgnoreCase))
-            {
-                errorReason = $"Employee '{codeRaw}' is not a regular EMPLOYEE record.";
-            }
-            else if (!matched.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
-            {
-                errorReason = $"Employee '{codeRaw}' belongs to a different company.";
-            }
-            else if (!string.Equals(matched.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
-            {
-                errorReason = $"Employee '{codeRaw}' is {matched.Status} and cannot be imported.";
-            }
-            else if (LockedRange(locked, row.AttendanceDate.Value) is { } range)
-            {
-                errorReason = LockedMessage(range);
+                if (string.IsNullOrWhiteSpace(codeRaw))
+                {
+                    errorReason = "Missing employee_code.";
+                }
+                else if (!row.AttendanceDate.HasValue)
+                {
+                    errorReason = "Missing or invalid attendance_date.";
+                }
+                else if (!employeesByCode.TryGetValue(codeKey, out matched))
+                {
+                    errorReason = $"Unknown employee code '{codeRaw}'.";
+                }
+                else if (!string.Equals(matched.Role, AuthRepository.RoleEmployee, StringComparison.OrdinalIgnoreCase))
+                {
+                    errorReason = $"Employee '{codeRaw}' is not a regular EMPLOYEE record.";
+                }
+                else if (!matched.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
+                {
+                    errorReason = $"Employee '{codeRaw}' belongs to a different company.";
+                }
+                else if (!string.Equals(matched.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+                {
+                    errorReason = $"Employee '{codeRaw}' is {matched.Status} and cannot be imported.";
+                }
+                else if (LockedRange(locked, row.AttendanceDate.Value) is { } range)
+                {
+                    errorReason = LockedMessage(range);
+                }
             }
 
             if (errorReason is not null)
@@ -237,70 +2547,92 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 {
                     AttendanceFileId = fileEntity.AttendanceFileId,
                     RowNumber = row.RowNumber,
+                    SourceSheet = Truncate(row.SourceSheet, 40),
                     EmployeeCode = string.IsNullOrWhiteSpace(codeRaw) ? null : codeRaw,
+                    RawEmployeeName = Truncate(row.RawEmployeeName, 150),
                     AttendanceDate = row.AttendanceDate,
                     DaysWorked = row.DaysWorked,
                     OvertimeHours = row.OvertimeHours,
                     UndertimeHours = row.UndertimeHours,
                     MatchedEmployeeId = matched?.EmployeeId,
-                    Status = "ERROR",
-                    ErrorMessage = errorReason.Length <= 250 ? errorReason : errorReason[..250]
+                    Status = RowStatusError,
+                    ErrorMessage = Truncate(errorReason, 250),
+                    UpdatedBy = auth.Actor.EmployeeId,
+                    UpdatedAt = now
                 });
 
                 rowErrors.Add(new AttendanceImportRowError(row.RowNumber, codeRaw, errorReason));
                 continue;
             }
 
-            ShiftTimes shift = ShiftTimes.Of(shifts.For(matched!.ShiftId));
-            row = ApplyPunches(row, shift, history);
-
-            var importEntity = new AttendanceImportEntity
-            {
-                AttendanceFileId = fileEntity.AttendanceFileId,
-                RowNumber = row.RowNumber,
-                EmployeeCode = matched.EmployeeCode,
-                AttendanceDate = row.AttendanceDate,
-                DaysWorked = row.DaysWorked,
-                OvertimeHours = row.OvertimeHours,
-                UndertimeHours = row.UndertimeHours,
-                MatchedEmployeeId = matched.EmployeeId,
-                Status = "COMMITTED",
-                ErrorMessage = null
-            };
-            db.AttendanceImports.Add(importEntity);
-            await db.SaveChangesAsync(ct);
-
             DateOnly attDate = row.AttendanceDate!.Value;
-            AttendanceEntity? existing = await db.AttendanceRecords
-                .FirstOrDefaultAsync(a => a.EmployeeId == matched.EmployeeId && a.AttendanceDate == attDate, ct);
+            ShiftTimes shift = ShiftTimes.Of(shifts.For(matched!.ShiftId));
+            bool hasTimes = row.AmIn.HasValue || row.AmOut.HasValue || row.PmIn.HasValue || row.PmOut.HasValue
+                || row.OtIn.HasValue || row.OtOut.HasValue;
 
+            PunchMetrics metrics;
+            if (row.HasBadTime)
+            {
+                metrics = PunchMetrics.Unconfirmed;
+            }
+            else if (hasTimes)
+            {
+                metrics = PunchMetrics.Compute(
+                    row.AmIn, row.AmOut, row.PmIn, row.PmOut, row.OtIn, row.OtOut,
+                    shift, PaySchedule.SettingsFor(attDate, history));
+            }
+            else
+            {
+                decimal dw = row.DaysWorked ?? (row.RawStatus?.Equals("HALF_DAY", StringComparison.OrdinalIgnoreCase) == true ? 0.5m
+                    : row.RawStatus?.Equals("PRESENT", StringComparison.OrdinalIgnoreCase) == true ? 1m
+                    : 0m);
+                metrics = new PunchMetrics(
+                    NormalizeAttendanceStatus(row.RawStatus, dw),
+                    Math.Clamp(dw, 0m, 1m),
+                    Math.Max(0, row.LateMinutes ?? 0),
+                    (int)Math.Round(Math.Max(0m, row.UndertimeHours ?? 0m) * 60m),
+                    (int)Math.Round(Math.Max(0m, row.OvertimeHours ?? 0m) * 60m),
+                    0);
+            }
+
+            AttendanceEntity? existing = await db.AttendanceRecords
+                .FirstOrDefaultAsync(a => a.EmployeeId == matched.EmployeeId && a.CompanyId == companyId && a.AttendanceDate == attDate, ct);
+
+            bool wasProjected = existing?.IsProjected == true;
             if (existing is null)
             {
                 existing = new AttendanceEntity
                 {
                     EmployeeId = matched.EmployeeId,
+                    CompanyId = companyId,
                     AttendanceDate = attDate,
                     CreatedAt = now
                 };
                 db.AttendanceRecords.Add(existing);
             }
 
-            existing.CompanyId = companyId;
-            existing.AttendanceStatus = NormalizeAttendanceStatus(row.Status, row.DaysWorked);
-            existing.DaysWorked = Math.Clamp(row.DaysWorked, 0m, 1m);
-            existing.OvertimeHours = Math.Max(0m, row.OvertimeHours);
-            existing.UndertimeHours = Math.Max(0m, row.UndertimeHours);
-            existing.LateMinutes = Math.Max(0, row.LateMinutes);
-            existing.NightMinutes = row.NightMinutes;
+            metrics.ApplyTo(existing);
             existing.ScheduledMinutes = shift.WorkingMinutes;
-            (existing.AmIn, existing.AmOut, existing.PmIn, existing.PmOut) = (row.AmIn, row.AmOut, row.PmIn, row.PmOut);
-            existing.ImportId = importEntity.ImportId;
+            existing.AmIn = row.AmIn;
+            existing.AmOut = row.AmOut;
+            existing.PmIn = row.PmIn;
+            existing.PmOut = row.PmOut;
+            existing.OtIn = row.OtIn;
+            existing.OtOut = row.OtOut;
+            existing.IsProjected = false;
+            if (wasProjected)
+            {
+                existing.ReconciledFromProjected = true;
+            }
+            existing.AttendanceFileId = fileEntity.AttendanceFileId;
             existing.Remarks = row.Remarks;
             existing.RecordedBy = auth.Actor.EmployeeId;
             existing.UpdatedAt = now;
 
             importedCount++;
         }
+
+        fileEntity.CommittedRowCount = importedCount;
 
         db.AuditLogs.Add(new AuditLogEntity
         {
@@ -310,7 +2642,6 @@ public sealed class AttendanceImportService : IAttendanceImportService
             Action = "IMPORT",
             TableName = "attendance_files",
             RecordId = fileEntity.AttendanceFileId,
-            OldValues = null,
             NewValues = JsonSerializer.Serialize(new
             {
                 file_name = fileEntity.FileName,
@@ -331,87 +2662,6 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 rowErrors.Count,
                 rowErrors),
             auth);
-    }
-
-    public Task<ServiceResult<bool>> AdjustAsync(
-        string? sessionToken,
-        long companyId,
-        AdjustAttendanceRequest request,
-        CancellationToken ct = default) =>
-        ConcurrentWrite.RunAsync(() => AdjustCoreAsync(sessionToken, companyId, request, ct));
-
-    private async Task<ServiceResult<bool>> AdjustCoreAsync(
-        string? sessionToken,
-        long companyId,
-        AdjustAttendanceRequest request,
-        CancellationToken ct)
-    {
-        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
-            sessionToken,
-            Permission.ManageAttendance,
-            targetCompanyId: companyId,
-            ct: ct);
-        if (!auth.IsAllowed || auth.Actor is null)
-        {
-            return ServiceResult<bool>.FromAuthorizationFailure(auth);
-        }
-
-        string? remarks = string.IsNullOrWhiteSpace(request.Remarks) ? null : request.Remarks.Trim();
-        if (remarks?.Length > 250)
-        {
-            return ServiceResult<bool>.Fail(ServiceErrorCode.ValidationError, "The reason must be 250 characters or fewer.");
-        }
-
-        await using var db = _contextFactory();
-        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        string code = request.EmployeeCode.Trim().ToLower();
-        AttendanceEntity? row = await db.AttendanceRecords.Include(a => a.Employee).FirstOrDefaultAsync(
-            a => a.CompanyId == companyId && a.AttendanceDate == request.Date && a.Employee.EmployeeCode.ToLower() == code,
-            ct);
-        if (row is null)
-        {
-            return ServiceResult<bool>.Fail(ServiceErrorCode.NotFound, "This attendance record was not found in the active company.");
-        }
-        if (LockedRange(await PayrollPeriodStore.LockedRangesAsync(db, companyId, ct), request.Date) is { } range)
-        {
-            return ServiceResult<bool>.Fail(ServiceErrorCode.Conflict, LockedMessage(range));
-        }
-
-        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
-        ShiftTimes shift = ShiftTimes.Of((await CompanyShifts.LoadAsync(db, companyId, ct)).For(row.Employee.ShiftId));
-        PunchMetrics metrics = PunchMetrics.Compute(
-            request.AmIn, request.AmOut, request.PmIn, request.PmOut, shift, PaySchedule.SettingsFor(request.Date, history));
-        if (metrics == PunchMetrics.Unconfirmed)
-        {
-            return ServiceResult<bool>.Fail(
-                ServiceErrorCode.ValidationError,
-                "Each clock-in needs a clock-out after it. Enter AM In and PM Out for a full day, one pair for a half day, or leave all four blank for absent.");
-        }
-
-        DateTimeOffset now = _timeProvider.GetUtcNow();
-        string before = Describe(row);
-        metrics.ApplyTo(row);
-        row.ScheduledMinutes = shift.WorkingMinutes;
-        (row.AmIn, row.AmOut, row.PmIn, row.PmOut) = (request.AmIn, request.AmOut, request.PmIn, request.PmOut);
-        row.Remarks = remarks ?? row.Remarks;
-        row.RecordedBy = auth.Actor.EmployeeId;
-        row.UpdatedAt = now;
-
-        db.AuditLogs.Add(new AuditLogEntity
-        {
-            EmployeeId = auth.Actor.EmployeeId,
-            CompanyId = companyId,
-            Module = AuditModuleAttendance,
-            Action = "UPDATE",
-            TableName = "attendance",
-            RecordId = row.AttendanceId,
-            OldValues = before,
-            NewValues = Describe(row),
-            CreatedAt = now
-        });
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
-        return ServiceResult<bool>.Ok(true, auth);
     }
 
     public async Task<ServiceResult<IReadOnlyList<AttendanceRecord>>> ListByCompanyAsync(
@@ -442,80 +2692,667 @@ public sealed class AttendanceImportService : IAttendanceImportService
             .ThenBy(a => a.Employee.EmployeeName)
             .ToListAsync(ct);
 
-        IReadOnlyList<AttendanceRecord> records = entities.Select(a =>
-        {
-            string uiStatus = a.AttendanceStatus switch
-            {
-                "ABSENT" => "Absent",
-                "HALF_DAY" => "Half Day",
-                "UNCONFIRMED" => "Unconfirmed",
-                _ => a.LateMinutes > 0 ? "Late" : "Early"
-            };
-
-            return new AttendanceRecord(
-                EmployeeId: a.Employee.EmployeeCode,
-                Initials: EmployeeDirectoryService.ComputeInitials(a.Employee.EmployeeName),
-                EmployeeName: a.Employee.EmployeeName,
-                Role: "Staff",
-                Company: a.Company.CompanyName,
-                Date: a.AttendanceDate.ToDateTime(TimeOnly.MinValue),
-                AmIn: a.AmIn?.ToTimeSpan(),
-                AmOut: a.AmOut?.ToTimeSpan(),
-                PmIn: a.PmIn?.ToTimeSpan(),
-                PmOut: a.PmOut?.ToTimeSpan(),
-                OvertimeMinutes: (int)Math.Round(a.OvertimeHours * 60m),
-                LateMinutes: a.LateMinutes,
-                WorkedHours: Math.Round((double)(a.DaysWorked * a.ScheduledMinutes / 60m + a.OvertimeHours), 2),
-                Location: a.Remarks ?? "Imported Attendance",
-                Status: uiStatus,
-                Source: a.ImportId.HasValue ? "Excel / CSV Import" : "Manual",
-                DaysWorked: a.DaysWorked,
-                NightMinutes: a.NightMinutes,
-                UndertimeMinutes: (int)Math.Round(a.UndertimeHours * 60m),
-                ScheduledMinutes: a.ScheduledMinutes);
-        }).ToList();
-
+        IReadOnlyList<AttendanceRecord> records = entities.Select(MapAttendanceRecord).ToList();
         return ServiceResult<IReadOnlyList<AttendanceRecord>>.Ok(records, auth);
     }
 
-    private sealed record ParsedRow(
-        int RowNumber,
-        string? EmployeeCode,
-        DateOnly? AttendanceDate,
-        decimal DaysWorked,
-        decimal OvertimeHours,
-        decimal UndertimeHours,
-        int LateMinutes,
-        string? Status,
-        string? Remarks,
-        TimeOnly? AmIn = null,
-        TimeOnly? AmOut = null,
-        TimeOnly? PmIn = null,
-        TimeOnly? PmOut = null,
-        int NightMinutes = 0,
-        bool BadTime = false);
+    // =========================================================================
+    // Internal Helpers: Validation, Payroll Lock/Reopen, Pay Delta, Mapping
+    // =========================================================================
 
-    /// <summary>Clock times decide the day when the file has them; otherwise the file's own totals are used.</summary>
-    private static ParsedRow ApplyPunches(ParsedRow row, ShiftTimes shift, SettingHistory history)
+    private sealed class ValidationContext
     {
-        bool hasTimes = row.AmIn.HasValue || row.AmOut.HasValue || row.PmIn.HasValue || row.PmOut.HasValue;
-        if (row.AttendanceDate is not { } date || (!hasTimes && !row.BadTime))
+        public required long CompanyId { get; init; }
+        public required PayrollPeriod Period { get; init; }
+        public required Dictionary<string, EmployeeEntity> AllEmployeesByCode { get; init; }
+        public required Dictionary<long, EmployeeEntity> ActiveCompanyEmployeesById { get; init; }
+        public required Dictionary<string, List<EmployeeEntity>> ActiveCompanyEmployeesByName { get; init; }
+        public required Dictionary<(long EmployeeId, DateOnly Date), AttendanceEntity> ExistingAttendance { get; init; }
+        public required List<(DateOnly Start, DateOnly End)> DistributedRanges { get; init; }
+    }
+
+    private static async Task<ValidationContext> LoadValidationContextAsync(
+        PayrollDbContext db,
+        long companyId,
+        PayrollPeriod period,
+        CancellationToken ct)
+    {
+        List<EmployeeEntity> allEmployees = await db.Employees
+            .AsNoTracking()
+            .Include(e => e.EmployeeCompanies)
+            .ToListAsync(ct);
+
+        var allByCode = new Dictionary<string, EmployeeEntity>(StringComparer.OrdinalIgnoreCase);
+        var activeInCompanyById = new Dictionary<long, EmployeeEntity>();
+        var activeInCompanyByName = new Dictionary<string, List<EmployeeEntity>>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (EmployeeEntity e in allEmployees)
         {
-            return row;
+            string trimmedCode = (e.EmployeeCode ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(trimmedCode) && !allByCode.ContainsKey(trimmedCode))
+            {
+                allByCode[trimmedCode] = e;
+            }
+
+            if (string.Equals(e.Role, AuthRepository.RoleEmployee, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(e.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase)
+                && e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
+            {
+                activeInCompanyById[e.EmployeeId] = e;
+                string normName = (e.EmployeeName ?? string.Empty).Trim();
+                if (!string.IsNullOrEmpty(normName))
+                {
+                    if (!activeInCompanyByName.TryGetValue(normName, out List<EmployeeEntity>? bucket))
+                    {
+                        bucket = [];
+                        activeInCompanyByName[normName] = bucket;
+                    }
+                    bucket.Add(e);
+                }
+            }
         }
 
-        PunchMetrics m = row.BadTime
-            ? PunchMetrics.Unconfirmed
-            : PunchMetrics.Compute(row.AmIn, row.AmOut, row.PmIn, row.PmOut, shift, PaySchedule.SettingsFor(date, history));
-        return row with
+        Dictionary<(long, DateOnly), AttendanceEntity> existingAttendance = (await db.AttendanceRecords
+            .AsNoTracking()
+            .Where(a => a.CompanyId == companyId && a.AttendanceDate >= period.Start && a.AttendanceDate <= period.End)
+            .ToListAsync(ct))
+            .ToDictionary(a => (a.EmployeeId, a.AttendanceDate));
+
+        List<(DateOnly Start, DateOnly End)> distributedRanges = (await db.Payrolls
+            .AsNoTracking()
+            .Where(p => p.CompanyId == companyId && p.Status == "DISTRIBUTED")
+            .Select(p => new { p.PayrollPeriod.StartDate, p.PayrollPeriod.EndDate })
+            .ToListAsync(ct))
+            .Select(p => (p.StartDate, p.EndDate))
+            .ToList();
+
+        return new ValidationContext
         {
-            Status = m.Status,
-            DaysWorked = m.DaysWorked,
-            LateMinutes = m.LateMinutes,
-            UndertimeHours = PunchMetrics.Hours(m.UndertimeMinutes),
-            OvertimeHours = PunchMetrics.Hours(m.OvertimeMinutes),
-            NightMinutes = m.NightMinutes
+            CompanyId = companyId,
+            Period = period,
+            AllEmployeesByCode = allByCode,
+            ActiveCompanyEmployeesById = activeInCompanyById,
+            ActiveCompanyEmployeesByName = activeInCompanyByName,
+            ExistingAttendance = existingAttendance,
+            DistributedRanges = distributedRanges
         };
+    }
+
+    private static void ValidateStagedRows(
+        List<AttendanceImportEntity> rows,
+        ValidationContext ctx,
+        CompanyShifts shifts,
+        SettingHistory history,
+        DateTimeOffset now,
+        long actorId,
+        Dictionary<int, string>? initialParseErrors = null,
+        HashSet<int>? badTimeRows = null)
+    {
+        var seenEmpDates = new HashSet<(long EmployeeId, DateOnly Date)>();
+
+        foreach (AttendanceImportEntity row in rows)
+        {
+            if (row.IsExcluded)
+            {
+                row.Status = RowStatusExcluded;
+                row.ErrorMessage = null;
+                continue;
+            }
+
+            if (initialParseErrors is not null && initialParseErrors.TryGetValue(row.RowNumber, out string? parseErr))
+            {
+                row.Status = RowStatusError;
+                row.ErrorMessage = Truncate(parseErr, 250);
+                continue;
+            }
+
+            if (badTimeRows is not null && badTimeRows.Contains(row.RowNumber))
+            {
+                row.Status = RowStatusError;
+                row.ErrorMessage = "One or more punch times could not be parsed.";
+                continue;
+            }
+
+            // 1. Match employee
+            EmployeeEntity? matched = null;
+            bool isNameMatchSuggestion = false;
+            string? matchError = null;
+            string codeTrimmed = (row.EmployeeCode ?? string.Empty).Trim();
+            string nameTrimmed = (row.RawEmployeeName ?? string.Empty).Trim();
+
+            if (!string.IsNullOrEmpty(codeTrimmed) && ctx.AllEmployeesByCode.TryGetValue(codeTrimmed, out EmployeeEntity? byCode))
+            {
+                if (!string.Equals(byCode.Role, AuthRepository.RoleEmployee, StringComparison.OrdinalIgnoreCase))
+                {
+                    matchError = $"Employee '{codeTrimmed}' is not a regular EMPLOYEE record.";
+                }
+                else if (!byCode.EmployeeCompanies.Any(ec => ec.CompanyId == ctx.CompanyId))
+                {
+                    matchError = $"Employee '{codeTrimmed}' belongs to a different company.";
+                }
+                else if (!string.Equals(byCode.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+                {
+                    matchError = $"Employee '{codeTrimmed}' is {byCode.Status} and cannot be imported.";
+                }
+                else
+                {
+                    matched = byCode;
+                }
+            }
+            else
+            {
+                // Fallback: exact trimmed case-insensitive name match among ACTIVE company employees.
+                if (!string.IsNullOrEmpty(nameTrimmed)
+                    && ctx.ActiveCompanyEmployeesByName.TryGetValue(nameTrimmed, out List<EmployeeEntity>? nameMatches))
+                {
+                    if (nameMatches.Count == 1)
+                    {
+                        matched = nameMatches[0];
+                        isNameMatchSuggestion = true;
+                    }
+                    else
+                    {
+                        matchError = $"Multiple active employees share the name '{nameTrimmed}'. Select the employee manually.";
+                    }
+                }
+                else
+                {
+                    matchError = string.IsNullOrEmpty(codeTrimmed)
+                        ? "Missing employee code and no unique name match found."
+                        : $"Unknown employee code '{codeTrimmed}'.";
+                }
+            }
+
+            row.MatchedEmployeeId = matched?.EmployeeId;
+
+            if (matchError is not null)
+            {
+                row.Status = RowStatusError;
+                row.ErrorMessage = Truncate(matchError, 250);
+                continue;
+            }
+
+            // 2. Validate date
+            if (!row.AttendanceDate.HasValue)
+            {
+                row.Status = RowStatusError;
+                row.ErrorMessage = "Missing or invalid attendance date.";
+                continue;
+            }
+
+            DateOnly date = row.AttendanceDate.Value;
+            if (date < ctx.Period.Start || date > ctx.Period.End)
+            {
+                row.Status = RowStatusError;
+                row.ErrorMessage = $"Date {date:yyyy-MM-dd} is outside selected payroll period ({ctx.Period.Label}).";
+                continue;
+            }
+
+            if (matched is not null && date < matched.DateHired)
+            {
+                row.Status = RowStatusError;
+                row.ErrorMessage = $"Date {date:yyyy-MM-dd} is before employee hire date ({matched.DateHired:yyyy-MM-dd}).";
+                continue;
+            }
+
+            if (LockedRange(ctx.DistributedRanges, date) is { } distRange)
+            {
+                row.Status = RowStatusError;
+                row.ErrorMessage = $"Date {date:yyyy-MM-dd} is inside Distributed cutoff {distRange.Start:MMM d} - {distRange.End:MMM d, yyyy}. Use Post-Distribution Adjustments.";
+                continue;
+            }
+
+            // 3. Duplicate employee + date in same file (1st kept, 2nd+ flagged ERROR)
+            if (matched is not null && !seenEmpDates.Add((matched.EmployeeId, date)))
+            {
+                row.Status = RowStatusError;
+                row.ErrorMessage = $"Duplicate entry for {matched.EmployeeCode} on {date:yyyy-MM-dd} in this file.";
+                continue;
+            }
+
+            // 4. Validate punches and compute preview metrics
+            bool hasPunches = row.AmIn.HasValue || row.AmOut.HasValue || row.PmIn.HasValue || row.PmOut.HasValue
+                || row.OtIn.HasValue || row.OtOut.HasValue;
+
+            if (hasPunches && matched is not null)
+            {
+                ShiftTimes shift = ShiftTimes.Of(shifts.For(matched.ShiftId));
+                PunchMetrics m = PunchMetrics.Compute(
+                    row.AmIn, row.AmOut, row.PmIn, row.PmOut, row.OtIn, row.OtOut,
+                    shift, PaySchedule.SettingsFor(date, history));
+
+                if (m == PunchMetrics.Unconfirmed)
+                {
+                    bool isUnpaired = IsUnpairedPunchSet(row.AmIn, row.AmOut, row.PmIn, row.PmOut, row.OtIn, row.OtOut);
+                    row.Status = isUnpaired ? RowStatusWarningIncomplete : RowStatusError;
+                    row.ErrorMessage = isUnpaired
+                        ? "Incomplete punch pair (missing in or out punch). Complete or clear the pair."
+                        : "Invalid punch sequence or shift duration exceeds 18 hours.";
+                    continue;
+                }
+
+                row.DaysWorked = m.DaysWorked;
+                row.OvertimeHours = PunchMetrics.Hours(m.OvertimeMinutes);
+                row.UndertimeHours = PunchMetrics.Hours(m.UndertimeMinutes);
+            }
+            else if (!hasPunches && !row.DaysWorked.HasValue)
+            {
+                // All six punch fields blank -> valid ABSENT.
+                row.DaysWorked = 0m;
+                row.OvertimeHours = 0m;
+                row.UndertimeHours = 0m;
+            }
+
+            // 5. Name match confirmation warning (checked after hard date/punch errors)
+            if (isNameMatchSuggestion && matched is not null)
+            {
+                row.Status = RowStatusWarningNameMatch;
+                row.ErrorMessage = Truncate(
+                    $"Unmatched ID '{codeTrimmed}'; confirm name match: {matched.EmployeeName} ({matched.EmployeeCode}).",
+                    250);
+                continue;
+            }
+
+            // 6. Existing attendance conflict check
+            if (matched is not null && ctx.ExistingAttendance.TryGetValue((matched.EmployeeId, date), out AttendanceEntity? existing))
+            {
+                row.Status = RowStatusWarningConflict;
+                if (existing.IsProjected)
+                {
+                    row.ConflictResolution = ConflictReconcileProjected;
+                    row.ErrorMessage = "Existing Projected attendance will be automatically reconciled on commit.";
+                }
+                else
+                {
+                    if (row.ConflictResolution is not (ConflictOverwrite or ConflictKeep))
+                    {
+                        row.ConflictResolution = null;
+                    }
+                    row.ErrorMessage = "Attendance already exists for this employee and date. Choose Overwrite or Keep.";
+                }
+                continue;
+            }
+
+            row.ConflictResolution = null;
+            row.Status = RowStatusValid;
+            row.ErrorMessage = null;
+        }
+    }
+
+    private static bool IsUnpairedPunchSet(
+        TimeOnly? amIn, TimeOnly? amOut,
+        TimeOnly? pmIn, TimeOnly? pmOut,
+        TimeOnly? otIn, TimeOnly? otOut)
+    {
+        if ((otIn.HasValue) != (otOut.HasValue))
+        {
+            return true;
+        }
+
+        int regCount = (amIn.HasValue ? 1 : 0) + (amOut.HasValue ? 1 : 0)
+            + (pmIn.HasValue ? 1 : 0) + (pmOut.HasValue ? 1 : 0);
+        if (regCount is 1 or 3)
+        {
+            return true;
+        }
+
+        if (regCount == 2)
+        {
+            bool validTwo = (amIn.HasValue && amOut.HasValue)
+                || (pmIn.HasValue && pmOut.HasValue)
+                || (amIn.HasValue && pmOut.HasValue);
+            return !validTwo;
+        }
+
+        return false;
+    }
+
+    private static AttendanceDraftBatchDto BuildDraftBatchDto(
+        AttendanceFileEntity file,
+        PayrollPeriod period,
+        List<AttendanceImportEntity> orderedRows,
+        ValidationContext ctx)
+    {
+        var rowDtos = orderedRows.Select(r =>
+        {
+            EmployeeEntity? matched = r.MatchedEmployeeId.HasValue
+                && ctx.ActiveCompanyEmployeesById.TryGetValue(r.MatchedEmployeeId.Value, out EmployeeEntity? emp)
+                ? emp
+                : null;
+            bool conflictsWithProjected = matched is not null
+                && r.AttendanceDate.HasValue
+                && ctx.ExistingAttendance.TryGetValue((matched.EmployeeId, r.AttendanceDate.Value), out AttendanceEntity? ex)
+                && ex.IsProjected;
+
+            return new StagedAttendanceRowDto(
+                r.ImportId,
+                r.RowNumber,
+                r.SourceSheet,
+                r.EmployeeCode,
+                r.RawEmployeeName,
+                r.MatchedEmployeeId,
+                matched?.EmployeeCode,
+                matched?.EmployeeName,
+                r.AttendanceDate,
+                r.AmIn,
+                r.AmOut,
+                r.PmIn,
+                r.PmOut,
+                r.OtIn,
+                r.OtOut,
+                r.Remarks,
+                r.DaysWorked,
+                r.OvertimeHours,
+                r.UndertimeHours,
+                r.Status,
+                r.ErrorMessage,
+                r.IsExcluded,
+                r.ConflictResolution,
+                conflictsWithProjected);
+        }).ToList();
+
+        int validCount = rowDtos.Count(r => !r.IsExcluded && r.Status == RowStatusValid);
+        int errorCount = rowDtos.Count(r => !r.IsExcluded && r.Status == RowStatusError);
+        int nameMatchCount = rowDtos.Count(r => !r.IsExcluded && r.Status == RowStatusWarningNameMatch);
+        int incompleteCount = rowDtos.Count(r => !r.IsExcluded && r.Status == RowStatusWarningIncomplete);
+        int conflictCount = rowDtos.Count(r => !r.IsExcluded && r.Status == RowStatusWarningConflict);
+        int unresolvedConflicts = rowDtos.Count(r =>
+            !r.IsExcluded && r.Status == RowStatusWarningConflict && string.IsNullOrWhiteSpace(r.ConflictResolution));
+        int excludedCount = rowDtos.Count(r => r.IsExcluded);
+        int nonExcludedCount = rowDtos.Count - excludedCount;
+
+        bool canCommit = file.Status == "DRAFT"
+            && nonExcludedCount > 0
+            && errorCount == 0
+            && nameMatchCount == 0
+            && incompleteCount == 0
+            && unresolvedConflicts == 0;
+
+        List<StagedEmployeeOption> availableEmployees = ctx.ActiveCompanyEmployeesById.Values
+            .OrderBy(e => e.EmployeeName, StringComparer.OrdinalIgnoreCase)
+            .Select(e => new StagedEmployeeOption(e.EmployeeId, e.EmployeeCode, e.EmployeeName))
+            .ToList();
+
+        return new AttendanceDraftBatchDto(
+            file.AttendanceFileId,
+            file.CompanyId,
+            file.PayrollPeriodId,
+            period.Start,
+            period.End,
+            period.Label,
+            file.FileName,
+            file.Status,
+            file.DuplicateOverride,
+            file.OriginalSizeBytes,
+            file.StoredSizeBytes,
+            file.Compression,
+            file.UploadedAt,
+            file.ExtractedRowCount,
+            validCount,
+            errorCount,
+            nameMatchCount,
+            incompleteCount,
+            conflictCount,
+            unresolvedConflicts,
+            excludedCount,
+            canCommit,
+            rowDtos,
+            availableEmployees);
+    }
+
+    private static async Task<ServiceResult<IReadOnlyList<string>>> CheckAndHandlePayrollLocksAsync(
+        PayrollDbContext db,
+        long companyId,
+        IReadOnlyCollection<DateOnly> writtenDates,
+        bool confirmReopenApproved,
+        long actorId,
+        DateTimeOffset now,
+        string triggerReason,
+        CancellationToken ct)
+    {
+        if (writtenDates.Count == 0)
+        {
+            return ServiceResult<IReadOnlyList<string>>.Ok([]);
+        }
+
+        List<PayrollEntity> lockedPayrolls = await db.Payrolls
+            .Include(p => p.PayrollPeriod)
+            .Where(p => p.CompanyId == companyId && PayrollPeriodStore.LockedStatuses.Contains(p.Status))
+            .ToListAsync(ct);
+
+        List<PayrollEntity> affected = lockedPayrolls
+            .Where(p => writtenDates.Any(d => d >= p.PayrollPeriod.StartDate && d <= p.PayrollPeriod.EndDate))
+            .ToList();
+
+        if (affected.Count == 0)
+        {
+            return ServiceResult<IReadOnlyList<string>>.Ok([]);
+        }
+
+        PayrollEntity? distributed = affected.FirstOrDefault(p => p.Status == "DISTRIBUTED");
+        if (distributed is not null)
+        {
+            var dp = new PayrollPeriod(
+                distributed.PayrollPeriod.StartDate,
+                distributed.PayrollPeriod.EndDate,
+                distributed.PayrollPeriod.PayDate,
+                distributed.PayrollPeriod.Cutoff);
+            return ServiceResult<IReadOnlyList<string>>.Fail(
+                ServiceErrorCode.DistributedCutoffLocked,
+                $"Payroll for {dp.Label} is already DISTRIBUTED and locked. Record a Post-Distribution Adjustment instead.");
+        }
+
+        List<PayrollEntity> approved = affected.Where(p => p.Status == "APPROVED").ToList();
+        if (approved.Count > 0 && !confirmReopenApproved)
+        {
+            string labels = string.Join(", ", approved.Select(p =>
+                new PayrollPeriod(p.PayrollPeriod.StartDate, p.PayrollPeriod.EndDate, p.PayrollPeriod.PayDate, p.PayrollPeriod.Cutoff).Label));
+            return ServiceResult<IReadOnlyList<string>>.Fail(
+                ServiceErrorCode.ApprovedCutoffConfirmationRequired,
+                $"Payroll for {labels} is already APPROVED. Confirm to reopen it to FOR_REVIEW and save this attendance change.");
+        }
+
+        var reopenedLabels = new List<string>(approved.Count);
+        foreach (PayrollEntity payroll in approved)
+        {
+            var p = new PayrollPeriod(
+                payroll.PayrollPeriod.StartDate,
+                payroll.PayrollPeriod.EndDate,
+                payroll.PayrollPeriod.PayDate,
+                payroll.PayrollPeriod.Cutoff);
+            reopenedLabels.Add(p.Label);
+
+            await PayrollRunService.ReopenApprovedPayrollInTransactionAsync(
+                db,
+                payroll,
+                actorId,
+                companyId,
+                AuditModuleAttendance,
+                "REOPEN_APPROVED_BY_ATTENDANCE",
+                new { period = p.Label, period_start = p.Start, reason = triggerReason },
+                now,
+                ct);
+        }
+
+        return ServiceResult<IReadOnlyList<string>>.Ok(reopenedLabels);
+    }
+
+    private sealed record AdjustmentCalculation(
+        PayrollEntity Payroll,
+        PayrollDetailEntity OriginDetail,
+        EmployeeEntity Employee,
+        AttendanceEntity? SourceAttendance,
+        decimal DailyRate,
+        int ScheduledMinutes,
+        decimal OriginalDaysWorked,
+        decimal OriginalOvertimeHours,
+        decimal OriginalUndertimeHours,
+        int OriginalLateMinutes,
+        int OriginalNightMinutes,
+        decimal PayDelta);
+
+    private static async Task<ServiceResult<AdjustmentCalculation>> EvaluateAdjustmentDeltaAsync(
+        PayrollDbContext db,
+        long companyId,
+        CreatePostDistributionAdjustmentRequest request,
+        CancellationToken ct)
+    {
+        PayrollEntity? payroll = await db.Payrolls
+            .Include(p => p.PayrollPeriod)
+            .FirstOrDefaultAsync(p => p.CompanyId == companyId && p.PayrollPeriod.StartDate == request.SourcePeriodStart, ct);
+
+        if (payroll is null || payroll.Status != "DISTRIBUTED")
+        {
+            return ServiceResult<AdjustmentCalculation>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Post-distribution adjustments can only be created for a DISTRIBUTED payroll cutoff.");
+        }
+
+        if (request.AttendanceDate < payroll.PayrollPeriod.StartDate || request.AttendanceDate > payroll.PayrollPeriod.EndDate)
+        {
+            return ServiceResult<AdjustmentCalculation>.Fail(
+                ServiceErrorCode.ValidationError,
+                $"Attendance date {request.AttendanceDate:yyyy-MM-dd} is outside distributed cutoff {payroll.PayrollPeriod.StartDate:yyyy-MM-dd} to {payroll.PayrollPeriod.EndDate:yyyy-MM-dd}.");
+        }
+
+        PayrollDetailEntity? originDetail = await db.PayrollDetails
+            .Include(d => d.Employee).ThenInclude(e => e.Salary)
+            .FirstOrDefaultAsync(d => d.PayrollId == payroll.PayrollId && d.EmployeeId == request.EmployeeId, ct);
+
+        if (originDetail is null)
+        {
+            return ServiceResult<AdjustmentCalculation>.Fail(
+                ServiceErrorCode.ValidationError,
+                "The selected employee does not have a payroll detail in this distributed cutoff.");
+        }
+
+        AttendanceEntity? sourceAttendance = await db.AttendanceRecords
+            .AsNoTracking()
+            .FirstOrDefaultAsync(a => a.CompanyId == companyId
+                && a.EmployeeId == request.EmployeeId
+                && a.AttendanceDate == request.AttendanceDate, ct);
+
+        CompanyShifts shifts = await CompanyShifts.LoadAsync(db, companyId, ct);
+        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        SettingsSnapshot settings = history.At(request.AttendanceDate);
+
+        decimal dailyRate = originDetail.DailyRate ?? originDetail.Employee.Salary?.BasicSalary ?? 0m;
+        if (dailyRate <= 0m)
+        {
+            return ServiceResult<AdjustmentCalculation>.Fail(
+                ServiceErrorCode.ValidationError,
+                "Employee daily rate could not be determined for this distributed payroll.");
+        }
+
+        int scheduledMinutes = sourceAttendance?.ScheduledMinutes
+            ?? (shifts.ForOrNull(originDetail.Employee.ShiftId) is { } sh ? ShiftTimes.Of(sh).WorkingMinutes : 480);
+
+        decimal origDays = sourceAttendance?.DaysWorked ?? 0m;
+        decimal origOt = sourceAttendance?.OvertimeHours ?? 0m;
+        decimal origUt = sourceAttendance?.UndertimeHours ?? 0m;
+        int origLate = sourceAttendance?.LateMinutes ?? 0;
+        int origNight = sourceAttendance?.NightMinutes ?? 0;
+
+        decimal origPay = ComputeSingleDayPay(origDays, origOt, origUt, origLate, origNight, dailyRate, scheduledMinutes, settings);
+        decimal corrPay = ComputeSingleDayPay(
+            request.CorrectedDaysWorked,
+            request.CorrectedOvertimeHours,
+            request.CorrectedUndertimeHours,
+            request.CorrectedLateMinutes,
+            request.CorrectedNightMinutes,
+            dailyRate,
+            scheduledMinutes,
+            settings);
+
+        decimal delta = Math.Round(corrPay - origPay, 2, MidpointRounding.AwayFromZero);
+
+        return ServiceResult<AdjustmentCalculation>.Ok(new AdjustmentCalculation(
+            payroll,
+            originDetail,
+            originDetail.Employee,
+            sourceAttendance,
+            dailyRate,
+            scheduledMinutes,
+            origDays,
+            origOt,
+            origUt,
+            origLate,
+            origNight,
+            delta));
+    }
+
+    internal static decimal ComputeSingleDayPay(
+        decimal daysWorked,
+        decimal overtimeHours,
+        decimal undertimeHours,
+        int lateMinutes,
+        int nightMinutes,
+        decimal dailyRate,
+        int scheduledMinutes,
+        SettingsSnapshot settings)
+    {
+        decimal hourlyRate = dailyRate / (scheduledMinutes / 60m);
+        decimal grace = settings[PayrollSettingCatalog.GracePeriodMinutes];
+        decimal otMin = settings[PayrollSettingCatalog.OvertimeMinimumMinutes];
+        decimal otMult = settings[PayrollSettingCatalog.OvertimeMultiplier];
+        decimal nightRate = settings[PayrollSettingCatalog.NightDifferentialRate];
+        decimal lateMult = settings[PayrollSettingCatalog.LateMultiplier];
+        decimal utMult = settings[PayrollSettingCatalog.UndertimeMultiplier];
+
+        decimal effectiveLateMin = lateMinutes > grace ? lateMinutes : 0m;
+        decimal effectiveOtHrs = (overtimeHours * 60m) >= otMin ? overtimeHours : 0m;
+
+        return (daysWorked * dailyRate)
+            + (effectiveOtHrs * hourlyRate * otMult)
+            + ((nightMinutes / 60m) * hourlyRate * nightRate)
+            - ((effectiveLateMin / 60m) * hourlyRate * lateMult)
+            - (undertimeHours * hourlyRate * utMult);
+    }
+
+    private static AttendanceRecord MapAttendanceRecord(AttendanceEntity a)
+    {
+        string uiStatus = a.AttendanceStatus switch
+        {
+            "ABSENT" => "Absent",
+            "HALF_DAY" => "Half Day",
+            "OVERTIME_ONLY" => "Overtime Only",
+            "UNCONFIRMED" => "Unconfirmed",
+            _ => a.LateMinutes > 0 ? "Late" : "Early"
+        };
+
+        string source = a.IsProjected
+            ? "Projected"
+            : (a.AttendanceFileId.HasValue || a.ImportId.HasValue ? "Excel / CSV Import" : "Manual");
+
+        return new AttendanceRecord(
+            EmployeeId: a.Employee.EmployeeCode,
+            Initials: EmployeeDirectoryService.ComputeInitials(a.Employee.EmployeeName),
+            EmployeeName: a.Employee.EmployeeName,
+            Role: "Staff",
+            Company: a.Company?.CompanyName ?? string.Empty,
+            Date: a.AttendanceDate.ToDateTime(TimeOnly.MinValue),
+            AmIn: a.AmIn?.ToTimeSpan(),
+            AmOut: a.AmOut?.ToTimeSpan(),
+            PmIn: a.PmIn?.ToTimeSpan(),
+            PmOut: a.PmOut?.ToTimeSpan(),
+            OvertimeMinutes: (int)Math.Round(a.OvertimeHours * 60m),
+            LateMinutes: a.LateMinutes,
+            WorkedHours: Math.Round((double)(a.DaysWorked * a.ScheduledMinutes / 60m + a.OvertimeHours), 2),
+            Location: a.Remarks ?? (a.IsProjected ? "Projected Attendance" : "Imported Attendance"),
+            Status: uiStatus,
+            Source: source,
+            UndertimeMinutes: (int)Math.Round(a.UndertimeHours * 60m),
+            Remarks: a.Remarks ?? string.Empty,
+            DaysWorked: a.DaysWorked,
+            NightMinutes: a.NightMinutes,
+            ScheduledMinutes: a.ScheduledMinutes,
+            OtIn: a.OtIn?.ToTimeSpan(),
+            OtOut: a.OtOut?.ToTimeSpan(),
+            IsProjected: a.IsProjected,
+            IsVirtualUnconfirmed: false,
+            ReconciledFromProjected: a.ReconciledFromProjected,
+            AttendanceId: a.AttendanceId,
+            DbEmployeeId: a.EmployeeId);
     }
 
     private static (DateOnly Start, DateOnly End)? LockedRange(List<(DateOnly Start, DateOnly End)> locked, DateOnly date) =>
@@ -528,10 +3365,14 @@ public sealed class AttendanceImportService : IAttendanceImportService
     {
         date = a.AttendanceDate,
         status = a.AttendanceStatus,
+        is_projected = a.IsProjected,
+        reconciled_from_projected = a.ReconciledFromProjected,
         am_in = a.AmIn,
         am_out = a.AmOut,
         pm_in = a.PmIn,
         pm_out = a.PmOut,
+        ot_in = a.OtIn,
+        ot_out = a.OtOut,
         days_worked = a.DaysWorked,
         late_minutes = a.LateMinutes,
         undertime_hours = a.UndertimeHours,
@@ -541,229 +3382,10 @@ public sealed class AttendanceImportService : IAttendanceImportService
         remarks = a.Remarks
     });
 
-    private static string CellText(IXLCell cell)
-    {
-        if (cell.DataType == XLDataType.TimeSpan)
-        {
-            return cell.GetTimeSpan().ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture);
-        }
-        if (cell.DataType != XLDataType.DateTime)
-        {
-            return cell.GetFormattedString().Trim();
-        }
-
-        // Excel stores a time without a date as a date in 1899/1900.
-        DateTime value = cell.GetDateTime();
-        string format = value.Year <= 1900 ? "HH:mm:ss" : value.TimeOfDay == TimeSpan.Zero ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss";
-        return value.ToString(format, CultureInfo.InvariantCulture);
-    }
-
-    private static List<ParsedRow> ParseXlsxRows(string filePath)
-    {
-        using var workbook = new XLWorkbook(filePath);
-        IXLWorksheet sheet = workbook.Worksheets.First();
-        IXLRange? range = sheet.RangeUsed();
-        if (range is null)
-        {
-            return [];
-        }
-
-        int firstRow = range.FirstRow().RowNumber();
-        int lastRow = range.LastRow().RowNumber();
-        int firstCol = range.FirstColumn().ColumnNumber();
-        int lastCol = range.LastColumn().ColumnNumber();
-
-        var headers = new List<string>();
-        for (int col = firstCol; col <= lastCol; col++)
-        {
-            headers.Add(sheet.Cell(firstRow, col).GetFormattedString().Trim());
-        }
-
-        var colMap = BuildColumnMap(headers);
-        var rows = new List<ParsedRow>();
-
-        for (int r = firstRow + 1; r <= lastRow; r++)
-        {
-            var values = new List<string>();
-            bool anyNonEmpty = false;
-            for (int col = firstCol; col <= lastCol; col++)
-            {
-                string text = CellText(sheet.Cell(r, col));
-                if (!string.IsNullOrWhiteSpace(text))
-                {
-                    anyNonEmpty = true;
-                }
-                values.Add(text);
-            }
-
-            if (!anyNonEmpty)
-            {
-                continue;
-            }
-
-            rows.Add(BuildParsedRow(r, values, colMap));
-        }
-
-        return rows;
-    }
-
-    private static List<ParsedRow> ParseCsvRows(string filePath)
-    {
-        using var reader = new StreamReader(filePath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        string? headerLine = reader.ReadLine();
-        if (string.IsNullOrWhiteSpace(headerLine))
-        {
-            return [];
-        }
-
-        var colMap = BuildColumnMap(AttendanceCsvImportService.ParseCsvLine(headerLine));
-        var rows = new List<ParsedRow>();
-        int lineNumber = 1;
-
-        while (reader.ReadLine() is { } line)
-        {
-            lineNumber++;
-            if (string.IsNullOrWhiteSpace(line))
-            {
-                continue;
-            }
-
-            var fields = AttendanceCsvImportService.ParseCsvLine(line);
-            rows.Add(BuildParsedRow(lineNumber, fields, colMap));
-        }
-
-        return rows;
-    }
-
-    private static ParsedRow BuildParsedRow(int rowNumber, IReadOnlyList<string> fields, Dictionary<string, int> colMap)
-    {
-        string code = GetField(fields, colMap, "empcode");
-        string rawDate = GetField(fields, colMap, "date");
-        DateOnly? date = TryParseDateOnly(rawDate);
-
-        string rawStatus = GetField(fields, colMap, "status").Replace(' ', '_');
-        decimal daysWorked = ParseDecimal(GetField(fields, colMap, "daysworked"), defaultValue: -1m);
-        string[] times = PunchColumns.Select(c => GetField(fields, colMap, c)).ToArray();
-        TimeOnly?[] punches = times.Select(ParseTime).ToArray();
-        bool badTime = Enumerable.Range(0, times.Length).Any(i => punches[i] is null && !IsBlankTime(times[i]));
-        if (daysWorked < 0m)
-        {
-            // There is no leave: a day marked as leave is an absence. So is a day with clock columns but no clock times.
-            bool absent = rawStatus.Equals("ABSENT", StringComparison.OrdinalIgnoreCase)
-                || rawStatus.Contains("LEAVE", StringComparison.OrdinalIgnoreCase)
-                || (rawStatus.Length == 0 && PunchColumns.Any(colMap.ContainsKey));
-            daysWorked = absent ? 0m
-                : rawStatus.Equals("HALF_DAY", StringComparison.OrdinalIgnoreCase) ? 0.5m
-                : 1m;
-        }
-
-        decimal otHours = ParseDecimal(GetField(fields, colMap, "overtimehours"), 0m);
-        decimal utHours = ParseDecimal(GetField(fields, colMap, "undertimehours"), 0m);
-        int lateMinutes = (int)Math.Round(ParseDecimal(GetField(fields, colMap, "lateminutes"), 0m));
-        string? remarks = GetField(fields, colMap, "remarks");
-
-        return new ParsedRow(
-            rowNumber,
-            code,
-            date,
-            daysWorked,
-            otHours,
-            utHours,
-            lateMinutes,
-            string.IsNullOrWhiteSpace(rawStatus) ? null : rawStatus,
-            string.IsNullOrWhiteSpace(remarks) ? null : remarks,
-            punches[0],
-            punches[1],
-            punches[2],
-            punches[3],
-            BadTime: badTime);
-    }
-
-    private static readonly string[] PunchColumns = ["amin", "amout", "pmin", "pmout"];
-
-    private static bool IsBlankTime(string raw) => raw.Trim() is "" or "-" or "--";
-
-    private static TimeOnly? ParseTime(string raw) =>
-        !IsBlankTime(raw) && DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault, out DateTime value)
-            ? TimeOnly.FromDateTime(value)
-            : null;
-
-    private static Dictionary<string, int> BuildColumnMap(IReadOnlyList<string> headers)
-    {
-        var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < headers.Count; i++)
-        {
-            string norm = new string(headers[i].Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
-            string? key = norm switch
-            {
-                "employeecode" or "employeeid" or "empid" or "code" or "bioid" => "empcode",
-                "attendancedate" or "date" or "workdate" => "date",
-                "daysworked" or "days" => "daysworked",
-                "overtimehours" or "overtime" or "ot" or "othours" => "overtimehours",
-                "undertimehours" or "undertime" or "ut" => "undertimehours",
-                "lateminutes" or "late" => "lateminutes",
-                "amin" or "clockinam" or "morningin" or "in1" or "timein" or "clockin" or "checkin" => "amin",
-                "amout" or "clockoutam" or "morningout" or "out1" => "amout",
-                "pmin" or "clockinpm" or "afternoonin" or "in2" => "pmin",
-                "pmout" or "clockoutpm" or "afternoonout" or "out2" or "timeout" or "clockout" or "checkout" => "pmout",
-                "status" or "attendancestatus" => "status",
-                "remarks" or "location" or "notes" => "remarks",
-                _ => null
-            };
-
-            if (key is not null && !map.ContainsKey(key))
-            {
-                map[key] = i;
-            }
-        }
-        return map;
-    }
-
-    private static string GetField(IReadOnlyList<string> fields, Dictionary<string, int> colMap, string key)
-    {
-        if (!colMap.TryGetValue(key, out int idx) || idx < 0 || idx >= fields.Count)
-        {
-            return string.Empty;
-        }
-        return fields[idx].Trim();
-    }
-
-    private static DateOnly? TryParseDateOnly(string raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            return null;
-        }
-
-        if (DateOnly.TryParseExact(raw.Trim(), DateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
-        {
-            return d;
-        }
-
-        if (DateTime.TryParse(raw.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
-        {
-            return DateOnly.FromDateTime(dt);
-        }
-
-        return null;
-    }
-
-    private static decimal ParseDecimal(string raw, decimal defaultValue)
-    {
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            return defaultValue;
-        }
-
-        return decimal.TryParse(raw.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out decimal value)
-            ? value
-            : defaultValue;
-    }
-
     private static string NormalizeAttendanceStatus(string? rawStatus, decimal daysWorked)
     {
         string upper = (rawStatus ?? string.Empty).Trim().ToUpperInvariant();
-        if (upper is "PRESENT" or "ABSENT" or "HALF_DAY" or "UNCONFIRMED")
+        if (upper is "PRESENT" or "ABSENT" or "HALF_DAY" or "OVERTIME_ONLY" or "UNCONFIRMED")
         {
             return upper;
         }
@@ -771,6 +3393,13 @@ public sealed class AttendanceImportService : IAttendanceImportService
         if (daysWorked <= 0m) return "ABSENT";
         if (daysWorked < 1m) return "HALF_DAY";
         return "PRESENT";
+    }
+
+    private static string? Truncate(string? value, int maxLen)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        string trimmed = value.Trim();
+        return trimmed.Length <= maxLen ? trimmed : trimmed[..maxLen];
     }
 
     private static async Task<long> ResolveOrCreatePayrollPeriodAsync(

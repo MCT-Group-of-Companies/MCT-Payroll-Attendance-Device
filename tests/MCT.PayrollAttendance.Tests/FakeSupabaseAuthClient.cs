@@ -47,7 +47,30 @@ internal sealed class FakeSupabaseAuthClient : ISupabaseAuthClient
             return Task.FromResult(SupabaseSignInResult.InvalidCredentials());
         }
 
-        return Task.FromResult(SupabaseSignInResult.Ok(entry.Id, $"fake-jwt-{entry.Id:N}"));
+        return Task.FromResult(SupabaseSignInResult.Ok(entry.Id, $"fake-jwt-{entry.Id:N}", $"fake-refresh-{entry.Id:N}"));
+    }
+
+    public Task<SupabaseSignInResult> RefreshSessionAsync(
+        string refreshToken,
+        CancellationToken ct = default)
+    {
+        if (SimulateUnavailable)
+        {
+            return Task.FromResult(SupabaseSignInResult.Unavailable("Supabase Auth unavailable."));
+        }
+
+        if (string.IsNullOrWhiteSpace(refreshToken) || !refreshToken.StartsWith("fake-refresh-", StringComparison.Ordinal))
+        {
+            return Task.FromResult(SupabaseSignInResult.InvalidCredentials("Invalid refresh token."));
+        }
+
+        string hex = refreshToken["fake-refresh-".Length..];
+        if (!Guid.TryParseExact(hex, "N", out Guid id) || !_byId.TryGetValue(id, out Entry? entry) || !entry.IsActive)
+        {
+            return Task.FromResult(SupabaseSignInResult.InvalidCredentials("Refresh token expired."));
+        }
+
+        return Task.FromResult(SupabaseSignInResult.Ok(entry.Id, $"fake-jwt-refreshed-{entry.Id:N}", refreshToken));
     }
 
     public Task<ServiceResult<bool>> SendPasswordRecoveryAsync(

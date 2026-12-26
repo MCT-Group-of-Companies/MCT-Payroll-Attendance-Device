@@ -13,6 +13,36 @@ public sealed class PayrollRunTests : PayrollTestBase
     private Task AddDayAsync(long companyId, long employeeId, int day, string status = "PRESENT", decimal worked = 1m, int count = 1) =>
         AddDaysAsync(companyId, employeeId, new DateOnly(2026, 12, day), count, status, worked);
 
+    /// <summary>Marks any remaining unrecorded working days in the cutoff as ABSENT (0 pay) so ReleaseAsync's unconfirmed guard passes.</summary>
+    private async Task FillRemainingCutoffDaysAbsentAsync(long companyId, long employeeId, DateOnly periodStart)
+    {
+        DateOnly periodEnd = periodStart.Day == 1
+            ? new DateOnly(periodStart.Year, periodStart.Month, 15)
+            : new DateOnly(periodStart.Year, periodStart.Month, DateTime.DaysInMonth(periodStart.Year, periodStart.Month));
+
+        await using var db = NewDb();
+        var existing = (await db.AttendanceRecords
+            .Where(a => a.CompanyId == companyId && a.EmployeeId == employeeId && a.AttendanceDate >= periodStart && a.AttendanceDate <= periodEnd)
+            .Select(a => a.AttendanceDate)
+            .ToListAsync()).ToHashSet();
+
+        for (DateOnly d = periodStart; d <= periodEnd; d = d.AddDays(1))
+        {
+            if (!existing.Contains(d))
+            {
+                db.AttendanceRecords.Add(new AttendanceEntity
+                {
+                    CompanyId = companyId,
+                    EmployeeId = employeeId,
+                    AttendanceDate = d,
+                    AttendanceStatus = "ABSENT",
+                    DaysWorked = 0m
+                });
+            }
+        }
+        await db.SaveChangesAsync();
+    }
+
     private async Task<PayrollSheet> SheetAsync(string token, long companyId, DateOnly? start = null)
     {
         var result = await _runs.GetAsync(token, companyId, start);
@@ -57,6 +87,7 @@ public sealed class PayrollRunTests : PayrollTestBase
     {
         World w = await SeedAsync();
         await AddDayAsync(w.CompanyA, w.EmployeeA, 16, count: 3);
+        await FillRemainingCutoffDaysAbsentAsync(w.CompanyA, w.EmployeeA, CutoffStart);
         Assert.False((await _runs.ReleaseAsync(w.SupA, w.CompanyA, CutoffStart)).IsSuccess);
         Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
         Assert.False((await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart)).IsSuccess);
@@ -134,6 +165,7 @@ public sealed class PayrollRunTests : PayrollTestBase
         foreach (DateOnly start in starts)
         {
             await AddDaysAsync(w.CompanyA, w.EmployeeA, start, 3);
+            await FillRemainingCutoffDaysAbsentAsync(w.CompanyA, w.EmployeeA, start);
         }
         Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
         LoanDto loan = Assert.Single((await _loans.ListAsync(w.SupA, w.CompanyA)).Data!);
@@ -162,7 +194,9 @@ public sealed class PayrollRunTests : PayrollTestBase
         {
             Ok(await _loans.CreateAsync(token, company, new CreateLoanRequest(employee, "LOAN", "Salary loan", 1000m, 400m, false)));
             Ok(await _config.SaveHolidayAsync(token, company, new DateOnly(2026, 12, 25), "Christmas Day", HolidayType.Regular));
-            await ApproveCurrentCutoffAsync(token, company, employee);
+            await AddDaysAsync(company, employee, CutoffStart, 3);
+            await FillRemainingCutoffDaysAbsentAsync(company, employee, CutoffStart);
+            Ok(await _runs.ApproveAsync(token, company, CutoffStart));
             Ok(await _runs.ReleaseAsync(token, company, CutoffStart));
         }
 

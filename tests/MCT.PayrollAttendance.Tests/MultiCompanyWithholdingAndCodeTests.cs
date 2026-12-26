@@ -810,6 +810,9 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
             return Task.FromResult(SupabaseSignInResult.InvalidCredentials());
         }
 
+        public Task<SupabaseSignInResult> RefreshSessionAsync(string refreshToken, CancellationToken ct = default) =>
+            Task.FromResult(SupabaseSignInResult.InvalidCredentials());
+
         public Task<ServiceResult<bool>> UpdateOwnPasswordAsync(string accessToken, string newPassword, CancellationToken ct = default) =>
             Task.FromResult(ServiceResult<bool>.Ok(true));
 

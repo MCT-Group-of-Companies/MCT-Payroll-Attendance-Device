@@ -581,6 +581,8 @@ public sealed class CreateUserAccountTests : IDisposable
     {
         public Task<SupabaseSignInResult> SignInWithPasswordAsync(string email, string password, CancellationToken ct = default)
             => inner.SignInWithPasswordAsync(email, password, ct);
+        public Task<SupabaseSignInResult> RefreshSessionAsync(string refreshToken, CancellationToken ct = default)
+            => inner.RefreshSessionAsync(refreshToken, ct);
         public Task<ServiceResult<bool>> SendPasswordRecoveryAsync(string email, CancellationToken ct = default)
             => inner.SendPasswordRecoveryAsync(email, ct);
         public Task<ServiceResult<bool>> UpdateOwnPasswordAsync(string userAccessToken, string newPassword, CancellationToken ct = default)

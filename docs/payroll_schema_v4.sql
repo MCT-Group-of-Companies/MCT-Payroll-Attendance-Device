@@ -274,57 +274,93 @@ CREATE INDEX ix_deduction_schedules_pending
 -- 4. ATTENDANCE (FR-ATT)
 -- ---------------------------------------------------------------------
 CREATE TABLE attendance_files (
-    attendance_file_id  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    company_id          BIGINT       NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
-    payroll_period_id   BIGINT       NOT NULL REFERENCES payroll_periods(payroll_period_id),
-    file_name           VARCHAR(250) NOT NULL,
-    status              VARCHAR(50)  NOT NULL DEFAULT 'UPLOADED'
-                        CHECK (status IN ('UPLOADED','COMMITTED','CANCELLED')),
-    uploaded_by         BIGINT       REFERENCES employees(employee_id) ON DELETE SET NULL,
-    uploaded_at         TIMESTAMPTZ  NOT NULL DEFAULT now()
+    attendance_file_id   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    company_id           BIGINT       NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
+    payroll_period_id    BIGINT       NOT NULL REFERENCES payroll_periods(payroll_period_id),
+    file_name            VARCHAR(250) NOT NULL,
+    file_hash            CHAR(64),
+    original_size_bytes  BIGINT       NOT NULL DEFAULT 0,
+    stored_size_bytes    BIGINT       NOT NULL DEFAULT 0,
+    content_type         VARCHAR(120) NOT NULL DEFAULT 'application/octet-stream',
+    compression          VARCHAR(20)  NOT NULL DEFAULT 'GZIP'
+                         CONSTRAINT ck_attendance_files_compression CHECK (compression IN ('GZIP','NONE')),
+    storage_bucket       VARCHAR(100),
+    storage_path         VARCHAR(500),
+    duplicate_override   BOOLEAN      NOT NULL DEFAULT FALSE,
+    extracted_row_count  INTEGER      NOT NULL DEFAULT 0,
+    committed_row_count  INTEGER      NOT NULL DEFAULT 0,
+    status               VARCHAR(50)  NOT NULL DEFAULT 'DRAFT'
+                         CONSTRAINT ck_attendance_files_status CHECK (status IN ('DRAFT','COMMITTED','CANCELLED')),
+    uploaded_by          BIGINT       REFERENCES employees(employee_id) ON DELETE SET NULL,
+    uploaded_at          TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    committed_by         BIGINT       REFERENCES employees(employee_id) ON DELETE SET NULL,
+    committed_at         TIMESTAMPTZ
 );
-CREATE INDEX ix_attendance_files_company_period ON attendance_files (company_id, payroll_period_id);
+CREATE INDEX ix_attendance_files_company_hash ON attendance_files (company_id, file_hash);
+CREATE INDEX ix_attendance_files_company_period ON attendance_files (company_id, payroll_period_id, uploaded_at DESC);
 
--- Staging rows: parsed from Excel, validated, then committed to attendance.
+-- Staging rows: parsed from Excel or CSV, validated, then pruned upon commit or cancel.
 CREATE TABLE attendance_imports (
     import_id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     attendance_file_id   BIGINT        NOT NULL REFERENCES attendance_files(attendance_file_id) ON DELETE CASCADE,
     row_number           INTEGER       NOT NULL,
+    source_sheet         VARCHAR(40),
     employee_code        VARCHAR(50),
+    raw_employee_name    VARCHAR(150),
     attendance_date      DATE,
+    am_in                TIME,
+    am_out               TIME,
+    pm_in                TIME,
+    pm_out               TIME,
+    ot_in                TIME,
+    ot_out               TIME,
+    remarks              VARCHAR(250),
     days_worked          NUMERIC(3,2),
     overtime_hours       NUMERIC(7,2),
     undertime_hours      NUMERIC(7,2),
-    matched_employee_id  BIGINT        REFERENCES employees(employee_id) ON DELETE SET NULL,   -- NULL = unmatched
-    status               VARCHAR(50)   NOT NULL DEFAULT 'PENDING'
-                         CHECK (status IN ('PENDING','VALID','ERROR','COMMITTED')),
-    error_message        VARCHAR(250)
+    matched_employee_id  BIGINT        REFERENCES employees(employee_id) ON DELETE SET NULL,
+    status               VARCHAR(50)   NOT NULL DEFAULT 'VALID'
+                         CONSTRAINT ck_attendance_imports_status CHECK (status IN ('VALID','WARNING_CONFLICT','WARNING_INCOMPLETE','WARNING_NAME_MATCH','ERROR','EXCLUDED')),
+    error_message        VARCHAR(250),
+    is_excluded          BOOLEAN       NOT NULL DEFAULT FALSE,
+    conflict_resolution  VARCHAR(25)
+                         CONSTRAINT ck_attendance_imports_conflict_resolution CHECK (conflict_resolution IS NULL OR conflict_resolution IN ('OVERWRITE','KEEP','RECONCILE_PROJECTED')),
+    updated_by           BIGINT        REFERENCES employees(employee_id) ON DELETE SET NULL,
+    updated_at           TIMESTAMPTZ   NOT NULL DEFAULT now()
 );
-CREATE INDEX ix_attendance_imports_file ON attendance_imports (attendance_file_id, status);
+CREATE INDEX ix_attendance_imports_file_row ON attendance_imports (attendance_file_id, row_number);
 
--- One row per employee per date. Projected days and Unconfirmed days live here too.
---   is_projected = TRUE  -> declared in advance, not yet confirmed (FR-ATT-012..014)
---   status UNCONFIRMED   -> no declaration yet, needs HR review (FR-ATT-015)
---   import_id IS NULL    -> entered or corrected manually
+-- One row per employee per company per date.
 CREATE TABLE attendance (
-    attendance_id      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    employee_id        BIGINT        NOT NULL REFERENCES employees(employee_id) ON DELETE CASCADE,
-    company_id         BIGINT        NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
-    attendance_date    DATE          NOT NULL,
-    attendance_status  VARCHAR(50)   NOT NULL
-                       CHECK (attendance_status IN ('PRESENT','ABSENT','HALF_DAY','UNCONFIRMED')),
-    is_projected       BOOLEAN       NOT NULL DEFAULT FALSE,
-    days_worked        NUMERIC(3,2)  NOT NULL DEFAULT 0 CHECK (days_worked BETWEEN 0 AND 1),
-    overtime_hours     NUMERIC(7,2)  NOT NULL DEFAULT 0 CHECK (overtime_hours >= 0),
-    undertime_hours    NUMERIC(7,2)  NOT NULL DEFAULT 0 CHECK (undertime_hours >= 0),
-    late_minutes       INTEGER       NOT NULL DEFAULT 0 CHECK (late_minutes >= 0),
-    import_id          BIGINT        REFERENCES attendance_imports(import_id) ON DELETE SET NULL,
-    remarks            VARCHAR(250),
-    recorded_by        BIGINT        REFERENCES employees(employee_id) ON DELETE SET NULL,
-    created_at         TIMESTAMPTZ   NOT NULL DEFAULT now(),
-    updated_at         TIMESTAMPTZ   NOT NULL DEFAULT now(),
-    UNIQUE (employee_id, attendance_date)
+    attendance_id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    employee_id                BIGINT        NOT NULL REFERENCES employees(employee_id) ON DELETE CASCADE,
+    company_id                 BIGINT        NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
+    attendance_date            DATE          NOT NULL,
+    attendance_status          VARCHAR(50)   NOT NULL
+                               CONSTRAINT ck_attendance_status CHECK (attendance_status IN ('PRESENT','ABSENT','HALF_DAY','OVERTIME_ONLY','UNCONFIRMED')),
+    is_projected               BOOLEAN       NOT NULL DEFAULT FALSE,
+    reconciled_from_projected  BOOLEAN       NOT NULL DEFAULT FALSE,
+    days_worked                NUMERIC(3,2)  NOT NULL DEFAULT 0 CHECK (days_worked BETWEEN 0 AND 1),
+    overtime_hours             NUMERIC(7,2)  NOT NULL DEFAULT 0 CHECK (overtime_hours >= 0),
+    undertime_hours            NUMERIC(7,2)  NOT NULL DEFAULT 0 CHECK (undertime_hours >= 0),
+    late_minutes               INTEGER       NOT NULL DEFAULT 0 CHECK (late_minutes >= 0),
+    night_minutes              INTEGER       NOT NULL DEFAULT 0 CHECK (night_minutes >= 0),
+    scheduled_minutes          INTEGER       NOT NULL DEFAULT 480
+                               CONSTRAINT ck_attendance_scheduled_minutes CHECK (scheduled_minutes BETWEEN 60 AND 1440),
+    am_in                      TIME,
+    am_out                     TIME,
+    pm_in                      TIME,
+    pm_out                     TIME,
+    ot_in                      TIME,
+    ot_out                     TIME,
+    attendance_file_id         BIGINT        REFERENCES attendance_files(attendance_file_id) ON DELETE SET NULL,
+    import_id                  BIGINT        REFERENCES attendance_imports(import_id) ON DELETE SET NULL,
+    remarks                    VARCHAR(250),
+    recorded_by                BIGINT        REFERENCES employees(employee_id) ON DELETE SET NULL,
+    created_at                 TIMESTAMPTZ   NOT NULL DEFAULT now(),
+    updated_at                 TIMESTAMPTZ   NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX ux_attendance_employee_company_date ON attendance (employee_id, company_id, attendance_date);
 CREATE INDEX ix_attendance_company_date ON attendance (company_id, attendance_date);
 
 -- ---------------------------------------------------------------------
@@ -366,6 +402,7 @@ CREATE TABLE payroll_details (
     gross_salary       NUMERIC(15,2) NOT NULL DEFAULT 0,
     total_deductions   NUMERIC(15,2) NOT NULL DEFAULT 0,
     net_salary         NUMERIC(15,2) NOT NULL DEFAULT 0,
+    daily_rate         NUMERIC(15,2),
     created_at         TIMESTAMPTZ   NOT NULL DEFAULT now(),
     updated_at         TIMESTAMPTZ   NOT NULL DEFAULT now(),
     UNIQUE (payroll_id, employee_id),
@@ -395,6 +432,28 @@ CREATE TABLE payroll_adjustments (
 );
 CREATE INDEX ix_payroll_adjustments_pending
     ON payroll_adjustments (employee_id) WHERE status = 'PENDING';
+
+-- 1:1 companion table storing per-day attendance delta breakdown and void metadata for ATTENDANCE adjustments.
+CREATE TABLE attendance_adjustment_details (
+    adjustment_id             BIGINT        PRIMARY KEY REFERENCES payroll_adjustments(adjustment_id) ON DELETE CASCADE,
+    source_attendance_id      BIGINT        REFERENCES attendance(attendance_id) ON DELETE SET NULL,
+    attendance_date           DATE          NOT NULL,
+    original_days_worked      NUMERIC(3,2)  NOT NULL,
+    corrected_days_worked     NUMERIC(3,2)  NOT NULL,
+    original_overtime_hours   NUMERIC(7,2)  NOT NULL,
+    corrected_overtime_hours  NUMERIC(7,2)  NOT NULL,
+    original_undertime_hours  NUMERIC(7,2)  NOT NULL,
+    corrected_undertime_hours NUMERIC(7,2)  NOT NULL,
+    original_late_minutes     INTEGER       NOT NULL,
+    corrected_late_minutes    INTEGER       NOT NULL,
+    original_night_minutes    INTEGER       NOT NULL,
+    corrected_night_minutes   INTEGER       NOT NULL,
+    voided_by                 BIGINT        REFERENCES employees(employee_id) ON DELETE SET NULL,
+    voided_at                 TIMESTAMPTZ,
+    void_reason               VARCHAR(250)
+);
+CREATE INDEX ix_attendance_adjustment_details_date
+    ON attendance_adjustment_details (attendance_date, adjustment_id);
 
 -- Every line on a payslip except basic salary: earnings, deductions, employer shares.
 -- amount is ALWAYS positive. The sign comes from the item type's category:

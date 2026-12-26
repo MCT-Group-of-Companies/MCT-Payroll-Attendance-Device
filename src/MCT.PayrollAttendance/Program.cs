@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Services;
@@ -23,6 +24,7 @@ static class Program
     [STAThread]
     static void Main()
     {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         ApplicationConfiguration.Initialize();
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, args) =>

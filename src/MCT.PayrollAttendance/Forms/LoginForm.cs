@@ -435,7 +435,7 @@ public class LoginForm : Form
                     if (modal.ShowDialog(this) == DialogResult.OK
                         && modal.CompletedAuthResult is { Succeeded: true, User: not null, SessionToken: not null } completed)
                     {
-                        AppSession.SetSession(completed.User, completed.SessionToken, completed.SupabaseAccessToken);
+                        AppSession.SetSession(completed.User, completed.SessionToken, completed.SupabaseAccessToken, completed.SupabaseRefreshToken);
                         DialogResult = DialogResult.OK;
                         Close();
                     }
@@ -463,7 +463,7 @@ public class LoginForm : Form
                 return;
             }
 
-            AppSession.SetSession(result.User, result.SessionToken, result.SupabaseAccessToken);
+            AppSession.SetSession(result.User, result.SessionToken, result.SupabaseAccessToken, result.SupabaseRefreshToken);
             DialogResult = DialogResult.OK;
             Close();
         }

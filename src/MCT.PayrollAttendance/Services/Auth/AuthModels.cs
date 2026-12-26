@@ -32,7 +32,8 @@ public sealed record AuthResult(
     string Message,
     IReadOnlyDictionary<string, string> FieldErrors,
     DateTimeOffset? LockedUntil = null,
-    string? SupabaseAccessToken = null)
+    string? SupabaseAccessToken = null,
+    string? SupabaseRefreshToken = null)
 {
     private static readonly IReadOnlyDictionary<string, string> EmptyErrors =
         new Dictionary<string, string>(StringComparer.Ordinal);
@@ -40,8 +41,9 @@ public sealed record AuthResult(
     public static AuthResult Success(
         AuthenticatedUser user,
         string sessionToken,
-        string? supabaseAccessToken = null) =>
-        new(true, user, sessionToken, AuthFailureReason.None, string.Empty, EmptyErrors, null, supabaseAccessToken);
+        string? supabaseAccessToken = null,
+        string? supabaseRefreshToken = null) =>
+        new(true, user, sessionToken, AuthFailureReason.None, string.Empty, EmptyErrors, null, supabaseAccessToken, supabaseRefreshToken);
 
     public static AuthResult ValidationFailed(IReadOnlyDictionary<string, string> fieldErrors, string? message = null) =>
         new(false, null, null, AuthFailureReason.ValidationFailed,

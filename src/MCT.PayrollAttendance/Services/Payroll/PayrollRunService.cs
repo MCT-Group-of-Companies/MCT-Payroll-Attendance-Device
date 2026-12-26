@@ -6,6 +6,7 @@ using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Models;
+using MCT.PayrollAttendance.Services.Attendance;
 using MCT.PayrollAttendance.Services.Auth;
 using MCT.PayrollAttendance.Services.Employees;
 using MCT.PayrollAttendance.Services.Operations;
@@ -250,16 +251,17 @@ public sealed class PayrollRunService(
         CancellationToken ct = default) =>
         await ChangeApprovedAsync(sessionToken, companyId, periodStart, async (db, payroll, auth, now) =>
         {
-            // The loan amounts booked here go back to being unpaid.
-            List<DeductionScheduleEntity> schedules = await SchedulesOfAsync(db, payroll.PayrollId, ct);
-            payroll.Status = "FOR_REVIEW";
-            payroll.ApprovedBy = null;
-            payroll.ApprovedAt = null;
-            payroll.UpdatedAt = now;
-            await db.SaveChangesAsync(ct);
-            await DeleteItemsAsync(db, payroll.PayrollId, ct);
-            db.DeductionSchedules.RemoveRange(schedules);
-            AddAudit(db, auth, companyId, "REOPEN", payroll.PayrollId, now, new { period_start = periodStart });
+            await ReopenApprovedPayrollInTransactionAsync(
+                db,
+                payroll,
+                auth.Actor!.EmployeeId,
+                companyId,
+                AuditModulePayroll,
+                "REOPEN",
+                new { period_start = periodStart },
+                now,
+                ct);
+            return null;
         }, ct);
 
     public async Task<ServiceResult<bool>> ReleaseAsync(
@@ -269,6 +271,17 @@ public sealed class PayrollRunService(
         CancellationToken ct = default) =>
         await ChangeApprovedAsync(sessionToken, companyId, periodStart, async (db, payroll, auth, now) =>
         {
+            var period = new PayrollPeriod(
+                payroll.PayrollPeriod.StartDate,
+                payroll.PayrollPeriod.EndDate,
+                payroll.PayrollPeriod.PayDate,
+                payroll.PayrollPeriod.Cutoff);
+            int unconfirmedCount = await AttendanceUnconfirmedHelper.CountUnconfirmedAttendanceAsync(db, companyId, period, ct);
+            if (unconfirmedCount > 0)
+            {
+                return $"Cannot release payslips while {unconfirmedCount} unconfirmed attendance day(s) remain in {period.Label}. Confirm actual punches or declare projected attendance first.";
+            }
+
             // The database freezes schedules once the payroll is released, so payments are recorded first.
             foreach (DeductionScheduleEntity schedule in await SchedulesOfAsync(db, payroll.PayrollId, ct))
             {
@@ -293,7 +306,44 @@ public sealed class PayrollRunService(
                 employee_count = payroll.TotalEmployees,
                 total_net_pay = payroll.TotalNetSalary
             });
+            return null;
         }, ct);
+
+    /// <summary>
+    /// Full reopen cleanup shared by PayrollRunService.ReopenAsync and attendance mutations on APPROVED cutoffs.
+    /// Clears approval metadata, deletes payroll_items, and deletes SCHEDULED deduction_schedules inside the caller's Serializable transaction.
+    /// </summary>
+    internal static async Task ReopenApprovedPayrollInTransactionAsync(
+        PayrollDbContext db,
+        PayrollEntity payroll,
+        long actorId,
+        long companyId,
+        string auditModule,
+        string auditAction,
+        object auditNewValues,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        List<DeductionScheduleEntity> schedules = await SchedulesOfAsync(db, payroll.PayrollId, ct);
+        payroll.Status = "FOR_REVIEW";
+        payroll.ApprovedBy = null;
+        payroll.ApprovedAt = null;
+        payroll.UpdatedAt = now;
+        await db.SaveChangesAsync(ct);
+        await DeleteItemsAsync(db, payroll.PayrollId, ct);
+        db.DeductionSchedules.RemoveRange(schedules.Where(s => s.Status == "SCHEDULED"));
+        db.AuditLogs.Add(new AuditLogEntity
+        {
+            EmployeeId = actorId,
+            CompanyId = companyId,
+            Module = auditModule,
+            Action = auditAction,
+            TableName = "payrolls",
+            RecordId = payroll.PayrollId,
+            NewValues = JsonSerializer.Serialize(auditNewValues),
+            CreatedAt = now
+        });
+    }
 
     public async Task<ServiceResult<IReadOnlyList<PayrollSheet>>> ListForEmployeeAsync(
         string? sessionToken,
@@ -457,7 +507,7 @@ public sealed class PayrollRunService(
         string? sessionToken,
         long companyId,
         DateOnly periodStart,
-        Func<PayrollDbContext, PayrollEntity, AuthorizationResult, DateTimeOffset, Task> change,
+        Func<PayrollDbContext, PayrollEntity, AuthorizationResult, DateTimeOffset, Task<string?>> change,
         CancellationToken ct)
     {
         AuthorizationResult auth = await AuthorizeAsync(sessionToken, companyId, ct);
@@ -469,6 +519,7 @@ public sealed class PayrollRunService(
         return await InTransactionAsync(auth, async (db, now) =>
         {
             PayrollEntity? payroll = await db.Payrolls
+                .Include(p => p.PayrollPeriod)
                 .FirstOrDefaultAsync(p => p.CompanyId == companyId && p.PayrollPeriod.StartDate == periodStart, ct);
             if (payroll?.Status != "APPROVED")
             {
@@ -476,8 +527,7 @@ public sealed class PayrollRunService(
                     ? "This payroll is already released and can no longer change."
                     : "This payroll is not approved yet.";
             }
-            await change(db, payroll, auth, now);
-            return null;
+            return await change(db, payroll, auth, now);
         }, ct);
     }
 
@@ -591,6 +641,7 @@ public sealed class PayrollRunService(
 
     private static void Fill(PayrollDetailEntity detail, PayrollResult pay, PayrollAdjustments edits, DateTimeOffset now)
     {
+        detail.DailyRate = pay.DailyRate;
         detail.BasicSalary = pay.BasicPay;
         detail.TotalAllowances = pay.Allowances;
         detail.TotalOvertime = pay.OvertimePay;

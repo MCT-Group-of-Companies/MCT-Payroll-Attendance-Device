@@ -30,7 +30,7 @@ public sealed record ValidatedEmployeeInput(
 /// </summary>
 public static class EmployeeValidator
 {
-    public const int MinCodeLength = 2;
+    public const int MinCodeLength = 1;
     public const int MaxCodeLength = 50;
     public const int MinNameLength = 2;
     public const int MaxNameLength = 100;
@@ -197,9 +197,15 @@ public static class EmployeeValidator
             return true;
         }
 
-        if (trimmed.Length < MinCodeLength || trimmed.Length > MaxCodeLength)
+        if (trimmed.Length < MinCodeLength)
         {
-            errorMessage = $"Employee Code must be between {MinCodeLength} and {MaxCodeLength} characters.";
+            errorMessage = $"Employee Code must be at least {MinCodeLength} character.";
+            return false;
+        }
+
+        if (trimmed.Length > MaxCodeLength)
+        {
+            errorMessage = $"Employee Code must be {MaxCodeLength} characters or fewer.";
             return false;
         }
 

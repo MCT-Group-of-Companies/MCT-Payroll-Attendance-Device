@@ -446,7 +446,6 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
 
     // covers: AC-2
     [Theory]
-    [InlineData("A")]
     [InlineData("EMP 01")]
     [InlineData("EMP,01")]
     [InlineData("EMP$01")]
@@ -455,6 +454,18 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
         bool ok = EmployeeValidator.TryNormalizeEmployeeCode(badCode, required: true, out _, out string? error);
         Assert.False(ok);
         Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Theory]
+    [InlineData("1", "1")]
+    [InlineData("a", "A")]
+    [InlineData("  7  ", "7")]
+    public void EmployeeCode_ValidationAllowsSingleCharacterCodes(string rawCode, string expected)
+    {
+        bool ok = EmployeeValidator.TryNormalizeEmployeeCode(rawCode, required: true, out string normalized, out string? error);
+        Assert.True(ok);
+        Assert.Null(error);
+        Assert.Equal(expected, normalized);
     }
 
     // covers: AC-2

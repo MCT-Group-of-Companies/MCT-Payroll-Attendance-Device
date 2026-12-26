@@ -19,8 +19,8 @@ _Steps derived from spec 0008 acceptance criteria and value sourcing rules. `/ch
 - [ ] Sign in as an Admin or a Supervisor assigned only to another company and attempt attendance operations or file downloads → expect access denied (`Forbidden`) and `ACCESS_DENIED` recorded in `audit_logs`, while Admins retain read only `audit_logs` visibility → AC-16
 
 ## Commands
-- [ ] `dotnet build MCT.PayrollAttendance.sln -p:UseSharedCompilation=false -m:1` → succeeds with 0 warnings and 0 errors → AC-1, AC-16
-- [ ] `dotnet test tests/MCT.PayrollAttendance.Tests/MCT.PayrollAttendance.Tests.csproj --no-build -- xunit.parallelizeTestCollections=false` → all 205 tests pass including `AttendanceTimekeepingSpecTests`, `DbContextModelTests`, `PayrollRunTests`, and `ScreenTests` → AC-1, AC-2, AC-3, AC-4, AC-5, AC-6, AC-7, AC-8, AC-9, AC-10, AC-11, AC-12, AC-13, AC-14, AC-15, AC-16
+- [x] `dotnet build MCT.PayrollAttendance.sln -p:UseSharedCompilation=false -m:1` → succeeds with 0 warnings and 0 errors → AC-1, AC-16
+- [x] `dotnet test tests/MCT.PayrollAttendance.Tests/MCT.PayrollAttendance.Tests.csproj --no-build -- xunit.parallelizeTestCollections=false` → all 205 tests pass including `AttendanceTimekeepingSpecTests`, `DbContextModelTests`, `PayrollRunTests`, and `ScreenTests` → AC-1, AC-2, AC-3, AC-4, AC-5, AC-6, AC-7, AC-8, AC-9, AC-10, AC-11, AC-12, AC-13, AC-14, AC-15, AC-16
 - [ ] Verify live PostgreSQL schema and Supabase Storage RLS (`attendance_files`, `attendance_imports`, `attendance`, `payroll_details.daily_rate`, `attendance_adjustment_details`, private bucket `attendance-files`, `public.can_access_attendance_file`, and `storage.objects` policies) → all tables, columns, bucket limits, and `SECURITY DEFINER` policies present → AC-3, AC-4, AC-8, AC-15, AC-16
 
 ## Acceptance-criteria coverage

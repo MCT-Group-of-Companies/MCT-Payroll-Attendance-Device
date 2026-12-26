@@ -12,7 +12,7 @@ namespace MCT.PayrollAttendance.Forms.Modals;
 
 /// <summary>
 /// Modal dialog for adding or editing an employee record with multi-company selection,
-/// editable employee code on edit, withholding tax, and async validation/persistence.
+/// optional custom employee code on add, editable employee code on edit, withholding tax, and async validation/persistence.
 /// </summary>
 public class AddEmployeeModal : BaseModalForm
 {
@@ -129,8 +129,8 @@ public class AddEmployeeModal : BaseModalForm
         topGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
 
         _txtEmployeeCode = CreateField(
-            _isEditMode ? "Employee Code *" : "Employee Code (Auto-generated)",
-            _isEditMode ? "e.g. EMP-2026-001" : "Auto-generated (EMP-YYYY-NNN)");
+            _isEditMode ? "Employee Code *" : "Employee Code (Optional)",
+            _isEditMode ? "e.g. EMP-2026-001" : "Leave blank to auto-generate");
         _txtFullName = CreateField("Full Name *", "e.g. Juan Dela Cruz");
         _txtEmail = CreateField("Email Address (Optional)", "juan.delacruz@mct.com");
 
@@ -231,7 +231,7 @@ public class AddEmployeeModal : BaseModalForm
         else
         {
             _txtEmployeeCode.Text = string.Empty;
-            _txtEmployeeCode.Enabled = false;
+            _txtEmployeeCode.Enabled = true;
             _cmbStatus.SelectedItem = "Active";
             _payrollFields.LoadDefaults();
         }
@@ -309,7 +309,7 @@ public class AddEmployeeModal : BaseModalForm
         IReadOnlyList<long> selectedCompanyIds = GetSelectedCompanyIds();
 
         EmployeeFormValidationResult validation = EmployeeFormValidator.Validate(
-            rawEmployeeCode: _isEditMode ? _txtEmployeeCode.Text : string.Empty,
+            rawEmployeeCode: _txtEmployeeCode.Text,
             rawFullName: _txtFullName.Text,
             rawEmail: _txtEmail.Text,
             selectedCompanyIds: selectedCompanyIds,
@@ -361,7 +361,11 @@ public class AddEmployeeModal : BaseModalForm
             var selectedCompanies = _availableCompanies
                 .Where(c => input.CompanyIds.Contains(c.CompanyId))
                 .ToList();
-            CreatedEmployee = BuildRecord(_isEditMode ? input.EmployeeCode : _nextEmployeeId, input, selectedCompanies, _existingEmployee?.Allowances ?? 0m);
+            CreatedEmployee = BuildRecord(
+                string.IsNullOrWhiteSpace(input.EmployeeCode) ? _nextEmployeeId : input.EmployeeCode,
+                input,
+                selectedCompanies,
+                _existingEmployee?.Allowances ?? 0m);
             DialogResult = DialogResult.OK;
             Close();
             return;
@@ -419,7 +423,7 @@ public class AddEmployeeModal : BaseModalForm
         _btnSave.Enabled = !busy;
         _btnSave.Text = busy ? "Saving..." : "Save Employee";
         _btnCancel.Enabled = !busy;
-        _txtEmployeeCode.Enabled = !busy && _isEditMode;
+        _txtEmployeeCode.Enabled = !busy;
         _txtFullName.Enabled = !busy;
         _txtEmail.Enabled = !busy;
         _cmbStatus.Enabled = !busy;

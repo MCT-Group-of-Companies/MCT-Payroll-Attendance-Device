@@ -205,10 +205,8 @@ public sealed class UserAccountEditorModal : BaseModalForm
         {
             Dock = DockStyle.Fill,
             Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular),
-            PlaceholderText = "Auto (ADM-001 / SUP-001)",
-            Text = existing?.EmployeeCode ?? string.Empty,
-            ReadOnly = !_isEdit,
-            Enabled = _isEdit
+            PlaceholderText = _isEdit ? "e.g. ADM-001 / SUP-001" : "Leave blank to auto-generate",
+            Text = existing?.EmployeeCode ?? string.Empty
         };
         _txtCode.TextChanged += (_, _) => ClearError();
 
@@ -265,7 +263,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
             _chkCompanies.Items.Add(_companies[i].CompanyName, existingSet.Contains(_companies[i].CompanyId));
         }
 
-        grid.Controls.Add(MakeField(_isEdit ? "Employee Code *" : "Employee Code (Auto-generated)", _txtCode), 0, 0);
+        grid.Controls.Add(MakeField(_isEdit ? "Employee Code *" : "Employee Code (Optional)", _txtCode), 0, 0);
         grid.Controls.Add(MakeField("Role *", _cboRole), 1, 0);
         grid.Controls.Add(MakeField("Full Name *", _txtName), 0, 1);
         grid.Controls.Add(MakeField("Email Address *", _txtEmail), 1, 1);
@@ -363,7 +361,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
         ClearError();
 
         EmployeeFormValidationResult validation = EmployeeFormValidator.Validate(
-            rawEmployeeCode: _isEdit ? _txtCode.Text : string.Empty,
+            rawEmployeeCode: _txtCode.Text,
             rawFullName: FullNameValue,
             rawEmail: EmailValue,
             selectedCompanyIds: SelectedCompanyIds,
@@ -452,7 +450,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
                     HasWithholdingTax: input.HasWithholdingTax,
                     WithholdingTaxAmount: input.WithholdingTaxAmount))
                 : await _onCreateAsync!(new CreateUserRequest(
-                    EmployeeCode: string.Empty,
+                    EmployeeCode: input.EmployeeCode,
                     FullName: input.FullName,
                     Email: input.Email!,
                     Role: RoleValue,
@@ -516,7 +514,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
     private void SetBusy(bool busy)
     {
         _isSubmitting = busy;
-        _txtCode.Enabled = !busy && _isEdit;
+        _txtCode.Enabled = !busy;
         _txtName.Enabled = !busy;
         _txtEmail.Enabled = !busy;
         _cboRole.Enabled = !busy;

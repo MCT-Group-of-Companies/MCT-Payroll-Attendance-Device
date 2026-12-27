@@ -11,19 +11,7 @@ public sealed record ValidatedEmployeeInput(
     string SalaryType,
     decimal BasicSalary,
     DateOnly DateHired,
-    string WorkingDays,
-    bool HasSss,
-    decimal SssAmount,
-    bool HasPhilHealth,
-    decimal PhilHealthAmount,
-    bool HasPagIbig,
-    decimal PagIbigAmount,
-    bool HasCashBond,
-    decimal CashBondAmount,
-    bool HasOthers,
-    decimal OthersAmount,
-    bool HasWithholdingTax,
-    decimal WithholdingTaxAmount);
+    string WorkingDays);
 
 /// <summary>
 /// Backend domain validator and normalizer for employee create and update requests.
@@ -57,18 +45,6 @@ public static class EmployeeValidator
             request.BasicSalary,
             request.DateHired ?? localToday,
             request.WorkingDays,
-            request.HasSss,
-            request.SssAmount,
-            request.HasPhilHealth,
-            request.PhilHealthAmount,
-            request.HasPagIbig,
-            request.PagIbigAmount,
-            request.HasCashBond,
-            request.CashBondAmount,
-            request.HasOthers,
-            request.OthersAmount,
-            request.HasWithholdingTax,
-            request.WithholdingTaxAmount,
             localToday,
             out validated,
             out errorMessage);
@@ -95,18 +71,6 @@ public static class EmployeeValidator
             request.BasicSalary,
             request.DateHired ?? localToday,
             request.WorkingDays,
-            request.HasSss,
-            request.SssAmount,
-            request.HasPhilHealth,
-            request.PhilHealthAmount,
-            request.HasPagIbig,
-            request.PagIbigAmount,
-            request.HasCashBond,
-            request.CashBondAmount,
-            request.HasOthers,
-            request.OthersAmount,
-            request.HasWithholdingTax,
-            request.WithholdingTaxAmount,
             localToday,
             out validated,
             out errorMessage);
@@ -125,18 +89,6 @@ public static class EmployeeValidator
         decimal rawBasicSalary,
         DateOnly dateHired,
         string? rawWorkingDays,
-        bool hasSss,
-        decimal sssAmount,
-        bool hasPhilHealth,
-        decimal philHealthAmount,
-        bool hasPagIbig,
-        decimal pagIbigAmount,
-        bool hasCashBond,
-        decimal cashBondAmount,
-        bool hasOthers,
-        decimal othersAmount,
-        bool hasWithholdingTax,
-        decimal withholdingTaxAmount,
         DateOnly localToday,
         out ValidatedEmployeeInput? validated,
         out string? errorMessage)
@@ -154,18 +106,6 @@ public static class EmployeeValidator
             rawBasicSalary,
             dateHired,
             rawWorkingDays,
-            hasSss,
-            sssAmount,
-            hasPhilHealth,
-            philHealthAmount,
-            hasPagIbig,
-            pagIbigAmount,
-            hasCashBond,
-            cashBondAmount,
-            hasOthers,
-            othersAmount,
-            hasWithholdingTax,
-            withholdingTaxAmount,
             localToday,
             out validated,
             out errorMessage);
@@ -230,18 +170,6 @@ public static class EmployeeValidator
         decimal rawBasicSalary,
         DateOnly dateHired,
         string? rawWorkingDays,
-        bool hasSss,
-        decimal sssAmount,
-        bool hasPhilHealth,
-        decimal philHealthAmount,
-        bool hasPagIbig,
-        decimal pagIbigAmount,
-        bool hasCashBond,
-        decimal cashBondAmount,
-        bool hasOthers,
-        decimal othersAmount,
-        bool hasWithholdingTax,
-        decimal withholdingTaxAmount,
         DateOnly localToday,
         out ValidatedEmployeeInput? validated,
         out string? errorMessage)
@@ -349,16 +277,6 @@ public static class EmployeeValidator
             return false;
         }
 
-        if (!TryNormalizeBenefit("SSS", hasSss, sssAmount, out decimal normalizedSss, out errorMessage)
-            || !TryNormalizeBenefit("PhilHealth", hasPhilHealth, philHealthAmount, out decimal normalizedPhilHealth, out errorMessage)
-            || !TryNormalizeBenefit("Pag-IBIG", hasPagIbig, pagIbigAmount, out decimal normalizedPagIbig, out errorMessage)
-            || !TryNormalizeBenefit("CashBond", hasCashBond, cashBondAmount, out decimal normalizedCashBond, out errorMessage)
-            || !TryNormalizeBenefit("Others", hasOthers, othersAmount, out decimal normalizedOthers, out errorMessage)
-            || !TryNormalizeBenefit("Withholding Tax", hasWithholdingTax, withholdingTaxAmount, out decimal normalizedWithholdingTax, out errorMessage))
-        {
-            return false;
-        }
-
         validated = new ValidatedEmployeeInput(
             EmployeeCode: normalizedCode,
             EmployeeName: name,
@@ -368,47 +286,8 @@ public static class EmployeeValidator
             SalaryType: salaryType,
             BasicSalary: basicSalary,
             DateHired: dateHired,
-            WorkingDays: workingDays,
-            HasSss: hasSss,
-            SssAmount: normalizedSss,
-            HasPhilHealth: hasPhilHealth,
-            PhilHealthAmount: normalizedPhilHealth,
-            HasPagIbig: hasPagIbig,
-            PagIbigAmount: normalizedPagIbig,
-            HasCashBond: hasCashBond,
-            CashBondAmount: normalizedCashBond,
-            HasOthers: hasOthers,
-            OthersAmount: normalizedOthers,
-            HasWithholdingTax: hasWithholdingTax,
-            WithholdingTaxAmount: normalizedWithholdingTax);
+            WorkingDays: workingDays);
 
-        errorMessage = null;
-        return true;
-    }
-
-    private static bool TryNormalizeBenefit(
-        string label,
-        bool isEnabled,
-        decimal rawAmount,
-        out decimal normalizedAmount,
-        out string? errorMessage)
-    {
-        if (!isEnabled)
-        {
-            normalizedAmount = 0m;
-            errorMessage = null;
-            return true;
-        }
-
-        decimal rounded = Math.Round(rawAmount, 2, MidpointRounding.AwayFromZero);
-        if (rounded < 0m)
-        {
-            normalizedAmount = 0m;
-            errorMessage = $"{label} amount cannot be negative.";
-            return false;
-        }
-
-        normalizedAmount = rounded;
         errorMessage = null;
         return true;
     }

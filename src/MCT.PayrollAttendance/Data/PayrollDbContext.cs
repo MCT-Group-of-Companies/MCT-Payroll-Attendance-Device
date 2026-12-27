@@ -29,6 +29,7 @@ public sealed class PayrollDbContext : DbContext
     public DbSet<PayrollItemRuleEmployeeEntity> PayrollItemRuleEmployees => Set<PayrollItemRuleEmployeeEntity>();
     public DbSet<HolidayEntity> Holidays => Set<HolidayEntity>();
     public DbSet<EmployeeAllowanceEntity> EmployeeAllowances => Set<EmployeeAllowanceEntity>();
+    public DbSet<EmployeeDeductionSettingEntity> EmployeeDeductionSettings => Set<EmployeeDeductionSettingEntity>();
     public DbSet<EmployeeDeductionEntity> EmployeeDeductions => Set<EmployeeDeductionEntity>();
     public DbSet<DeductionScheduleEntity> DeductionSchedules => Set<DeductionScheduleEntity>();
     public DbSet<AttendanceFileEntity> AttendanceFiles => Set<AttendanceFileEntity>();
@@ -249,8 +250,30 @@ public sealed class PayrollDbContext : DbContext
             .WithMany(e => e.Allowances)
             .HasForeignKey(a => a.EmployeeId);
 
+        // No link to employee_companies: saving an employee deletes and recreates those rows, which would erase the settings.
+        modelBuilder.Entity<EmployeeDeductionSettingEntity>(entity =>
+        {
+            entity.HasIndex(s => new { s.EmployeeId, s.CompanyId, s.DeductionType })
+                .HasDatabaseName("ux_employee_deduction_settings_type")
+                .IsUnique();
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("ck_employee_deduction_settings_type", "deduction_type IN ('SSS','PHILHEALTH','PAGIBIG','TAX')");
+                t.HasCheckConstraint("ck_employee_deduction_settings_mode", "mode IN ('COMPANY_RATE','CUSTOM','NOT_ENROLLED')");
+                t.HasCheckConstraint(
+                    "ck_employee_deduction_settings_amount",
+                    "(mode = 'CUSTOM' AND custom_amount IS NOT NULL AND custom_amount > 0) OR (mode <> 'CUSTOM' AND custom_amount IS NULL)");
+            });
+        });
+
         modelBuilder.Entity<EmployeeDeductionEntity>(entity =>
         {
+            entity.HasIndex(d => new { d.CompanyId, d.Status })
+                .HasDatabaseName("ix_employee_deductions_company_status");
+            entity.ToTable(t => t.HasCheckConstraint(
+                "ck_employee_deductions_status",
+                "status IN ('ACTIVE','SUSPENDED','PAID','CANCELLED','RETURNED')"));
+
             entity.HasOne(d => d.Employee)
                 .WithMany(e => e.Deductions)
                 .HasForeignKey(d => d.EmployeeId);
@@ -484,6 +507,34 @@ public sealed class PayrollDbContext : DbContext
             .WithMany(e => e.Deductions)
             .HasForeignKey(d => d.EmployeeId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<EmployeeDeductionEntity>()
+            .HasOne(d => d.Company)
+            .WithMany()
+            .HasForeignKey(d => d.CompanyId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<EmployeeDeductionEntity>()
+            .HasOne(d => d.ReturnedByEmployee)
+            .WithMany()
+            .HasForeignKey(d => d.ReturnedBy)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<EmployeeDeductionSettingEntity>(entity =>
+        {
+            entity.HasOne(s => s.Employee)
+                .WithMany()
+                .HasForeignKey(s => s.EmployeeId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(s => s.Company)
+                .WithMany()
+                .HasForeignKey(s => s.CompanyId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<EmployeeEntity>()
+                .WithMany()
+                .HasForeignKey(s => s.UpdatedBy)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
 
         modelBuilder.Entity<EmployeeDeductionEntity>()
             .HasOne(d => d.CreatedByEmployee)

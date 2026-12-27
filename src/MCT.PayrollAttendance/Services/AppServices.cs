@@ -33,6 +33,7 @@ public static class AppServices
     public static IPayrollComputationService PayrollComputation { get; private set; } = new PayrollComputationService(Configuration, Employees, Attendance);
     public static IPayrollRunService PayrollRuns { get; private set; } = new PayrollRunService(Authorization, PayrollComputation);
     public static ILoanService Loans { get; private set; } = new LoanService(Authorization);
+    public static IEmployeeDeductionSettingsService DeductionSettings { get; private set; } = new EmployeeDeductionSettingsService(Authorization);
     public static IShiftService Shifts { get; private set; } = new ShiftService(Authorization);
 
     public static event Action<string>? SessionInvalidated;
@@ -63,6 +64,7 @@ public static class AppServices
         PayrollComputation = new PayrollComputationService(Configuration, Employees, Attendance);
         PayrollRuns = new PayrollRunService(Authorization, PayrollComputation, contextFactory, timeProvider);
         Loans = new LoanService(Authorization, contextFactory, timeProvider);
+        DeductionSettings = new EmployeeDeductionSettingsService(Authorization, contextFactory, timeProvider);
         Shifts = new ShiftService(Authorization, contextFactory, timeProvider);
     }
 

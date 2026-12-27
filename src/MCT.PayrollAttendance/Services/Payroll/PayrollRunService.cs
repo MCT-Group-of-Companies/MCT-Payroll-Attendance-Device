@@ -24,13 +24,22 @@ public enum PayrollState
     Released
 }
 
+/// <summary>Problem stops approval; Note is only shown. Several of either are joined in one text.</summary>
 public sealed record PayrollRow(EmployeeRecord Employee, PayrollResult Pay, PayrollAdjustments Edits, string? Problem = null, string? Note = null)
 {
+    public bool HasNoAttendance { get; init; }
+
     public bool IsEdited => Edits != PayrollAdjustments.None;
 }
 
+/// <summary>Something the Supervisor must read and confirm before approving. The audit log keeps the code, not the name.</summary>
+public sealed record PayrollWarning(string Code, string Message, string? EmployeeCode = null, decimal? Amount = null);
+
 public sealed record PayrollSheet(PayrollPeriod Period, PayrollState State, IReadOnlyList<PayrollRow> Rows)
 {
+    /// <summary>Always empty for a payroll that is approved or released.</summary>
+    public IReadOnlyList<PayrollWarning> Warnings { get; init; } = [];
+
     /// <summary>Computes a row with other edits, without saving. Null when the payroll is final.</summary>
     public Func<PayrollRow, PayrollAdjustments, PayrollResult>? Preview { get; init; }
 
@@ -53,7 +62,17 @@ public interface IPayrollRunService
     Task<ServiceResult<bool>> SaveEditsAsync(
         string? sessionToken, long companyId, DateOnly periodStart, long employeeId, PayrollAdjustments edits, CancellationToken ct = default);
 
-    Task<ServiceResult<PayrollSheet>> ApproveAsync(string? sessionToken, long companyId, DateOnly periodStart, CancellationToken ct = default);
+    /// <summary>
+    /// Computes the payroll again from current data and saves it. Refused when it differs from <paramref name="shown"/>, the sheet
+    /// the Supervisor was looking at, or when the sheet has warnings that were not confirmed.
+    /// </summary>
+    Task<ServiceResult<PayrollSheet>> ApproveAsync(
+        string? sessionToken,
+        long companyId,
+        DateOnly periodStart,
+        bool warningsConfirmed = false,
+        PayrollSheet? shown = null,
+        CancellationToken ct = default);
 
     Task<ServiceResult<bool>> ReopenAsync(string? sessionToken, long companyId, DateOnly periodStart, CancellationToken ct = default);
 
@@ -78,6 +97,8 @@ public sealed class PayrollRunService(
 
     private readonly Func<PayrollDbContext> _contextFactory = contextFactory ?? DbContextFactory.Create;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
+    private DateOnly Today => DateOnly.FromDateTime(_timeProvider.GetLocalNow().DateTime);
 
     public async Task<ServiceResult<IReadOnlyList<PayrollPeriod>>> ListPeriodsAsync(
         string? sessionToken,
@@ -193,31 +214,45 @@ public sealed class PayrollRunService(
         string? sessionToken,
         long companyId,
         DateOnly periodStart,
+        bool warningsConfirmed = false,
+        PayrollSheet? shown = null,
         CancellationToken ct = default)
     {
-        var open = await LoadOpenAsync(sessionToken, companyId, periodStart, ct);
-        if (!open.IsSuccess || open.Data is null)
+        AuthorizationResult auth = await AuthorizeAsync(sessionToken, companyId, ct);
+        if (!auth.IsAllowed)
         {
-            return ServiceResult<PayrollSheet>.Fail(open.ErrorCode, open.Message, open.Authorization);
+            return ServiceResult<PayrollSheet>.FromAuthorizationFailure(auth);
         }
 
-        PayrollSheet sheet = open.Data.Sheet;
-        if (sheet.Rows.Count == 0)
+        // Everything is read in the transaction that saves it, so a setting, loan, or first cutoff changed at the same
+        // moment makes one of the two fail instead of leaving old amounts in an approved payroll.
+        PayrollSheet? approved = null;
+        var saved = await InTransactionAsync(auth, async (db, now) =>
         {
-            return ServiceResult<PayrollSheet>.Fail(ServiceErrorCode.ValidationError, "There are no active employees to pay.");
-        }
+            var loaded = await PayrollComputationService.LoadRunAsync(db, companyId, periodStart, Today, ct);
+            var open = loaded.Data is null
+                ? ServiceResult<OpenPayroll>.Fail(loaded.ErrorCode, loaded.Message)
+                : await BuildOpenAsync(db, companyId, loaded.Data, auth, ct);
+            if (open.Data is null)
+            {
+                return new Refusal(open.ErrorCode, open.Message);
+            }
 
-        List<PayrollRow> problems = sheet.Rows.Where(r => r.Problem is not null).ToList();
-        if (problems.Count > 0)
-        {
-            string more = problems.Count > 5 ? $"\n…and {problems.Count - 5} more." : string.Empty;
-            return ServiceResult<PayrollSheet>.Fail(
-                ServiceErrorCode.ValidationError,
-                "Fix these before approving:\n" + string.Join("\n", problems.Take(5).Select(r => $"• {r.Employee.FullName}: {r.Problem}")) + more);
-        }
+            (PayrollSheet sheet, PayrollRules rules, _) = open.Data;
+            if (shown is not null && !IsSame(shown, sheet))
+            {
+                return "Something changed after this payroll was opened, so the amounts are different now. Nothing was approved. Reload, check the amounts, and approve again.";
+            }
+            if (Blocker(sheet, rules, warningsConfirmed) is { } refusal)
+            {
+                return refusal;
+            }
 
-        var saved = await WriteAsync(open.Authorization!, companyId, sheet.Period, async (db, payroll, now) =>
-        {
+            (PayrollEntity? payroll, Refusal? locked) = await OpenRowAsync(db, auth, companyId, sheet.Period, now, ct);
+            if (payroll is null)
+            {
+                return locked;
+            }
             await WriteDetailsAsync(db, payroll, sheet, now, ct);
 
             payroll.TotalEmployees = sheet.Rows.Count;
@@ -230,21 +265,62 @@ public sealed class PayrollRunService(
             await db.SaveChangesAsync(ct);
 
             payroll.Status = "APPROVED";
-            payroll.ApprovedBy = open.Authorization!.Actor!.EmployeeId;
+            payroll.ApprovedBy = auth.Actor!.EmployeeId;
             payroll.ApprovedAt = now;
-            AddAudit(db, open.Authorization, companyId, "APPROVE", payroll.PayrollId, now, new
+            AddAudit(db, auth, companyId, "APPROVE", payroll.PayrollId, now, new
             {
                 period = sheet.Period.Label,
                 employee_count = payroll.TotalEmployees,
-                total_net_pay = payroll.TotalNetSalary
+                total_net_pay = payroll.TotalNetSalary,
+                confirmed_warnings = sheet.Warnings.Select(w => new { code = w.Code, employee_code = w.EmployeeCode, amount = w.Amount })
             });
+            approved = sheet with { State = PayrollState.Approved, Preview = null, Warnings = [] };
             return null;
         }, ct);
 
-        return saved.IsSuccess
-            ? ServiceResult<PayrollSheet>.Ok(sheet with { State = PayrollState.Approved, Preview = null }, saved.Authorization)
+        return saved.IsSuccess && approved is not null
+            ? ServiceResult<PayrollSheet>.Ok(approved, saved.Authorization)
             : ServiceResult<PayrollSheet>.Fail(saved.ErrorCode, saved.Message, saved.Authorization);
     }
+
+    /// <summary>Why this sheet cannot be approved, or null.</summary>
+    private static Refusal? Blocker(PayrollSheet sheet, PayrollRules rules, bool warningsConfirmed)
+    {
+        if (sheet.Rows.Count == 0)
+        {
+            return new Refusal(ServiceErrorCode.ValidationError, "There are no active employees to pay.");
+        }
+        if (sheet.Period.Cutoff == 1 && rules.OtherCutoff is { State: OtherCutoffState.Approved } second)
+        {
+            return $"Tax for this month was already computed in {second.Period.Label}. Reopen that payroll first, then approve this one.";
+        }
+
+        List<PayrollRow> problems = sheet.Rows.Where(r => r.Problem is not null).ToList();
+        if (problems.Count > 0)
+        {
+            string more = problems.Count > 5 ? $"\n…and {problems.Count - 5} more." : string.Empty;
+            return new Refusal(
+                ServiceErrorCode.ValidationError,
+                "Fix these before approving:\n" + string.Join("\n", problems.Take(5).Select(r => $"• {r.Employee.FullName}: {r.Problem}")) + more);
+        }
+        return sheet.Warnings.Count > 0 && !warningsConfirmed
+            ? new Refusal(
+                ServiceErrorCode.ValidationError,
+                "Read and confirm these first:\n" + string.Join("\n", sheet.Warnings.Select(w => $"• {w.Message}")))
+            : null;
+    }
+
+    /// <summary>True when both sheets pay the same people the same amounts and ask to confirm the same warnings.</summary>
+    private static bool IsSame(PayrollSheet a, PayrollSheet b) =>
+        a.Period == b.Period
+        && a.Rows.Count == b.Rows.Count
+        && a.Warnings.SequenceEqual(b.Warnings)
+        && a.Rows.OrderBy(r => r.Employee.DatabaseId).Zip(b.Rows.OrderBy(r => r.Employee.DatabaseId)).All(pair =>
+            pair.First.Employee.DatabaseId == pair.Second.Employee.DatabaseId
+            && pair.First.Edits == pair.Second.Edits
+            && pair.First.Pay.BasicEarned == pair.Second.Pay.BasicEarned
+            && pair.First.Pay.TaxableIncome == pair.Second.Pay.TaxableIncome
+            && pair.First.Pay.Lines.SequenceEqual(pair.Second.Pay.Lines));
 
     public async Task<ServiceResult<bool>> ReopenAsync(
         string? sessionToken,
@@ -253,6 +329,18 @@ public sealed class PayrollRunService(
         CancellationToken ct = default) =>
         await ChangeApprovedAsync(sessionToken, companyId, periodStart, async (db, payroll, auth, now) =>
         {
+            var period = new { payroll.PayrollPeriod.StartDate, payroll.PayrollPeriod.PeriodYear, payroll.PayrollPeriod.PeriodMonth, payroll.PayrollPeriod.Cutoff };
+            if (period.Cutoff == 1
+                && await PayrollConfigurationService.IsTaxOnSecondCutoffAsync(db, companyId, period.StartDate, ct)
+                && await db.Payrolls.AnyAsync(p => p.CompanyId == companyId
+                    && p.PayrollPeriod.PeriodYear == period.PeriodYear
+                    && p.PayrollPeriod.PeriodMonth == period.PeriodMonth
+                    && p.PayrollPeriod.Cutoff == 2
+                    && PayrollPeriodStore.LockedStatuses.Contains(p.Status), ct))
+            {
+                return "The second cutoff of this month is already approved, and its tax was computed from this payroll. It cannot be reopened while that one is approved.";
+            }
+
             // The loan amounts booked here go back to being unpaid.
             List<DeductionScheduleEntity> schedules = await SchedulesOfAsync(db, payroll.PayrollId, ct);
             payroll.Status = "FOR_REVIEW";
@@ -263,6 +351,7 @@ public sealed class PayrollRunService(
             await DeleteItemsAsync(db, payroll.PayrollId, ct);
             db.DeductionSchedules.RemoveRange(schedules);
             AddAudit(db, auth, companyId, "REOPEN", payroll.PayrollId, now, new { period_start = periodStart });
+            return null;
         }, ct);
 
     public async Task<ServiceResult<bool>> ReleaseAsync(
@@ -296,6 +385,7 @@ public sealed class PayrollRunService(
                 employee_count = payroll.TotalEmployees,
                 total_net_pay = payroll.TotalNetSalary
             });
+            return null;
         }, ct);
 
     public async Task<ServiceResult<IReadOnlyList<PayrollSheet>>> ListForEmployeeAsync(
@@ -363,6 +453,12 @@ public sealed class PayrollRunService(
             auth);
     }
 
+    /// <summary>Why nothing was saved. Plain text means the payroll is no longer in the expected state.</summary>
+    private sealed record Refusal(ServiceErrorCode Code, string Message)
+    {
+        public static implicit operator Refusal(string message) => new(ServiceErrorCode.Conflict, message);
+    }
+
     private sealed record OpenPayroll(PayrollSheet Sheet, PayrollRules Rules, PayrollRun Run);
 
     /// <summary>Computes an open cutoff from current data plus saved edits. Fails if the payroll is already approved.</summary>
@@ -378,9 +474,18 @@ public sealed class PayrollRunService(
             return ServiceResult<OpenPayroll>.Fail(loaded.ErrorCode, loaded.Message, loaded.Authorization);
         }
 
-        PayrollRun run = loaded.Data;
-        PayrollRules rules = run.Periods[0];
         await using var db = _contextFactory();
+        return await BuildOpenAsync(db, companyId, loaded.Data, loaded.Authorization, ct);
+    }
+
+    private static async Task<ServiceResult<OpenPayroll>> BuildOpenAsync(
+        PayrollDbContext db,
+        long companyId,
+        PayrollRun run,
+        AuthorizationResult? auth,
+        CancellationToken ct)
+    {
+        PayrollRules rules = run.Periods[0];
         PayrollEntity? payroll = await db.Payrolls
             .AsNoTracking()
             .Include(p => p.Details)
@@ -407,21 +512,81 @@ public sealed class PayrollRunService(
                 .OrderBy(d => d.Date)
                 .Select(d => d.Date.ToString("MMM d", CultureInfo.InvariantCulture))
                 .ToList();
-            string? problem = unconfirmed.Count > 0 ? $"missing clock-in or clock-out on {string.Join(", ", unconfirmed)}"
-                : pay.NetPay < 0m ? $"deductions are ₱{-pay.NetPay:N2} more than pay"
-                : null;
-            return new PayrollRow(e, pay, edit, problem, days.Count == 0 ? "no attendance imported" : null);
+            string? problem = Joined(
+                unconfirmed.Count > 0 ? $"missing clock-in or clock-out on {string.Join(", ", unconfirmed)}" : null,
+                pay.MissingSettings.Count > 0
+                    ? $"no deduction setting saved for {DeductionTypes.Labels(pay.MissingSettings)}. Set it in Payroll & Deductions"
+                    : null,
+                !pay.IsTaxPending ? null
+                    : rules.OtherCutoff!.IsSaved
+                        ? "the first cutoff was approved before its taxable pay was kept. Reopen it and approve it again"
+                        : "approve the first cutoff first",
+                pay.NetPay < 0m ? $"deductions are ₱{-pay.NetPay:N2} more than pay" : null);
+            string? note = Joined(
+                days.Count == 0 ? "no attendance imported" : null,
+                pay.GrossPay <= 0m ? "no pay, so no contributions or tax" : null,
+                rules.SharedContributions.TryGetValue(e.DatabaseId ?? 0, out var shared)
+                    ? $"{DeductionTypes.Labels(shared)} also deducted by another company"
+                    : null);
+            return new PayrollRow(e, pay, edit, problem, note) { HasNoAttendance = days.Count == 0 };
         }).ToList();
 
         return ServiceResult<OpenPayroll>.Ok(
             new OpenPayroll(
                 new PayrollSheet(rules.Period, PayrollState.Open, rows)
                 {
-                    Preview = (row, edit) => run.Compute(row.Employee, rules, edit)
+                    Preview = (row, edit) => run.Compute(row.Employee, rules, edit),
+                    Warnings = WarningsFor(rules, rows)
                 },
                 rules,
                 run),
-            loaded.Authorization);
+            auth);
+    }
+
+    private static string? Joined(params string?[] parts)
+    {
+        string text = string.Join("; ", parts.Where(p => p is not null));
+        return text.Length == 0 ? null : text;
+    }
+
+    /// <summary>Tax that will not be collected when the whole month's tax is taken on the second cutoff.</summary>
+    private static List<PayrollWarning> WarningsFor(PayrollRules rules, List<PayrollRow> rows)
+    {
+        if (rules.OtherCutoff is not { } other)
+        {
+            return [];
+        }
+        if (rules.Period.Cutoff == 1)
+        {
+            return other.State == OtherCutoffState.Released
+                ? [new("SECOND_CUTOFF_RELEASED", $"The payroll of {other.Period.Label} is already released, so tax on this cutoff will not be collected.")]
+                : [];
+        }
+        if (other.State == OtherCutoffState.NothingRecorded)
+        {
+            return [new("NO_FIRST_CUTOFF", $"There is no attendance or payroll for {other.Period.Label}. Tax is computed on this cutoff only.")];
+        }
+        if (!other.IsReady)
+        {
+            return [];
+        }
+
+        HashSet<long> paid = rows.Where(r => r.Pay.GrossPay > 0m).Select(r => r.Employee.DatabaseId ?? 0).ToHashSet();
+        return other.Taxable
+            .Where(t => t.Taxable > 0m && !paid.Contains(t.EmployeeId))
+            .Select(t => (Person: t, Amount: rules.SettingOf(t.EmployeeId, DeductionTypes.Tax) switch
+            {
+                { IsEnrolled: false } => 0m,
+                { CustomAmount: { } custom } => custom,
+                _ => PayrollCalculator.ComputeMonthTax(t.Taxable!.Value, 0m, rules.TaxBrackets)
+            }))
+            .Where(t => t.Amount > 0m)
+            .Select(t => new PayrollWarning(
+                "UNCOLLECTED_TAX",
+                string.Create(CultureInfo.InvariantCulture, $"{t.Person.EmployeeName} ({t.Person.EmployeeCode}): ₱{t.Amount:N2} of tax from the first cutoff will not be collected."),
+                t.Person.EmployeeCode,
+                t.Amount))
+            .ToList();
     }
 
     /// <summary>Runs a change on an open payroll in one transaction, creating the payroll if needed.</summary>
@@ -429,38 +594,51 @@ public sealed class PayrollRunService(
         AuthorizationResult auth,
         long companyId,
         PayrollPeriod period,
-        Func<PayrollDbContext, PayrollEntity, DateTimeOffset, Task<string?>> change,
+        Func<PayrollDbContext, PayrollEntity, DateTimeOffset, Task<Refusal?>> change,
         CancellationToken ct) =>
         await InTransactionAsync(auth, async (db, now) =>
         {
-            PayrollPeriodEntity periodRow = await PayrollPeriodStore.GetOrCreateAsync(db, companyId, period, now, ct);
-            PayrollEntity? payroll = await db.Payrolls
-                .FirstOrDefaultAsync(p => p.CompanyId == companyId && p.PayrollPeriodId == periodRow.PayrollPeriodId, ct);
-            if (payroll is null)
-            {
-                payroll = new PayrollEntity
-                {
-                    CompanyId = companyId,
-                    PayrollPeriodId = periodRow.PayrollPeriodId,
-                    CreatedBy = auth.Actor!.EmployeeId,
-                    CreatedAt = now
-                };
-                db.Payrolls.Add(payroll);
-            }
-            else if (PayrollPeriodStore.LockedStatuses.Contains(payroll.Status))
-            {
-                return "This payroll was already approved by someone else.";
-            }
-            payroll.UpdatedAt = now;
-            await db.SaveChangesAsync(ct);
-            return await change(db, payroll, now);
+            (PayrollEntity? payroll, Refusal? locked) = await OpenRowAsync(db, auth, companyId, period, now, ct);
+            return payroll is null ? locked : await change(db, payroll, now);
         }, ct);
+
+    /// <summary>Finds or adds the saved row of an open payroll.</summary>
+    private static async Task<(PayrollEntity? Payroll, Refusal? Locked)> OpenRowAsync(
+        PayrollDbContext db,
+        AuthorizationResult auth,
+        long companyId,
+        PayrollPeriod period,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        PayrollPeriodEntity periodRow = await PayrollPeriodStore.GetOrCreateAsync(db, companyId, period, now, ct);
+        PayrollEntity? payroll = await db.Payrolls
+            .FirstOrDefaultAsync(p => p.CompanyId == companyId && p.PayrollPeriodId == periodRow.PayrollPeriodId, ct);
+        if (payroll is null)
+        {
+            payroll = new PayrollEntity
+            {
+                CompanyId = companyId,
+                PayrollPeriodId = periodRow.PayrollPeriodId,
+                CreatedBy = auth.Actor!.EmployeeId,
+                CreatedAt = now
+            };
+            db.Payrolls.Add(payroll);
+        }
+        else if (PayrollPeriodStore.LockedStatuses.Contains(payroll.Status))
+        {
+            return (null, "This payroll was already approved by someone else.");
+        }
+        payroll.UpdatedAt = now;
+        await db.SaveChangesAsync(ct);
+        return (payroll, null);
+    }
 
     private async Task<ServiceResult<bool>> ChangeApprovedAsync(
         string? sessionToken,
         long companyId,
         DateOnly periodStart,
-        Func<PayrollDbContext, PayrollEntity, AuthorizationResult, DateTimeOffset, Task> change,
+        Func<PayrollDbContext, PayrollEntity, AuthorizationResult, DateTimeOffset, Task<Refusal?>> change,
         CancellationToken ct)
     {
         AuthorizationResult auth = await AuthorizeAsync(sessionToken, companyId, ct);
@@ -472,6 +650,7 @@ public sealed class PayrollRunService(
         return await InTransactionAsync(auth, async (db, now) =>
         {
             PayrollEntity? payroll = await db.Payrolls
+                .Include(p => p.PayrollPeriod)
                 .FirstOrDefaultAsync(p => p.CompanyId == companyId && p.PayrollPeriod.StartDate == periodStart, ct);
             if (payroll?.Status != "APPROVED")
             {
@@ -479,25 +658,24 @@ public sealed class PayrollRunService(
                     ? "This payroll is already released and can no longer change."
                     : "This payroll is not approved yet.";
             }
-            await change(db, payroll, auth, now);
-            return null;
+            return await change(db, payroll, auth, now);
         }, ct);
     }
 
     /// <summary>Serializable, so two people approving or releasing at once cannot both succeed and pay a loan twice.</summary>
     private async Task<ServiceResult<bool>> InTransactionAsync(
         AuthorizationResult auth,
-        Func<PayrollDbContext, DateTimeOffset, Task<string?>> work,
+        Func<PayrollDbContext, DateTimeOffset, Task<Refusal?>> work,
         CancellationToken ct)
     {
         await using var db = _contextFactory();
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
         {
-            string? error = await work(db, _timeProvider.GetUtcNow());
-            if (error is not null)
+            Refusal? refusal = await work(db, _timeProvider.GetUtcNow());
+            if (refusal is not null)
             {
-                return ServiceResult<bool>.Fail(ServiceErrorCode.Conflict, error, auth);
+                return ServiceResult<bool>.Fail(refusal.Code, refusal.Message, auth);
             }
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
@@ -602,6 +780,7 @@ public sealed class PayrollRunService(
         detail.TotalDeductions = pay.TotalDeductions;
         detail.NetSalary = pay.NetPay;
         detail.BasicEarned = pay.BasicEarned;
+        detail.TaxableIncome = pay.TaxableIncome;
         detail.ManualEdits = edits == PayrollAdjustments.None ? null : JsonSerializer.Serialize(edits);
         detail.UpdatedAt = now;
     }
@@ -661,7 +840,7 @@ public sealed class PayrollRunService(
                 _ => PayLineKind.Employer
             },
             i.Schedule?.DeductionId)));
-        return new PayrollResult(period, 0m, d.BasicEarned, lines);
+        return new PayrollResult(period, 0m, d.BasicEarned, lines) { TaxableIncome = d.TaxableIncome };
     }
 
     private static EmployeeRecord ToEmployee(EmployeeEntity e, CompanyEntity company) =>

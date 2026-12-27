@@ -54,7 +54,7 @@ public class DeductionsControl : UserControl, IRefreshablePage
         Panel actionBar = UiKit.ActionBar(
             _payroll.Picker,
             FilterDropdown.CreateSupervisorCompanyFilter(this),
-            UiKit.Button("Loans & Advances", AppButtonVariant.SecondaryOutline, async () =>
+            UiKit.Button("Loans & Bonds", AppButtonVariant.SecondaryOutline, async () =>
             {
                 using var modal = new LoansModal();
                 modal.ShowDialog(FindForm());
@@ -136,7 +136,9 @@ public class DeductionsControl : UserControl, IRefreshablePage
         _cardPagIbig.Value = UiKit.Peso(rows.Sum(r => r.Pay.PagIbig));
         _cardPagIbig.Subtext = EmployerTotal(PayrollItemCodes.PagIbigEmployer);
         _cardTax.Value = UiKit.Peso(rows.Sum(r => r.Pay.Tax));
-        _cardTax.Subtext = _payroll.Sheet?.State == PayrollState.Open ? "Estimate until approved" : "Final amounts";
+        int pending = rows.Count(r => r.Pay.IsTaxPending);
+        _cardTax.Subtext = pending > 0 ? $"{pending} pending first cutoff"
+            : _payroll.Sheet?.State == PayrollState.Open ? "Estimate until approved" : "Final amounts";
         _payroll.MarkLoading(_cardSss, _cardPhilHealth, _cardPagIbig, _cardTax);
         BindRows();
     }
@@ -162,7 +164,7 @@ public class DeductionsControl : UserControl, IRefreshablePage
             Sss = UiKit.Peso(r.Pay.Sss),
             PhilHealth = UiKit.Peso(r.Pay.PhilHealth),
             PagIbig = UiKit.Peso(r.Pay.PagIbig),
-            Tax = UiKit.Peso(r.Pay.Tax),
+            Tax = r.Pay.IsTaxPending ? "Pending" : UiKit.Peso(r.Pay.Tax),
             Loans = UiKit.Peso(r.Pay.Loans),
             CashAdvances = UiKit.Peso(r.Pay.CashAdvances),
             Other = UiKit.Peso(Other(r.Pay)),

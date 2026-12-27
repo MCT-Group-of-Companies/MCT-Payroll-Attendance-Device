@@ -11,12 +11,12 @@ using MCT.PayrollAttendance.Utils;
 
 namespace MCT.PayrollAttendance.Tests;
 
-public class EmployeeFormShiftsAndBenefitsTests
+public class EmployeeFormAndShiftsTests
 {
     private static readonly DateOnly FixedToday = new(2026, 12, 24);
 
     [Fact]
-    public void EmployeeFormValidator_ValidAddInput_NormalizesFieldsAndZeroesUncheckedBenefits()
+    public void EmployeeFormValidator_ValidAddInput_NormalizesFields()
     {
         var result = EmployeeFormValidator.Validate(
             rawEmployeeCode: "",
@@ -28,18 +28,6 @@ public class EmployeeFormShiftsAndBenefitsTests
             rawBasicSalary: "25000.555",
             dateHired: FixedToday,
             workingDays: [false, true, true, true, true, true, false],
-            hasSss: true,
-            rawSssAmount: "1125",
-            hasPhilHealth: false,
-            rawPhilHealthAmount: "625",
-            hasPagIbig: false,
-            rawPagIbigAmount: "200",
-            hasCashBond: true,
-            rawCashBondAmount: "500.5",
-            hasOthers: true,
-            rawOthersAmount: "250",
-            hasWithholdingTax: true,
-            rawWithholdingTaxAmount: "1500",
             isEditMode: false,
             requireEmployeeCode: false,
             localTodayOverride: FixedToday);
@@ -51,13 +39,6 @@ public class EmployeeFormShiftsAndBenefitsTests
         Assert.Equal([1], result.Input.CompanyIds);
         Assert.Equal("Night", result.Input.Shift);
         Assert.Equal(25000.56m, result.Input.BasicSalary);
-        Assert.Equal(1125m, result.Input.SssAmount);
-        Assert.Equal(0m, result.Input.PhilHealthAmount);
-        Assert.Equal(0m, result.Input.PagIbigAmount);
-        Assert.Equal(500.5m, result.Input.CashBondAmount);
-        Assert.Equal(250m, result.Input.OthersAmount);
-        Assert.True(result.Input.HasWithholdingTax);
-        Assert.Equal(1500m, result.Input.WithholdingTaxAmount);
     }
 
     [Fact]
@@ -73,18 +54,6 @@ public class EmployeeFormShiftsAndBenefitsTests
             rawBasicSalary: "0",
             dateHired: FixedToday.AddDays(1),
             workingDays: new bool[7],
-            hasSss: true,
-            rawSssAmount: "-10",
-            hasPhilHealth: false,
-            rawPhilHealthAmount: "0",
-            hasPagIbig: false,
-            rawPagIbigAmount: "0",
-            hasCashBond: true,
-            rawCashBondAmount: "-5",
-            hasOthers: false,
-            rawOthersAmount: "0",
-            hasWithholdingTax: true,
-            rawWithholdingTaxAmount: "-1",
             isEditMode: false,
             requireEmployeeCode: true,
             localTodayOverride: FixedToday);
@@ -99,13 +68,10 @@ public class EmployeeFormShiftsAndBenefitsTests
         Assert.NotNull(result.BasicSalaryError);
         Assert.NotNull(result.DateHiredError);
         Assert.NotNull(result.WorkingDaysError);
-        Assert.NotNull(result.SssAmountError);
-        Assert.NotNull(result.CashBondAmountError);
-        Assert.NotNull(result.WithholdingTaxAmountError);
     }
 
     [Fact]
-    public void EmployeeValidator_NormalizesEmailAndZeroesUncheckedBenefits()
+    public void EmployeeValidator_NormalizesEmail()
     {
         var request = new CreateEmployeeRequest(
             CompanyIds: [1],
@@ -117,11 +83,7 @@ public class EmployeeFormShiftsAndBenefitsTests
             Status: "ACTIVE",
             DateHired: FixedToday,
             Shift: "night",
-            WorkingDays: "0111110",
-            HasSss: true,
-            SssAmount: 1125m,
-            HasPhilHealth: false,
-            PhilHealthAmount: 625m);
+            WorkingDays: "0111110");
 
         bool ok = EmployeeValidator.TryValidateCreate(request, FixedToday, out ValidatedEmployeeInput? validated, out string? error);
 
@@ -131,12 +93,10 @@ public class EmployeeFormShiftsAndBenefitsTests
         Assert.Equal("maria.santos@mct.com", validated!.Email);
         Assert.Equal("NIGHT", validated.Shift);
         Assert.Equal(30000.13m, validated.BasicSalary);
-        Assert.Equal(1125m, validated.SssAmount);
-        Assert.Equal(0m, validated.PhilHealthAmount);
     }
 
     [Fact]
-    public async Task EmployeeService_CreateUpdateListAndAuth_PersistsShiftsBenefitsAndEnforcesRules()
+    public async Task EmployeeService_CreateUpdateListAndAuth_PersistsShiftsAndEnforcesRules()
     {
         await using var conn = new SqliteConnection("DataSource=:memory:");
         await conn.OpenAsync();
@@ -222,7 +182,7 @@ public class EmployeeFormShiftsAndBenefitsTests
             corpId = await readDb.Companies.Where(c => c.CompanyName == "MCT Corp").Select(c => c.CompanyId).SingleAsync();
         }
 
-        // 1. Happy path create with Night shift, CashBond, Others, and auto-generated code
+        // 1. Happy path create with Night shift and auto-generated code
         var createRes = await employeeService.CreateAsync(
             "admin-token",
             new CreateEmployeeRequest(
@@ -235,28 +195,13 @@ public class EmployeeFormShiftsAndBenefitsTests
                 Status: "ACTIVE",
                 DateHired: new DateOnly(2026, 12, 1),
                 Shift: "NIGHT",
-                WorkingDays: "0111110",
-                HasSss: true,
-                SssAmount: 1125m,
-                HasPhilHealth: true,
-                PhilHealthAmount: 625m,
-                HasPagIbig: false,
-                PagIbigAmount: 200m,
-                HasCashBond: true,
-                CashBondAmount: 500m,
-                HasOthers: true,
-                OthersAmount: 250m));
+                WorkingDays: "0111110"));
 
         Assert.True(createRes.IsSuccess);
         Assert.NotNull(createRes.Data);
         Assert.StartsWith("EMP-", createRes.Data!.EmployeeCode);
         Assert.Equal("juan@mct.com", createRes.Data.Email);
         Assert.Equal("NIGHT", createRes.Data.Shift);
-        Assert.Equal(1125m, createRes.Data.SssAmount);
-        Assert.Equal(625m, createRes.Data.PhilHealthAmount);
-        Assert.Equal(0m, createRes.Data.PagIbigAmount);
-        Assert.Equal(500m, createRes.Data.CashBondAmount);
-        Assert.Equal(250m, createRes.Data.OthersAmount);
 
         // 2. ListAsync for Admin returns all roles (Admin, Supervisor, and Employee)
         var listRes = await employeeService.ListAsync("admin-token");
@@ -266,7 +211,7 @@ public class EmployeeFormShiftsAndBenefitsTests
         Assert.Contains(listRes.Data, e => e.EmployeeCode == "SUP-001");
         Assert.Contains(listRes.Data, e => e.EmployeeCode == createRes.Data.EmployeeCode);
 
-        // 3. Unchecked benefit reset on update
+        // 3. Shift change on update
         var updateRes = await employeeService.UpdateAsync(
             "admin-token",
             createRes.Data.EmployeeId,
@@ -281,18 +226,10 @@ public class EmployeeFormShiftsAndBenefitsTests
                 CompanyIds: [corpId],
                 DateHired: new DateOnly(2026, 12, 1),
                 Shift: "MORNING",
-                WorkingDays: "0111110",
-                HasSss: true,
-                SssAmount: 1125m,
-                HasPhilHealth: false,
-                PhilHealthAmount: 625m,
-                HasCashBond: true,
-                CashBondAmount: 500m));
+                WorkingDays: "0111110"));
 
         Assert.True(updateRes.IsSuccess);
-        Assert.False(updateRes.Data!.HasPhilHealth);
-        Assert.Equal(0m, updateRes.Data.PhilHealthAmount);
-        Assert.Equal("MORNING", updateRes.Data.Shift);
+        Assert.Equal("MORNING", updateRes.Data!.Shift);
 
         // 4. Duplicate email conflict (against Admin or another employee)
         var dupRes = await employeeService.CreateAsync(

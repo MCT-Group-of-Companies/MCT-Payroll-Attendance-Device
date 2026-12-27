@@ -144,6 +144,7 @@ public class EditPayrollModal : BaseModalForm
             .. pay.Lines.Where(l => l.Kind == PayLineKind.Earning).Select(l => (l.Label, UiKit.Peso(l.Amount), false)),
             ("Gross Pay", UiKit.Peso(pay.GrossPay), true),
             .. pay.Lines.Where(l => l.Kind == PayLineKind.Deduction).Select(l => (l.Label, UiKit.Peso(-l.Amount), false)),
+            .. pay.IsTaxPending ? new[] { ("Withholding Tax", "Pending", false) } : [],
             ("Total Deductions", UiKit.Peso(-pay.TotalDeductions), true),
             ("Net Pay", UiKit.Peso(pay.NetPay), true),
             .. pay.Lines.Where(l => l.Kind == PayLineKind.Employer).Select(l => (l.Label, UiKit.Peso(l.Amount), false))

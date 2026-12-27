@@ -7,10 +7,14 @@ using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Services.Attendance;
 using MCT.PayrollAttendance.Services.Auth;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Services.Employees;
 
-/// <summary>BasicSalary is the daily rate. Recalculated is only set by a save that changed the shift.</summary>
+/// <summary>
+/// BasicSalary is the daily rate. Recalculated is only set by a save that changed the shift, and DeductionNotice by one that
+/// changed the companies.
+/// </summary>
 public sealed record EmployeeDto(
     long EmployeeId,
     IReadOnlyList<AssignedCompanyInfo> AssignedCompanies,
@@ -27,23 +31,12 @@ public sealed record EmployeeDto(
     DateOnly DateHired = default,
     string Shift = "MORNING",
     string WorkingDays = "0111110",
-    bool HasSss = false,
-    decimal SssAmount = 0m,
-    bool HasPhilHealth = false,
-    decimal PhilHealthAmount = 0m,
-    bool HasPagIbig = false,
-    decimal PagIbigAmount = 0m,
-    bool HasCashBond = false,
-    decimal CashBondAmount = 0m,
-    bool HasOthers = false,
-    decimal OthersAmount = 0m,
     string Role = AuthRepository.RoleEmployee,
-    bool HasWithholdingTax = false,
-    decimal WithholdingTaxAmount = 0m,
     short RestDays = 65,
     long? ShiftId = null,
     string? ShiftName = null,
-    RecalculationResult? Recalculated = null)
+    RecalculationResult? Recalculated = null,
+    string? DeductionNotice = null)
 {
     public long? CompanyId => AssignedCompanies.Count > 0 ? AssignedCompanies[0].CompanyId : null;
     public string CompanyName => CompanyNames;
@@ -81,11 +74,7 @@ public sealed record EmployeeProfileDto(
     EmployeeDto Employee,
     IReadOnlyList<EmployeeAttendanceRowDto> AttendanceRecords,
     IReadOnlyList<EmployeeDeductionSummaryDto> ActiveDeductions,
-    IReadOnlyList<EmployeePayrollHistoryDto> PayrollHistory,
-    decimal SssContribution,
-    decimal PhilHealthContribution,
-    decimal PagIbigContribution,
-    decimal EstimatedTax);
+    IReadOnlyList<EmployeePayrollHistoryDto> PayrollHistory);
 
 /// <summary>A null shift means the company's default.</summary>
 public sealed record CreateEmployeeRequest(
@@ -101,19 +90,7 @@ public sealed record CreateEmployeeRequest(
     DateOnly? DateHired = null,
     string Shift = "MORNING",
     string WorkingDays = "0111110",
-    bool HasSss = false,
-    decimal SssAmount = 0m,
-    bool HasPhilHealth = false,
-    decimal PhilHealthAmount = 0m,
-    bool HasPagIbig = false,
-    decimal PagIbigAmount = 0m,
-    bool HasCashBond = false,
-    decimal CashBondAmount = 0m,
-    bool HasOthers = false,
-    decimal OthersAmount = 0m,
     string Role = AuthRepository.RoleEmployee,
-    bool HasWithholdingTax = false,
-    decimal WithholdingTaxAmount = 0m,
     short RestDays = 65,
     long? ShiftId = null)
 {
@@ -159,19 +136,7 @@ public sealed record UpdateEmployeeRequest(
     DateOnly? DateHired = null,
     string Shift = "MORNING",
     string WorkingDays = "0111110",
-    bool HasSss = false,
-    decimal SssAmount = 0m,
-    bool HasPhilHealth = false,
-    decimal PhilHealthAmount = 0m,
-    bool HasPagIbig = false,
-    decimal PagIbigAmount = 0m,
-    bool HasCashBond = false,
-    decimal CashBondAmount = 0m,
-    bool HasOthers = false,
-    decimal OthersAmount = 0m,
     string Role = AuthRepository.RoleEmployee,
-    bool HasWithholdingTax = false,
-    decimal WithholdingTaxAmount = 0m,
     short? RestDays = null,
     long? ShiftId = null)
 {
@@ -306,15 +271,7 @@ public sealed class EmployeeService : IEmployeeService
         }
 
         await using var db = _contextFactory();
-        IQueryable<EmployeeEntity> query = db.Employees
-            .AsNoTracking()
-            .Include(e => e.EmployeeCompanies)
-                .ThenInclude(ec => ec.Company)
-            .Include(e => e.AssignedShift)
-            .Include(e => e.Salary)
-            .Include(e => e.Benefits)
-            .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
-            .AsQueryable();
+        IQueryable<EmployeeEntity> query = WithDetails(db);
 
         if (auth.Actor.IsSupervisor)
         {
@@ -344,6 +301,50 @@ public sealed class EmployeeService : IEmployeeService
         return ServiceResult<IReadOnlyList<EmployeeDto>>.Ok(list, auth);
     }
 
+    private static IQueryable<EmployeeEntity> WithDetails(PayrollDbContext db) => db.Employees
+        .AsNoTracking()
+        .Include(e => e.EmployeeCompanies)
+            .ThenInclude(ec => ec.Company)
+        .Include(e => e.AssignedShift)
+        .Include(e => e.Salary)
+        .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"));
+
+    /// <summary>Everyone in a company, read through the caller's context. The caller has already checked permission.</summary>
+    internal static async Task<IReadOnlyList<EmployeeDto>> LoadCompanyEmployeesAsync(PayrollDbContext db, long companyId, CancellationToken ct) =>
+        (await WithDetails(db)
+            .Where(e => e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
+            .OrderBy(e => e.EmployeeName)
+            .ToListAsync(ct))
+        .Select(e => MapToDto(e, null))
+        .ToList();
+
+    /// <summary>
+    /// Brings the deduction settings in line with the employee's companies, after the links are saved. Returns what to tell
+    /// the person saving.
+    /// </summary>
+    private static async Task<string?> UpdateDeductionsAsync(
+        PayrollDbContext db,
+        EmployeeEntity employee,
+        IReadOnlyCollection<long> previousCompanyIds,
+        IReadOnlyCollection<long> companyIds,
+        ActorContext actor,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        var moves = await DeductionCompanyRules.ApplyAsync(
+            db, [employee.EmployeeId], actor.EmployeeId, now, ct, previousCompanyIds);
+        await db.SaveChangesAsync(ct);
+        return !string.Equals(employee.Role, AuthRepository.RoleEmployee, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : await DeductionCompanyRules.DescribeAsync(
+                db,
+                employee.EmployeeId,
+                moves,
+                previousCompanyIds.Except(companyIds).ToList(),
+                actor.IsSupervisor ? actor.AssignedCompanyIds : null,
+                ct);
+    }
+
     public async Task<ServiceResult<EmployeeProfileDto>> GetProfileAsync(
         string? sessionToken,
         long employeeId,
@@ -366,7 +367,6 @@ public sealed class EmployeeService : IEmployeeService
         var employeeEntity = await db.Employees
             .AsNoTracking()
             .Include(e => e.Salary)
-            .Include(e => e.Benefits)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
             .Include(e => e.EmployeeCompanies)
                 .ThenInclude(ec => ec.Company)
@@ -407,7 +407,8 @@ public sealed class EmployeeService : IEmployeeService
         var deductions = await db.EmployeeDeductions
             .AsNoTracking()
             .Include(d => d.ItemType)
-            .Where(d => d.EmployeeId == employeeId && d.Status == "ACTIVE" && d.Balance > 0)
+            .Where(d => d.EmployeeId == employeeId && d.Status == "ACTIVE" && d.Balance > 0
+                && (!auth.Actor.IsSupervisor || d.CompanyId == activeCompanyId))
             .OrderBy(d => d.ItemType.ItemName)
             .Select(d => new EmployeeDeductionSummaryDto(
                 d.ItemType.ItemName,
@@ -438,26 +439,8 @@ public sealed class EmployeeService : IEmployeeService
                 pd.NetSalary))
             .ToListAsync(ct);
 
-        DateOnly today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
-        decimal sss = employeeEntity.Benefits is { HasSss: true } bSss ? bSss.SssAmount : 0m;
-        decimal philHealth = employeeEntity.Benefits is { HasPhilHealth: true } bPhil ? bPhil.PhilHealthAmount : 0m;
-        decimal pagIbig = employeeEntity.Benefits is { HasPagIbig: true } bPag ? bPag.PagIbigAmount : 0m;
-
-        decimal grossMonthly = dto.BasicSalary + dto.ActiveAllowances;
-        decimal taxable = Math.Max(0m, grossMonthly - sss - philHealth - pagIbig);
-        var taxBrackets = (await db.TaxBrackets
-            .AsNoTracking()
-            .Where(t => t.PayBasis == "MONTHLY" && t.EffectiveFrom <= today && (t.EffectiveTo == null || t.EffectiveTo >= today))
-            .ToListAsync(ct))
-            .OrderBy(t => t.BracketFrom)
-            .ToList();
-
-        decimal estimatedTax = employeeEntity.Benefits is { HasWithholdingTax: true } bTax
-            ? bTax.WithholdingTaxAmount
-            : ComputeTax(taxBrackets, taxable);
-
         return ServiceResult<EmployeeProfileDto>.Ok(
-            new EmployeeProfileDto(dto, attendance, deductions, payrollHistory, sss, philHealth, pagIbig, estimatedTax),
+            new EmployeeProfileDto(dto, attendance, deductions, payrollHistory),
             auth);
     }
 
@@ -655,25 +638,6 @@ public sealed class EmployeeService : IEmployeeService
                     UpdatedAt = now
                 });
 
-                db.EmployeeBenefits.Add(new EmployeeBenefitsEntity
-                {
-                    EmployeeId = employee.EmployeeId,
-                    HasSss = validated.HasSss,
-                    SssAmount = validated.SssAmount,
-                    HasPhilHealth = validated.HasPhilHealth,
-                    PhilHealthAmount = validated.PhilHealthAmount,
-                    HasPagIbig = validated.HasPagIbig,
-                    PagIbigAmount = validated.PagIbigAmount,
-                    HasCashBond = validated.HasCashBond,
-                    CashBondAmount = validated.CashBondAmount,
-                    HasOthers = validated.HasOthers,
-                    OthersAmount = validated.OthersAmount,
-                    HasWithholdingTax = validated.HasWithholdingTax,
-                    WithholdingTaxAmount = validated.WithholdingTaxAmount,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                });
-
                 db.AuditLogs.Add(new AuditLogEntity
                 {
                     EmployeeId = auth.Actor.EmployeeId,
@@ -694,20 +658,21 @@ public sealed class EmployeeService : IEmployeeService
                         date_hired = employee.DateHired,
                         working_days = employee.WorkingDays,
                         salary_type = validated.SalaryType,
-                        basic_salary = validated.BasicSalary,
-                        has_withholding_tax = validated.HasWithholdingTax,
-                        withholding_tax_amount = validated.WithholdingTaxAmount
+                        basic_salary = validated.BasicSalary
                     }),
                     CreatedAt = now
                 });
 
                 await db.SaveChangesAsync(ct);
+                string? deductions = await UpdateDeductionsAsync(db, employee, [], requestedCompanyIds, auth.Actor, now, ct);
                 await tx.CommitAsync(ct);
 
                 IReadOnlyCollection<long>? visibleCompanyIds = auth.Actor.IsSupervisor
                     ? auth.Actor.AssignedCompanyIds
                     : null;
-                return ServiceResult<EmployeeDto>.Ok(await LoadDtoAsync(db, employee.EmployeeId, visibleCompanyIds, ct), auth);
+                return ServiceResult<EmployeeDto>.Ok(
+                    (await LoadDtoAsync(db, employee.EmployeeId, visibleCompanyIds, ct)) with { DeductionNotice = deductions },
+                    auth);
             }
             catch (Exception ex) when (autoGenerateCode && attempt < maxCodeRetries - 1 && IsEmployeeCodeUniqueViolation(ex))
             {
@@ -780,7 +745,6 @@ public sealed class EmployeeService : IEmployeeService
             if (employee is not null)
             {
                 await db.Entry(employee).Reference(e => e.Salary).LoadAsync(ct);
-                await db.Entry(employee).Reference(e => e.Benefits).LoadAsync(ct);
                 await db.Entry(employee).Reference(e => e.AssignedShift).LoadAsync(ct);
                 await db.Entry(employee).Collection(e => e.EmployeeCompanies).Query().Include(ec => ec.Company).LoadAsync(ct);
             }
@@ -789,7 +753,6 @@ public sealed class EmployeeService : IEmployeeService
         {
             employee = await db.Employees
                 .Include(e => e.Salary)
-                .Include(e => e.Benefits)
                 .Include(e => e.AssignedShift)
                 .Include(e => e.EmployeeCompanies)
                     .ThenInclude(ec => ec.Company)
@@ -946,9 +909,7 @@ public sealed class EmployeeService : IEmployeeService
             date_hired = employee.DateHired,
             working_days = employee.WorkingDays,
             salary_type = employee.Salary?.SalaryType,
-            basic_salary = employee.Salary?.BasicSalary,
-            has_withholding_tax = employee.Benefits?.HasWithholdingTax ?? false,
-            withholding_tax_amount = employee.Benefits?.WithholdingTaxAmount ?? 0m
+            basic_salary = employee.Salary?.BasicSalary
         });
 
         bool authIdentityOrStatusChanged = (isSupervisor || isAdminTarget) && (
@@ -1030,44 +991,6 @@ public sealed class EmployeeService : IEmployeeService
                 employee.Salary.UpdatedAt = now;
             }
 
-            if (employee.Benefits is null)
-            {
-                db.EmployeeBenefits.Add(new EmployeeBenefitsEntity
-                {
-                    EmployeeId = employee.EmployeeId,
-                    HasSss = validated.HasSss,
-                    SssAmount = validated.SssAmount,
-                    HasPhilHealth = validated.HasPhilHealth,
-                    PhilHealthAmount = validated.PhilHealthAmount,
-                    HasPagIbig = validated.HasPagIbig,
-                    PagIbigAmount = validated.PagIbigAmount,
-                    HasCashBond = validated.HasCashBond,
-                    CashBondAmount = validated.CashBondAmount,
-                    HasOthers = validated.HasOthers,
-                    OthersAmount = validated.OthersAmount,
-                    HasWithholdingTax = validated.HasWithholdingTax,
-                    WithholdingTaxAmount = validated.WithholdingTaxAmount,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                });
-            }
-            else
-            {
-                employee.Benefits.HasSss = validated.HasSss;
-                employee.Benefits.SssAmount = validated.SssAmount;
-                employee.Benefits.HasPhilHealth = validated.HasPhilHealth;
-                employee.Benefits.PhilHealthAmount = validated.PhilHealthAmount;
-                employee.Benefits.HasPagIbig = validated.HasPagIbig;
-                employee.Benefits.PagIbigAmount = validated.PagIbigAmount;
-                employee.Benefits.HasCashBond = validated.HasCashBond;
-                employee.Benefits.CashBondAmount = validated.CashBondAmount;
-                employee.Benefits.HasOthers = validated.HasOthers;
-                employee.Benefits.OthersAmount = validated.OthersAmount;
-                employee.Benefits.HasWithholdingTax = validated.HasWithholdingTax;
-                employee.Benefits.WithholdingTaxAmount = validated.WithholdingTaxAmount;
-                employee.Benefits.UpdatedAt = now;
-            }
-
             db.AuditLogs.Add(new AuditLogEntity
             {
                 EmployeeId = auth.Actor.EmployeeId,
@@ -1089,9 +1012,7 @@ public sealed class EmployeeService : IEmployeeService
                     date_hired = employee.DateHired,
                     working_days = employee.WorkingDays,
                     salary_type = "DAILY",
-                    basic_salary = validated.BasicSalary,
-                    has_withholding_tax = validated.HasWithholdingTax,
-                    withholding_tax_amount = validated.WithholdingTaxAmount
+                    basic_salary = validated.BasicSalary
                 }),
                 CreatedAt = now
             });
@@ -1100,14 +1021,14 @@ public sealed class EmployeeService : IEmployeeService
             RecalculationResult? recalculated = shift is null || shift.ShiftId == oldShiftId
                 ? null
                 : await AttendanceRecalculator.RunAsync(db, shift.CompanyId, shift, [employeeId], auth.Actor.EmployeeId, now, ct);
-            await db.SaveChangesAsync(ct);
+            string? deductions = await UpdateDeductionsAsync(db, employee, currentCompanyIds, finalCompanyIds, auth.Actor, now, ct);
             await tx.CommitAsync(ct);
 
             IReadOnlyCollection<long>? visibleCompanyIds = auth.Actor.IsSupervisor
                 ? auth.Actor.AssignedCompanyIds
                 : null;
             return ServiceResult<EmployeeDto>.Ok(
-                (await LoadDtoAsync(db, employee.EmployeeId, visibleCompanyIds, ct)) with { Recalculated = recalculated },
+                (await LoadDtoAsync(db, employee.EmployeeId, visibleCompanyIds, ct)) with { Recalculated = recalculated, DeductionNotice = deductions },
                 auth);
         }
         catch (Exception ex) when (IsDatabasePersistenceException(ex))
@@ -1415,11 +1336,11 @@ public sealed class EmployeeService : IEmployeeService
         RecalculationResult? recalculated = oldPrimaryCompanyId == targetPrimaryCompanyId || shift is null
             ? null
             : await AttendanceRecalculator.RunAsync(db, targetPrimaryCompanyId, shift, [employeeId], auth.Actor.EmployeeId, now, ct);
-        await db.SaveChangesAsync(ct);
+        string? deductions = await UpdateDeductionsAsync(db, employee, oldCompanyIds, distinctTargetIds, auth.Actor, now, ct);
         await tx.CommitAsync(ct);
 
         return ServiceResult<EmployeeDto>.Ok(
-            (await LoadDtoAsync(db, employee.EmployeeId, null, ct)) with { Recalculated = recalculated },
+            (await LoadDtoAsync(db, employee.EmployeeId, null, ct)) with { Recalculated = recalculated, DeductionNotice = deductions },
             auth);
     }
 
@@ -1642,15 +1563,7 @@ public sealed class EmployeeService : IEmployeeService
         IReadOnlyCollection<long>? visibleCompanyIds,
         CancellationToken ct)
     {
-        var entity = await db.Employees
-            .AsNoTracking()
-            .Include(e => e.EmployeeCompanies)
-                .ThenInclude(ec => ec.Company)
-            .Include(e => e.AssignedShift)
-            .Include(e => e.Salary)
-            .Include(e => e.Benefits)
-            .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
-            .SingleAsync(e => e.EmployeeId == employeeId, ct);
+        var entity = await WithDetails(db).SingleAsync(e => e.EmployeeId == employeeId, ct);
 
         return MapToDto(entity, visibleCompanyIds);
     }
@@ -1688,19 +1601,7 @@ public sealed class EmployeeService : IEmployeeService
             e.DateHired,
             e.Shift,
             e.WorkingDays,
-            e.Benefits != null && e.Benefits.HasSss,
-            e.Benefits != null ? e.Benefits.SssAmount : 0m,
-            e.Benefits != null && e.Benefits.HasPhilHealth,
-            e.Benefits != null ? e.Benefits.PhilHealthAmount : 0m,
-            e.Benefits != null && e.Benefits.HasPagIbig,
-            e.Benefits != null ? e.Benefits.PagIbigAmount : 0m,
-            e.Benefits != null && e.Benefits.HasCashBond,
-            e.Benefits != null ? e.Benefits.CashBondAmount : 0m,
-            e.Benefits != null && e.Benefits.HasOthers,
-            e.Benefits != null ? e.Benefits.OthersAmount : 0m,
             e.Role,
-            e.Benefits != null && e.Benefits.HasWithholdingTax,
-            e.Benefits != null ? e.Benefits.WithholdingTaxAmount : 0m,
             e.RestDays,
             e.ShiftId,
             e.AssignedShift?.ShiftName,
@@ -1791,40 +1692,5 @@ public sealed class EmployeeService : IEmployeeService
         }
 
         return null;
-    }
-
-    private static decimal ComputeContribution(
-        IReadOnlyList<ContributionRateEntity> rates,
-        string type,
-        decimal basicSalary)
-    {
-        var match = rates.FirstOrDefault(r =>
-            string.Equals(r.ContributionType, type, StringComparison.OrdinalIgnoreCase)
-            && basicSalary >= r.SalaryFrom
-            && (r.SalaryTo is null || basicSalary <= r.SalaryTo.Value));
-
-        if (match is null)
-        {
-            return 0m;
-        }
-
-        return string.Equals(match.RateType, "PERCENTAGE", StringComparison.OrdinalIgnoreCase)
-            ? Math.Round(basicSalary * match.EmployeeShare, 2)
-            : Math.Round(match.EmployeeShare, 2);
-    }
-
-    private static decimal ComputeTax(IReadOnlyList<TaxBracketEntity> brackets, decimal taxableIncome)
-    {
-        var bracket = brackets.FirstOrDefault(b =>
-            taxableIncome >= b.BracketFrom
-            && (b.BracketTo is null || taxableIncome <= b.BracketTo.Value));
-
-        if (bracket is null)
-        {
-            return 0m;
-        }
-
-        decimal excess = Math.Max(0m, taxableIncome - bracket.BracketFrom);
-        return Math.Round(bracket.BaseTax + (excess * bracket.Rate), 2);
     }
 }

@@ -39,6 +39,7 @@ public abstract class PayrollTestBase : IDisposable
     protected readonly AttendanceImportService _attendance;
     protected readonly PayrollRunService _runs;
     protected readonly LoanService _loans;
+    protected readonly EmployeeDeductionSettingsService _deductions;
     protected readonly ShiftService _shifts;
 
     protected PayrollTestBase()
@@ -52,7 +53,7 @@ public abstract class PayrollTestBase : IDisposable
         using (var db = NewDb())
         {
             db.Database.EnsureCreated();
-            foreach (string code in PayrollItemCodes.Contributions.Concat(PayrollItemCodes.Loans))
+            foreach (string code in PayrollItemCodes.Contributions.Concat(PayrollItemCodes.Loans).Append(PayrollItemCodes.Tax))
             {
                 db.PayrollItemTypes.Add(new PayrollItemTypeEntity { ItemCode = code, ItemName = code, Category = "DEDUCTION" });
             }
@@ -79,6 +80,7 @@ public abstract class PayrollTestBase : IDisposable
         _payroll = new PayrollComputationService(_config, _employees, _attendance);
         _runs = new PayrollRunService(_authz, _payroll, NewDb, _clock);
         _loans = new LoanService(_authz, NewDb, _clock);
+        _deductions = new EmployeeDeductionSettingsService(_authz, NewDb, _clock);
         _shifts = new ShiftService(_authz, NewDb, _clock);
     }
 
@@ -194,12 +196,26 @@ public abstract class PayrollTestBase : IDisposable
         Rates(),
         Brackets(),
         new Dictionary<string, string>(),
-        items);
+        items)
+    {
+        DeductionSettings = Settings()
+    };
+
+    /// <summary>Settings of the test employee: company rate for everything, except the ones given.</summary>
+    protected static IReadOnlyDictionary<long, IReadOnlyDictionary<string, DeductionSetting>> Settings(
+        params (string Type, DeductionSetting Setting)[] changed)
+    {
+        var settings = DeductionTypes.All.ToDictionary(t => t, _ => new DeductionSetting(DeductionModes.CompanyRate));
+        foreach (var (type, setting) in changed)
+        {
+            settings[type] = setting;
+        }
+        return new Dictionary<long, IReadOnlyDictionary<string, DeductionSetting>> { [1] = settings };
+    }
 
     protected static EmployeeRecord Employee(decimal dailyRate) => new(
         "EMP-1", "E", "Employee", "Company", "Morning", "Active", DateTime.MinValue, "",
         dailyRate, 0m, [],
-        HasSss: true, HasPhilHealth: true, HasPagIbig: true,
         DbEmployeeId: 1, DatabaseId: 1);
 
     protected static AttendanceRecord Day(int day, decimal worked = 1m, int late = 0, int overtime = 0, int undertime = 0) => new(

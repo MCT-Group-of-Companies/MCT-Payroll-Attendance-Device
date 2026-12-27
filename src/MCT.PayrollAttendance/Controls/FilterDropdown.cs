@@ -117,6 +117,13 @@ public class FilterDropdown : UserControl
         }
     }
 
+    /// <summary>What a screen reader says for this dropdown. The inner control is the one that gets the focus.</summary>
+    public void SetAccessibleName(string name)
+    {
+        AccessibleName = name;
+        _select.AccessibleName = name;
+    }
+
     public void SetItems(IEnumerable<string> items, string? defaultSelection = null)
     {
         _items = items.ToArray();

@@ -700,6 +700,10 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .HasColumnType("numeric(15,2)")
                         .HasColumnName("balance");
 
+                    b.Property<long?>("CompanyId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("company_id");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -741,6 +745,23 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .HasColumnType("character varying(250)")
                         .HasColumnName("remarks");
 
+                    b.Property<string>("ReturnNote")
+                        .HasMaxLength(250)
+                        .HasColumnType("character varying(250)")
+                        .HasColumnName("return_note");
+
+                    b.Property<decimal?>("ReturnedAmount")
+                        .HasColumnType("numeric(15,2)")
+                        .HasColumnName("returned_amount");
+
+                    b.Property<long?>("ReturnedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("returned_by");
+
+                    b.Property<DateOnly?>("ReturnedOn")
+                        .HasColumnType("date")
+                        .HasColumnName("returned_on");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -767,7 +788,80 @@ namespace MCT.PayrollAttendance.Data.Migrations
 
                     b.HasIndex("ReferencePeriodId");
 
-                    b.ToTable("employee_deductions");
+                    b.HasIndex("ReturnedBy");
+
+                    b.HasIndex("CompanyId", "Status")
+                        .HasDatabaseName("ix_employee_deductions_company_status");
+
+                    b.ToTable("employee_deductions", t =>
+                        {
+                            t.HasCheckConstraint("ck_employee_deductions_status", "status IN ('ACTIVE','SUSPENDED','PAID','CANCELLED','RETURNED')");
+                        });
+                });
+
+            modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.EmployeeDeductionSettingEntity", b =>
+                {
+                    b.Property<long>("SettingId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("setting_id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("SettingId"));
+
+                    b.Property<long>("CompanyId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("company_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<decimal?>("CustomAmount")
+                        .HasColumnType("numeric(15,2)")
+                        .HasColumnName("custom_amount");
+
+                    b.Property<string>("DeductionType")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("deduction_type");
+
+                    b.Property<long>("EmployeeId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("employee_id");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("mode");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<long?>("UpdatedBy")
+                        .HasColumnType("bigint")
+                        .HasColumnName("updated_by");
+
+                    b.HasKey("SettingId");
+
+                    b.HasIndex("CompanyId");
+
+                    b.HasIndex("UpdatedBy");
+
+                    b.HasIndex("EmployeeId", "CompanyId", "DeductionType")
+                        .IsUnique()
+                        .HasDatabaseName("ux_employee_deduction_settings_type");
+
+                    b.ToTable("employee_deduction_settings", t =>
+                        {
+                            t.HasCheckConstraint("ck_employee_deduction_settings_amount", "(mode = 'CUSTOM' AND custom_amount IS NOT NULL AND custom_amount > 0) OR (mode <> 'CUSTOM' AND custom_amount IS NULL)");
+
+                            t.HasCheckConstraint("ck_employee_deduction_settings_mode", "mode IN ('COMPANY_RATE','CUSTOM','NOT_ENROLLED')");
+
+                            t.HasCheckConstraint("ck_employee_deduction_settings_type", "deduction_type IN ('SSS','PHILHEALTH','PAGIBIG','TAX')");
+                        });
                 });
 
             modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.EmployeeEntity", b =>
@@ -1095,6 +1189,10 @@ namespace MCT.PayrollAttendance.Data.Migrations
                     b.Property<long>("PayrollId")
                         .HasColumnType("bigint")
                         .HasColumnName("payroll_id");
+
+                    b.Property<decimal?>("TaxableIncome")
+                        .HasColumnType("numeric(15,2)")
+                        .HasColumnName("taxable_income");
 
                     b.Property<decimal>("TotalAllowances")
                         .HasColumnType("numeric(15,2)")
@@ -1831,6 +1929,11 @@ namespace MCT.PayrollAttendance.Data.Migrations
 
             modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.EmployeeDeductionEntity", b =>
                 {
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.CompanyEntity", "Company")
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
                     b.HasOne("MCT.PayrollAttendance.Data.Entities.EmployeeEntity", "CreatedByEmployee")
                         .WithMany()
                         .HasForeignKey("CreatedBy")
@@ -1860,6 +1963,13 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.EmployeeEntity", "ReturnedByEmployee")
+                        .WithMany()
+                        .HasForeignKey("ReturnedBy")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Company");
+
                     b.Navigation("CreatedByEmployee");
 
                     b.Navigation("Employee");
@@ -1869,6 +1979,32 @@ namespace MCT.PayrollAttendance.Data.Migrations
                     b.Navigation("ItemType");
 
                     b.Navigation("ReferencePeriod");
+
+                    b.Navigation("ReturnedByEmployee");
+                });
+
+            modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.EmployeeDeductionSettingEntity", b =>
+                {
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.CompanyEntity", "Company")
+                        .WithMany()
+                        .HasForeignKey("CompanyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.EmployeeEntity", "Employee")
+                        .WithMany()
+                        .HasForeignKey("EmployeeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("MCT.PayrollAttendance.Data.Entities.EmployeeEntity", null)
+                        .WithMany()
+                        .HasForeignKey("UpdatedBy")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Company");
+
+                    b.Navigation("Employee");
                 });
 
             modelBuilder.Entity("MCT.PayrollAttendance.Data.Entities.EmployeeEntity", b =>

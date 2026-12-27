@@ -126,6 +126,102 @@ public sealed class ScreenTests : PayrollTestBase
         }
     }
 
+    [Fact]
+    public async Task EmployeeDeductions_CanBeReadChangedAndSaved()
+    {
+        World w = await SeedAsync();
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, CutoffStart, 5);
+        Ok(await _config.SaveItemAsync(w.SupA, w.CompanyA, new SaveItemRequest(null, "Uniform", false, "EVERY_PERIOD", "FIXED", 150m, "ALL", true, null, [])));
+        Ok(await _loans.CreateAsync(w.SupA, w.CompanyA, new CreateLoanRequest(w.EmployeeA, "LOAN", "Salary loan", 5000m, 500m, false)));
+        Ok(await _loans.CreateAsync(w.SupA, w.CompanyA, new CreateLoanRequest(w.EmployeeA, "CASH_BOND", "Tool bond", 3000m, 300m, false)));
+        LoanDto bond = (await _loans.ListAsync(w.SupA, w.CompanyA)).Data!.Single(l => l.IsBond);
+        var login = await _auth.LoginAsync(new LoginRequest("a@mct.local", "Password123!"));
+        AppSession.SetSession(login.User!, login.SessionToken!);
+        var record = CompanyScopeLoader.ToEmployeeRecord((await _employees.ListAsync(login.SessionToken, w.CompanyA)).Data!.Single(e => e.EmployeeId == w.EmployeeA));
+
+        UiThread.Run(() =>
+        {
+            using var form = new Form { ClientSize = new Size(1080, 1500) };
+            var host = new EmployeeProfileHostControl(record, "Payroll");
+            form.Controls.Add(host);
+            using Bitmap first = UiThread.Paint(form);
+            EmployeeDeductionsPanel panel = FindControls<EmployeeDeductionsPanel>(host).Single();
+            string all = string.Join("\n", Texts(panel));
+            Assert.All(["₱550.00", "₱1,100.00", "₱275.00", "₱100.00", "Estimate until approved", "Uniform", "-₱150.00"], t => Assert.Contains(t, all));
+
+            // Everything that takes input says what it is.
+            List<FilterDropdown> modes = FindControls<FilterDropdown>(panel).ToList();
+            List<AppTextBox> amounts = FindControls<AppTextBox>(panel).ToList();
+            Assert.Equal((4, 4), (modes.Count, amounts.Count));
+            Assert.All(modes.Cast<Control>().Concat(amounts), c => Assert.False(string.IsNullOrEmpty(c.AccessibleName)));
+            Assert.All(amounts, a => Assert.False(a.Enabled));
+
+            FilterDropdown sss = modes.Single(m => m.AccessibleName!.StartsWith("SSS"));
+            AppTextBox sssAmount = amounts.Single(a => a.AccessibleName!.StartsWith("SSS"));
+            AppButton save = FindControls<AppButton>(panel).Single(b => b.Text == "Save Deductions");
+            Choose(sss, "Custom amount");
+            Assert.True(sssAmount.Enabled);
+            int height = panel.Height;
+            save.PerformClick();
+            UiThread.WaitForData();
+            Assert.Contains("Enter an amount from 0.01", string.Join("\n", Texts(panel)));
+            Assert.True(panel.Height > height);
+            Assert.Equal(DeductionModes.CompanyRate, _deductions.GetAsync(login.SessionToken, w.CompanyA, w.EmployeeA).GetAwaiter().GetResult().Data![0].Mode);
+
+            // Not lost by looking at another tab first.
+            sssAmount.Text = "1000";
+            host.SelectTab("Overview");
+            host.SelectTab("Payroll");
+            save.PerformClick();
+            WaitUntil(() => Texts(panel).Any(t => t.StartsWith("Saved.")));
+            UiThread.WaitForData();
+            Assert.Contains("₱500.00", Texts(panel));
+            Assert.Equal(1000m, _deductions.GetAsync(login.SessionToken, w.CompanyA, w.EmployeeA).GetAwaiter().GetResult().Data![0].CustomAmount);
+
+            ShowModal(new ReturnBondModal(bond), "modal-bond-return");
+            ShowModal(new ConfirmModal("Approve Payroll", string.Join("\n", Enumerable.Range(1, 12).Select(i =>
+                $"• Employee Number {i} (EMP-{i}): ₱1,284.10 of tax from the first cutoff will not be collected."))), "modal-confirm-long");
+        });
+    }
+
+    [Fact]
+    public async Task TaxWarnings_AreShownAboveThePayrollTable()
+    {
+        World w = await SeedAsync();
+        DateTimeOffset now = _clock.Now;
+        _clock.Now = now.AddDays(-17);
+        Ok(await _config.SaveContributionFrequencyAsync(w.SupA, w.CompanyA, PayrollItemCodes.Tax, "SECOND_CUTOFF"));
+        _clock.Now = now;
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, CutoffStart, 5);
+        var login = await _auth.LoginAsync(new LoginRequest("a@mct.local", "Password123!"));
+        AppSession.SetSession(login.User!, login.SessionToken!);
+        UiThread.Run(() =>
+        {
+            PageShows(new PayrollProcessingControl(), "payroll-warning", "There is no attendance or payroll for Dec 1");
+            using var config = new PayrollConfigControl();
+            config.SelectTab("Tax");
+            WaitFor(config);
+            Assert.Contains("Second cutoff only", FindControls<FilterDropdown>(config).Select(d => d.SelectedItem));
+        });
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, new DateOnly(2026, 12, 1), 5);
+        UiThread.Run(() => PageShows(new DeductionsControl(), "deductions-pending"));
+        UiThread.Run(() => PageShows(new PayrollProcessingControl(), "payroll-pending", "Needs Fix"));
+    }
+
+    /// <summary>Picks an item the way a click does.</summary>
+    private static void Choose(FilterDropdown dropdown, string item) => FindControls<AntdUI.Select>(dropdown).Single().SelectedValue = item;
+
+    private static void WaitUntil(Func<bool> done)
+    {
+        long giveUpAt = Environment.TickCount64 + 20_000;
+        while (!done())
+        {
+            Assert.True(Environment.TickCount64 < giveUpAt, "The screen never got there.");
+            Application.DoEvents();
+            Thread.Sleep(5);
+        }
+    }
+
     /// <summary>Opens every tab and checks the texts expected in it. No tab asks for a start date.</summary>
     private static List<string> ShowConfiguration(string name, params (string Tab, string Text)[] expected)
     {

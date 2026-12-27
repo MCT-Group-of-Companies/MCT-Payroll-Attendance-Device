@@ -40,6 +40,45 @@ public class EmployeeAllowanceEntity
     public PayrollItemTypeEntity ItemType { get; set; } = null!;
 }
 
+/// <summary>How one company's rule for SSS, PhilHealth, Pag-IBIG, or tax applies to one employee.</summary>
+[Table("employee_deduction_settings")]
+public class EmployeeDeductionSettingEntity
+{
+    [Key]
+    [Column("setting_id")]
+    public long SettingId { get; set; }
+
+    [Column("employee_id")]
+    public long EmployeeId { get; set; }
+
+    [Column("company_id")]
+    public long CompanyId { get; set; }
+
+    [Required, MaxLength(50)]
+    [Column("deduction_type")]
+    public string DeductionType { get; set; } = string.Empty;
+
+    [Required, MaxLength(50)]
+    [Column("mode")]
+    public string Mode { get; set; } = "COMPANY_RATE";
+
+    /// <summary>The typed monthly amount. Set only when the mode is CUSTOM.</summary>
+    [Column("custom_amount", TypeName = "numeric(15,2)")]
+    public decimal? CustomAmount { get; set; }
+
+    [Column("updated_by")]
+    public long? UpdatedBy { get; set; }
+
+    [Column("created_at")]
+    public DateTimeOffset CreatedAt { get; set; }
+
+    [Column("updated_at")]
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    public EmployeeEntity Employee { get; set; } = null!;
+    public CompanyEntity Company { get; set; } = null!;
+}
+
 [Table("employee_deductions")]
 public class EmployeeDeductionEntity
 {
@@ -49,6 +88,10 @@ public class EmployeeDeductionEntity
 
     [Column("employee_id")]
     public long EmployeeId { get; set; }
+
+    /// <summary>The company whose payroll collects this. Null only for old rows whose company could not be found; those are never deducted.</summary>
+    [Column("company_id")]
+    public long? CompanyId { get; set; }
 
     [Column("item_type_id")]
     public long ItemTypeId { get; set; }
@@ -85,6 +128,20 @@ public class EmployeeDeductionEntity
     [Column("created_by")]
     public long? CreatedBy { get; set; }
 
+    /// <summary>What was given back when a cash bond was returned.</summary>
+    [Column("returned_amount", TypeName = "numeric(15,2)")]
+    public decimal? ReturnedAmount { get; set; }
+
+    [Column("returned_on")]
+    public DateOnly? ReturnedOn { get; set; }
+
+    [Column("returned_by")]
+    public long? ReturnedBy { get; set; }
+
+    [MaxLength(250)]
+    [Column("return_note")]
+    public string? ReturnNote { get; set; }
+
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }
 
@@ -95,7 +152,9 @@ public class EmployeeDeductionEntity
     public PayrollItemTypeEntity ItemType { get; set; } = null!;
     public PayrollPeriodEntity ReferencePeriod { get; set; } = null!;
     public PayrollPeriodEntity FirstDeductionPeriod { get; set; } = null!;
+    public CompanyEntity? Company { get; set; }
     public EmployeeEntity? CreatedByEmployee { get; set; }
+    public EmployeeEntity? ReturnedByEmployee { get; set; }
     public ICollection<DeductionScheduleEntity> Schedules { get; set; } = new List<DeductionScheduleEntity>();
 }
 

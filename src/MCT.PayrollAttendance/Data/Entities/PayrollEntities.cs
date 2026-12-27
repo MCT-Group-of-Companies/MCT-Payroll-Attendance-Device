@@ -105,6 +105,10 @@ public class PayrollDetailEntity
     [Column("basic_earned", TypeName = "numeric(15,2)")]
     public decimal BasicEarned { get; set; }
 
+    /// <summary>The pay that tax is computed on. Null means the row was saved before this was kept.</summary>
+    [Column("taxable_income", TypeName = "numeric(15,2)")]
+    public decimal? TaxableIncome { get; set; }
+
     /// <summary>JSON of the supervisor's manual edits (PayrollAdjustments); null when the row is fully computed.</summary>
     [Column("manual_edits")]
     public string? ManualEdits { get; set; }

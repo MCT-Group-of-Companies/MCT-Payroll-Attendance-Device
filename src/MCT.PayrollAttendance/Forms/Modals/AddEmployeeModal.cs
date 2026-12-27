@@ -220,13 +220,7 @@ public class AddEmployeeModal : BaseModalForm
                 existingEmployee.BasicSalary,
                 existingEmployee.Shift,
                 existingEmployee.DateHired,
-                existingEmployee.WorkingDays,
-                existingEmployee.HasSss, existingEmployee.SssAmount ?? 0m,
-                existingEmployee.HasPhilHealth, existingEmployee.PhilHealthAmount ?? 0m,
-                existingEmployee.HasPagIbig, existingEmployee.PagIbigAmount ?? 0m,
-                existingEmployee.HasCashBond, existingEmployee.CashBondAmount ?? 0m,
-                existingEmployee.HasOthers, existingEmployee.OthersAmount ?? 0m,
-                existingEmployee.HasWithholdingTax, existingEmployee.WithholdingTaxAmount ?? 0m);
+                existingEmployee.WorkingDays);
         }
         else
         {
@@ -318,18 +312,6 @@ public class AddEmployeeModal : BaseModalForm
             rawBasicSalary: _payrollFields.BasicSalaryText,
             dateHired: _payrollFields.DateHired,
             workingDays: _payrollFields.WorkingDays,
-            hasSss: _payrollFields.HasSss,
-            rawSssAmount: _payrollFields.SssAmountText,
-            hasPhilHealth: _payrollFields.HasPhilHealth,
-            rawPhilHealthAmount: _payrollFields.PhilHealthAmountText,
-            hasPagIbig: _payrollFields.HasPagIbig,
-            rawPagIbigAmount: _payrollFields.PagIbigAmountText,
-            hasCashBond: _payrollFields.HasCashBond,
-            rawCashBondAmount: _payrollFields.CashBondAmountText,
-            hasOthers: _payrollFields.HasOthers,
-            rawOthersAmount: _payrollFields.OthersAmountText,
-            hasWithholdingTax: _payrollFields.HasWithholdingTax,
-            rawWithholdingTaxAmount: _payrollFields.WithholdingTaxAmountText,
             isEditMode: _isEditMode,
             requireEmployeeCode: _isEditMode,
             requireEmail: false);
@@ -468,18 +450,6 @@ public class AddEmployeeModal : BaseModalForm
             BasicSalary: input.BasicSalary,
             Allowances: allowances,
             WorkingDays: (bool[])input.WorkingDays.Clone(),
-            HasSss: input.HasSss,
-            HasPhilHealth: input.HasPhilHealth,
-            HasPagIbig: input.HasPagIbig,
-            HasCashBond: input.HasCashBond,
-            HasOthers: input.HasOthers,
-            SssAmount: input.SssAmount,
-            PhilHealthAmount: input.PhilHealthAmount,
-            PagIbigAmount: input.PagIbigAmount,
-            CashBondAmount: input.CashBondAmount,
-            OthersAmount: input.OthersAmount,
-            HasWithholdingTax: input.HasWithholdingTax,
-            WithholdingTaxAmount: input.WithholdingTaxAmount,
             AssignedCompanies: assignedCompanies);
     }
 

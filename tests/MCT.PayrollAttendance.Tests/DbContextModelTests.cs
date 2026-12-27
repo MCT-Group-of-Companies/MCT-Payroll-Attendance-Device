@@ -19,13 +19,13 @@ public class DbContextModelTests
     }
 
     [Fact]
-    public void PayrollDbContext_Builds25EntitySchemaWithSupabaseAuthLinkAndNoPasswordHash()
+    public void PayrollDbContext_BuildsEntitySchemaWithSupabaseAuthLinkAndNoPasswordHash()
     {
         using var db = CreateDesignTimeContext();
         var entityTypes = db.Model.GetEntityTypes().ToList();
         var tableNames = entityTypes.Select(e => e.GetTableName()).ToHashSet(StringComparer.Ordinal);
 
-        Assert.Equal(26, entityTypes.Count);
+        Assert.Equal(27, entityTypes.Count);
 
         // Dropped tables must not exist
         Assert.DoesNotContain("users", tableNames);
@@ -39,6 +39,7 @@ public class DbContextModelTests
         Assert.Contains("companies", tableNames);
         Assert.Contains("employees", tableNames);
         Assert.Contains("employee_benefits", tableNames);
+        Assert.Contains("employee_deduction_settings", tableNames);
         Assert.Contains("employee_companies", tableNames);
         Assert.Contains("auth_sessions", tableNames);
         Assert.Contains("attendance", tableNames);
@@ -95,7 +96,7 @@ public class DbContextModelTests
     }
 
     [Fact]
-    public void PayrollDbContext_All18EmployeeForeignKeysTargetEmployeesWithExpectedDeleteBehaviorsAndNoShadowFks()
+    public void PayrollDbContext_AllEmployeeForeignKeysTargetEmployeesWithExpectedDeleteBehaviorsAndNoShadowFks()
     {
         using var db = CreateDesignTimeContext();
         var entityTypes = db.Model.GetEntityTypes().ToList();
@@ -108,7 +109,7 @@ public class DbContextModelTests
             .ToList();
         Assert.Empty(shadowProperties);
 
-        // Verify all 18 foreign keys pointing to employees(employee_id)
+        // Verify all foreign keys pointing to employees(employee_id)
         var employeeFks = entityTypes
             .SelectMany(e => e.GetForeignKeys())
             .Where(fk => fk.PrincipalEntityType.GetTableName() == "employees")
@@ -132,8 +133,11 @@ public class DbContextModelTests
             ("employee_allowances", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("employee_benefits", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("employee_companies", "employee_id", "employee_id", DeleteBehavior.Cascade),
+            ("employee_deduction_settings", "employee_id", "employee_id", DeleteBehavior.Cascade),
+            ("employee_deduction_settings", "updated_by", "employee_id", DeleteBehavior.SetNull),
             ("employee_deductions", "created_by", "employee_id", DeleteBehavior.SetNull),
             ("employee_deductions", "employee_id", "employee_id", DeleteBehavior.Cascade),
+            ("employee_deductions", "returned_by", "employee_id", DeleteBehavior.SetNull),
             ("employee_salaries", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("payroll_adjustments", "created_by", "employee_id", DeleteBehavior.SetNull),
             ("payroll_adjustments", "employee_id", "employee_id", DeleteBehavior.Cascade),
@@ -144,7 +148,6 @@ public class DbContextModelTests
             ("payrolls", "distributed_by", "employee_id", DeleteBehavior.SetNull),
         };
 
-        Assert.Equal(19, employeeFks.Count);
         Assert.Equal(expectedEmployeeFks, employeeFks);
 
         // Verify audit_logs.company_id is ON DELETE SET NULL and employees.company_id is removed.
@@ -167,6 +170,8 @@ public class DbContextModelTests
                 ("audit_logs", "company_id", DeleteBehavior.SetNull),
                 ("contribution_rates", "company_id", DeleteBehavior.Cascade),
                 ("employee_companies", "company_id", DeleteBehavior.Cascade),
+                ("employee_deduction_settings", "company_id", DeleteBehavior.Cascade),
+                ("employee_deductions", "company_id", DeleteBehavior.Cascade),
                 ("holidays", "company_id", DeleteBehavior.Cascade),
                 ("payroll_item_rules", "company_id", DeleteBehavior.Cascade),
                 ("payroll_item_types", "company_id", DeleteBehavior.Cascade),

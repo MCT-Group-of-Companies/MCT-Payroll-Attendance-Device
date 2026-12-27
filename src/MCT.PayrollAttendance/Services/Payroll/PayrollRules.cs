@@ -190,12 +190,15 @@ public static class PayrollItemCodes
     public const string CashAdvance = "CASH_ADVANCE";
     public const string OtherDeduction = "OTHER_DEDUCTION";
 
+    /// <summary>Money held for the employee until a target is reached, and given back when they leave.</summary>
+    public const string CashBond = "CASH_BOND";
+
     /// <summary>Basic pay is a column of payroll_details, not a stored item type.</summary>
     public const string Basic = "BASIC";
 
     public static readonly string[] Contributions = [SssEmployee, PhilHealthEmployee, PagIbigEmployee];
 
-    public static readonly string[] Loans = [Loan, CashAdvance, OtherDeduction];
+    public static readonly string[] Loans = [Loan, CashAdvance, OtherDeduction, CashBond];
 
     private static readonly HashSet<string> BuiltIn =
     [
@@ -219,7 +222,7 @@ public sealed record CompanyItemRule(
     bool IsTaxable,
     IReadOnlySet<long> EmployeeIds);
 
-/// <summary>The part of a loan or cash advance due in one cutoff.</summary>
+/// <summary>The part of a loan, cash advance, or cash bond due in one cutoff.</summary>
 public sealed record LoanInstallment(long DeductionId, long EmployeeId, string Code, string Label, decimal Amount);
 
 public enum HolidayType
@@ -240,4 +243,19 @@ public sealed record PayrollRules(
     public IReadOnlyDictionary<DateOnly, HolidayType> Holidays { get; init; } = new Dictionary<DateOnly, HolidayType>();
 
     public IReadOnlyList<LoanInstallment> Loans { get; init; } = [];
+
+    /// <summary>This company's settings for each employee, by deduction type. A missing one stops approval; it never means zero.</summary>
+    public IReadOnlyDictionary<long, IReadOnlyDictionary<string, DeductionSetting>> DeductionSettings { get; init; } =
+        new Dictionary<long, IReadOnlyDictionary<string, DeductionSetting>>();
+
+    /// <summary>Contributions of each employee that another active company deducts as well.</summary>
+    public IReadOnlyDictionary<long, IReadOnlyList<string>> SharedContributions { get; init; } = new Dictionary<long, IReadOnlyList<string>>();
+
+    /// <summary>Set only when tax is taken on the second cutoff.</summary>
+    public OtherCutoff? OtherCutoff { get; init; }
+
+    public bool IsTaxOnSecondCutoff => ContributionFrequencies.GetValueOrDefault(PayrollItemCodes.Tax) == "SECOND_CUTOFF";
+
+    public DeductionSetting? SettingOf(long? employeeId, string type) =>
+        employeeId is { } id && DeductionSettings.TryGetValue(id, out var settings) ? settings.GetValueOrDefault(type) : null;
 }

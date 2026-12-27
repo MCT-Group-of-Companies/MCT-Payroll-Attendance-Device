@@ -12,19 +12,7 @@ public sealed record EmployeeFormInput(
     string Status,
     decimal BasicSalary,
     DateOnly DateHired,
-    bool[] WorkingDays,
-    bool HasSss,
-    decimal SssAmount,
-    bool HasPhilHealth,
-    decimal PhilHealthAmount,
-    bool HasPagIbig,
-    decimal PagIbigAmount,
-    bool HasCashBond,
-    decimal CashBondAmount,
-    bool HasOthers,
-    decimal OthersAmount,
-    bool HasWithholdingTax,
-    decimal WithholdingTaxAmount);
+    bool[] WorkingDays);
 
 public sealed record EmployeeFormValidationResult(
     bool IsValid,
@@ -37,12 +25,6 @@ public sealed record EmployeeFormValidationResult(
     string? BasicSalaryError,
     string? DateHiredError,
     string? WorkingDaysError,
-    string? SssAmountError,
-    string? PhilHealthAmountError,
-    string? PagIbigAmountError,
-    string? CashBondAmountError,
-    string? OthersAmountError,
-    string? WithholdingTaxAmountError,
     EmployeeFormInput? Input);
 
 /// <summary>
@@ -60,18 +42,6 @@ public static class EmployeeFormValidator
         string? rawBasicSalary,
         DateOnly dateHired,
         bool[]? workingDays,
-        bool hasSss,
-        string? rawSssAmount,
-        bool hasPhilHealth,
-        string? rawPhilHealthAmount,
-        bool hasPagIbig,
-        string? rawPagIbigAmount,
-        bool hasCashBond,
-        string? rawCashBondAmount,
-        bool hasOthers,
-        string? rawOthersAmount,
-        bool hasWithholdingTax = false,
-        string? rawWithholdingTaxAmount = null,
         bool isEditMode = false,
         bool requireEmployeeCode = false,
         bool requireEmail = false,
@@ -100,13 +70,6 @@ public static class EmployeeFormValidator
         string? dateHiredError = dateHired > localToday ? "Date Hired cannot be in the future." : null;
         string? workingDaysError = ValidateWorkingDays(workingDays, out bool[] normalizedDays);
 
-        string? sssError = ValidateBenefitAmount("SSS", hasSss, rawSssAmount, out decimal sssAmount);
-        string? philHealthError = ValidateBenefitAmount("PhilHealth", hasPhilHealth, rawPhilHealthAmount, out decimal philHealthAmount);
-        string? pagIbigError = ValidateBenefitAmount("Pag-IBIG", hasPagIbig, rawPagIbigAmount, out decimal pagIbigAmount);
-        string? cashBondError = ValidateBenefitAmount("CashBond", hasCashBond, rawCashBondAmount, out decimal cashBondAmount);
-        string? othersError = ValidateBenefitAmount("Others", hasOthers, rawOthersAmount, out decimal othersAmount);
-        string? withholdingTaxError = ValidateBenefitAmount("Withholding Tax", hasWithholdingTax, rawWithholdingTaxAmount, out decimal withholdingTaxAmount);
-
         bool isValid = employeeCodeError is null
             && fullNameError is null
             && emailError is null
@@ -115,13 +78,7 @@ public static class EmployeeFormValidator
             && statusError is null
             && salaryError is null
             && dateHiredError is null
-            && workingDaysError is null
-            && sssError is null
-            && philHealthError is null
-            && pagIbigError is null
-            && cashBondError is null
-            && othersError is null
-            && withholdingTaxError is null;
+            && workingDaysError is null;
 
         EmployeeFormInput? input = isValid
             ? new EmployeeFormInput(
@@ -133,19 +90,7 @@ public static class EmployeeFormValidator
                 Status: normalizedStatus,
                 BasicSalary: parsedSalary,
                 DateHired: dateHired,
-                WorkingDays: normalizedDays,
-                HasSss: hasSss,
-                SssAmount: sssAmount,
-                HasPhilHealth: hasPhilHealth,
-                PhilHealthAmount: philHealthAmount,
-                HasPagIbig: hasPagIbig,
-                PagIbigAmount: pagIbigAmount,
-                HasCashBond: hasCashBond,
-                CashBondAmount: cashBondAmount,
-                HasOthers: hasOthers,
-                OthersAmount: othersAmount,
-                HasWithholdingTax: hasWithholdingTax,
-                WithholdingTaxAmount: withholdingTaxAmount)
+                WorkingDays: normalizedDays)
             : null;
 
         return new EmployeeFormValidationResult(
@@ -159,12 +104,6 @@ public static class EmployeeFormValidator
             salaryError,
             dateHiredError,
             workingDaysError,
-            sssError,
-            philHealthError,
-            pagIbigError,
-            cashBondError,
-            othersError,
-            withholdingTaxError,
             input);
     }
 
@@ -302,24 +241,6 @@ public static class EmployeeFormValidator
         }
 
         normalized = (bool[])workingDays.Clone();
-        return null;
-    }
-
-    private static string? ValidateBenefitAmount(string label, bool isChecked, string? raw, out decimal amount)
-    {
-        if (!isChecked)
-        {
-            amount = 0m;
-            return null;
-        }
-
-        if (!decimal.TryParse((raw ?? string.Empty).Trim(), out decimal value) || value < 0m)
-        {
-            amount = 0m;
-            return $"{label} amount must be >= 0.";
-        }
-
-        amount = Math.Round(value, 2, MidpointRounding.AwayFromZero);
         return null;
     }
 }

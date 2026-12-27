@@ -297,7 +297,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
         grid.SetColumnSpan(companiesField, 2);
         grid.Controls.Add(companiesField, 0, _isEdit ? 3 : 4);
 
-        _payrollFields = new EmployeePayrollFieldsControl();
+        _payrollFields = new EmployeePayrollFieldsControl { ShowsDeductionsNote = false };
         _payrollFields.FieldsChanged += (_, _) => ClearError();
 
         if (existing is not null)
@@ -306,13 +306,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
                 existing.BasicSalary,
                 existing.Shift,
                 existing.DateHired == default ? DateTime.Today : existing.DateHired.ToDateTime(TimeOnly.MinValue),
-                EmployeeDirectoryService.ParseWorkingDays(existing.WorkingDays),
-                existing.HasSss, existing.SssAmount,
-                existing.HasPhilHealth, existing.PhilHealthAmount,
-                existing.HasPagIbig, existing.PagIbigAmount,
-                existing.HasCashBond, existing.CashBondAmount,
-                existing.HasOthers, existing.OthersAmount,
-                existing.HasWithholdingTax, existing.WithholdingTaxAmount);
+                EmployeeDirectoryService.ParseWorkingDays(existing.WorkingDays));
         }
         else
         {
@@ -372,18 +366,6 @@ public sealed class UserAccountEditorModal : BaseModalForm
             rawBasicSalary: _payrollFields.BasicSalaryText,
             dateHired: _payrollFields.DateHired,
             workingDays: _payrollFields.WorkingDays,
-            hasSss: _payrollFields.HasSss,
-            rawSssAmount: _payrollFields.SssAmountText,
-            hasPhilHealth: _payrollFields.HasPhilHealth,
-            rawPhilHealthAmount: _payrollFields.PhilHealthAmountText,
-            hasPagIbig: _payrollFields.HasPagIbig,
-            rawPagIbigAmount: _payrollFields.PagIbigAmountText,
-            hasCashBond: _payrollFields.HasCashBond,
-            rawCashBondAmount: _payrollFields.CashBondAmountText,
-            hasOthers: _payrollFields.HasOthers,
-            rawOthersAmount: _payrollFields.OthersAmountText,
-            hasWithholdingTax: _payrollFields.HasWithholdingTax,
-            rawWithholdingTaxAmount: _payrollFields.WithholdingTaxAmountText,
             isEditMode: _isEdit,
             requireEmployeeCode: _isEdit,
             requireEmail: true);
@@ -400,12 +382,6 @@ public sealed class UserAccountEditorModal : BaseModalForm
                 ?? validation.ShiftError
                 ?? validation.DateHiredError
                 ?? validation.WorkingDaysError
-                ?? validation.SssAmountError
-                ?? validation.PhilHealthAmountError
-                ?? validation.PagIbigAmountError
-                ?? validation.CashBondAmountError
-                ?? validation.OthersAmountError
-                ?? validation.WithholdingTaxAmountError
                 ?? "Please check the required fields.";
 
             ShowError(firstError);
@@ -438,19 +414,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
                     BasicSalary: input.BasicSalary,
                     Shift: shiftUpper,
                     DateHired: input.DateHired,
-                    WorkingDays: workingDaysStr,
-                    HasSss: input.HasSss,
-                    SssAmount: input.SssAmount,
-                    HasPhilHealth: input.HasPhilHealth,
-                    PhilHealthAmount: input.PhilHealthAmount,
-                    HasPagIbig: input.HasPagIbig,
-                    PagIbigAmount: input.PagIbigAmount,
-                    HasCashBond: input.HasCashBond,
-                    CashBondAmount: input.CashBondAmount,
-                    HasOthers: input.HasOthers,
-                    OthersAmount: input.OthersAmount,
-                    HasWithholdingTax: input.HasWithholdingTax,
-                    WithholdingTaxAmount: input.WithholdingTaxAmount))
+                    WorkingDays: workingDaysStr))
                 : await _onCreateAsync!(new CreateUserRequest(
                     EmployeeCode: string.Empty,
                     FullName: input.FullName,
@@ -461,19 +425,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
                     BasicSalary: input.BasicSalary,
                     Shift: shiftUpper,
                     DateHired: input.DateHired,
-                    WorkingDays: workingDaysStr,
-                    HasSss: input.HasSss,
-                    SssAmount: input.SssAmount,
-                    HasPhilHealth: input.HasPhilHealth,
-                    PhilHealthAmount: input.PhilHealthAmount,
-                    HasPagIbig: input.HasPagIbig,
-                    PagIbigAmount: input.PagIbigAmount,
-                    HasCashBond: input.HasCashBond,
-                    CashBondAmount: input.CashBondAmount,
-                    HasOthers: input.HasOthers,
-                    OthersAmount: input.OthersAmount,
-                    HasWithholdingTax: input.HasWithholdingTax,
-                    WithholdingTaxAmount: input.WithholdingTaxAmount));
+                    WorkingDays: workingDaysStr));
 
             LastResult = result;
 

@@ -111,7 +111,8 @@ CREATE TABLE employee_salaries (
     updated_at      TIMESTAMPTZ   NOT NULL DEFAULT now()
 );
 
--- One statutory benefits configuration row per employee.
+-- Old statutory benefits, one row per employee. Migration v11 moves these to employee_deduction_settings (one row per
+-- employee, company, and deduction type). The app no longer reads or writes this table; it is kept for a while as a backup.
 CREATE TABLE employee_benefits (
     benefit_id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     employee_id        BIGINT        NOT NULL UNIQUE REFERENCES employees(employee_id) ON DELETE CASCADE,
@@ -133,7 +134,7 @@ CREATE TABLE employee_benefits (
 
 -- ---------------------------------------------------------------------
 -- 2. PAYROLL LOOKUPS & CONFIGURATION (FR-CON-001..009)
---    New databases: after this file, also run migrations/v6_to_v7_company_configuration.sql, v7_to_v8_company_rates.sql, v8_to_v9_payroll_runs.sql, and v9_to_v10_daily_pay_and_shifts.sql.
+--    New databases: after this file, also run migrations/v6_to_v7_company_configuration.sql, v7_to_v8_company_rates.sql, v8_to_v9_payroll_runs.sql, v9_to_v10_daily_pay_and_shifts.sql, and v10_to_v11_employee_deductions.sql.
 -- ---------------------------------------------------------------------
 CREATE TABLE payroll_periods (
     payroll_period_id  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -235,6 +236,7 @@ CREATE TABLE employee_allowances (
 CREATE INDEX ix_employee_allowances_employee ON employee_allowances (employee_id, status);
 
 -- Loans, cash advances and other company deductions (item_type_id says which).
+-- Migration v11 adds company_id (whose payroll collects it), the cash bond return columns, and the RETURNED status.
 CREATE TABLE employee_deductions (
     deduction_id               BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     employee_id                BIGINT        NOT NULL REFERENCES employees(employee_id) ON DELETE CASCADE,

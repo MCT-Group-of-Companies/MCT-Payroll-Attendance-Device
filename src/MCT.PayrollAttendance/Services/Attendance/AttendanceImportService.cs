@@ -439,6 +439,17 @@ public sealed class AttendanceImportService : IAttendanceImportService
         }
 
         await using var db = _contextFactory();
+        return ServiceResult<IReadOnlyList<AttendanceRecord>>.Ok(await LoadRecordsAsync(db, companyId, from, to, employeeCode, ct), auth);
+    }
+
+    internal static async Task<IReadOnlyList<AttendanceRecord>> LoadRecordsAsync(
+        PayrollDbContext db,
+        long companyId,
+        DateOnly? from,
+        DateOnly? to,
+        string? employeeCode,
+        CancellationToken ct)
+    {
         var query = db.AttendanceRecords
             .AsNoTracking()
             .Include(a => a.Employee)
@@ -462,7 +473,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
             .ThenBy(a => a.Employee.EmployeeName)
             .ToListAsync(ct);
 
-        IReadOnlyList<AttendanceRecord> records = entities.Select(a =>
+        return entities.Select(a =>
         {
             string uiStatus = a.AttendanceStatus switch
             {
@@ -494,8 +505,6 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 UndertimeMinutes: (int)Math.Round(a.UndertimeHours * 60m),
                 ScheduledMinutes: a.ScheduledMinutes);
         }).ToList();
-
-        return ServiceResult<IReadOnlyList<AttendanceRecord>>.Ok(records, auth);
     }
 
     private sealed record ParsedRow(

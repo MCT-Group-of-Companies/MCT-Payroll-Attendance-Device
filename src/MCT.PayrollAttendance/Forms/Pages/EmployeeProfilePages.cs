@@ -26,6 +26,7 @@ public class EmployeeProfileHostControl : UserControl
     private bool _showFullAttendanceHistory;
     private string _selectedPayslipPeriod = "All Periods";
     private EmployeeProfileDto? _profile;
+    private EmployeeDeductionsPanel? _deductions;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool CanViewSalary { get; set; } = true;
@@ -234,6 +235,15 @@ public class EmployeeProfileHostControl : UserControl
                     MessageBoxIcon.Error);
             }
         }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _deductions?.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     public void SelectTab(string tabKey)
@@ -508,25 +518,42 @@ public class EmployeeProfileHostControl : UserControl
             };
         }
 
-        if (_payrolls.Data is not { Count: > 0 } payrolls)
+        if (!AppSession.IsSupervisor || _employee.DatabaseId is not { } employeeId)
         {
             return NoPayroll();
         }
-        PayrollResult pay = payrolls[0].Rows[0].Pay;
 
-        var layout = new TableLayoutPanel
+        // Kept while the profile is open, so changes not saved yet survive a visit to another tab.
+        _deductions ??= new EmployeeDeductionsPanel(employeeId);
+        var layout = new Panel { Dock = DockStyle.Top, BackColor = AppTheme.Colors.SurfaceWhite };
+        void Stack(params Control[] fromTheTop)
         {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 2,
-            BackColor = AppTheme.Colors.SurfaceWhite
-        };
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 268f));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            // Docked from the top, so the last one added is shown first.
+            layout.Controls.AddRange(fromTheTop.Reverse().ToArray());
+            for (int i = 0; i < fromTheTop.Length; i++)
+            {
+                fromTheTop[i].TabIndex = i;
+            }
+            void Fit() => layout.Height = layout.Controls.Cast<Control>().Sum(c => c.Height);
+            _deductions.SizeChanged += (_, _) => Fit();
+            Fit();
+        }
+        static Panel Gap() => new() { Dock = DockStyle.Top, Height = 14, BackColor = AppTheme.Colors.SurfaceWhite };
+
+        if (_payrolls.Data is not { Count: > 0 } payrolls)
+        {
+            EmptyState none = NoPayroll();
+            none.Dock = DockStyle.Top;
+            none.Height = 200;
+            Stack(_deductions, Gap(), none);
+            return layout;
+        }
+        PayrollResult pay = payrolls[0].Rows[0].Pay;
 
         var topCards = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
+            Height = 290,
             ColumnCount = 2,
             RowCount = 1,
             Margin = new Padding(0, 0, 0, 14)
@@ -543,7 +570,7 @@ public class EmployeeProfileHostControl : UserControl
         topCards.Controls.Add(earningsCard, 0, 0);
         topCards.Controls.Add(deductionsCard, 1, 0);
 
-        var historyCard = new SectionCard { Dock = DockStyle.Fill, Title = "Payroll History" };
+        var historyCard = new SectionCard { Dock = DockStyle.Top, Height = 320, Title = "Payroll History" };
         var grid = MctTableHelper.CreateTable(rowHeight: 44, headerHeight: 40);
         grid.Columns =
         [
@@ -578,8 +605,7 @@ public class EmployeeProfileHostControl : UserControl
             }
         };
 
-        layout.Controls.Add(topCards, 0, 0);
-        layout.Controls.Add(historyCard, 0, 1);
+        Stack(_deductions, Gap(), topCards, Gap(), historyCard);
         return layout;
     }
 

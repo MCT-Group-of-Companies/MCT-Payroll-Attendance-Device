@@ -38,19 +38,32 @@ public sealed class PayrollComputationService(
         DateOnly? periodStart = null,
         CancellationToken ct = default)
     {
-        var rules = await configuration.GetPayrollRulesAsync(sessionToken, companyId, periodCount, periodStart, ct);
+        // The three loads do not depend on each other, so they run together to save waiting on a distant database.
+        // Pay only reads attendance inside its cutoff, and no cutoff is longer than a month.
+        var rulesTask = configuration.GetPayrollRulesAsync(sessionToken, companyId, periodCount, periodStart, ct);
+        var peopleTask = employees.ListAsync(sessionToken, companyIdFilter: companyId, isActiveCompanyContext: true, ct: ct);
+        var recordsTask = attendance.ListByCompanyAsync(
+            sessionToken,
+            companyId,
+            isActiveCompanyContext: true,
+            from: periodCount == 1 ? periodStart : null,
+            to: periodCount == 1 ? periodStart?.AddDays(31) : null,
+            ct: ct);
+        await Task.WhenAll(rulesTask, peopleTask, recordsTask);
+
+        var rules = await rulesTask;
         if (!rules.IsSuccess || rules.Data is null)
         {
             return ServiceResult<PayrollRun>.Fail(rules.ErrorCode, rules.Message, rules.Authorization);
         }
 
-        var people = await employees.ListAsync(sessionToken, companyIdFilter: companyId, isActiveCompanyContext: true, ct: ct);
+        var people = await peopleTask;
         if (!people.IsSuccess || people.Data is null)
         {
             return ServiceResult<PayrollRun>.Fail(people.ErrorCode, people.Message, people.Authorization);
         }
 
-        var records = await attendance.ListByCompanyAsync(sessionToken, companyId, isActiveCompanyContext: true, ct: ct);
+        var records = await recordsTask;
         if (!records.IsSuccess || records.Data is null)
         {
             return ServiceResult<PayrollRun>.Fail(records.ErrorCode, records.Message, records.Authorization);

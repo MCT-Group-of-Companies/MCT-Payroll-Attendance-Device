@@ -1,5 +1,7 @@
+using System.Data.Common;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Data.Repositories;
@@ -21,7 +23,9 @@ public abstract class PayrollTestBase : IDisposable
     protected static readonly DateOnly CutoffStart = new(2026, 12, 16);
     protected static readonly DateOnly NextMonth = new(2027, 1, 1);
 
-    protected readonly SqliteConnection _connection = new("Data Source=:memory:");
+    // Each context gets its own connection, as in the app, so screens can load several things at once.
+    // This connection keeps the in-memory database alive.
+    protected readonly SqliteConnection _connection = new($"Data Source=file:mct-{Guid.NewGuid():N}?mode=memory&cache=shared");
     protected readonly DbContextOptions<PayrollDbContext> _options;
     protected readonly FixedClock _clock = new();
     private protected readonly FakeSupabaseAuthClient _supabaseAuth = new();
@@ -40,8 +44,11 @@ public abstract class PayrollTestBase : IDisposable
     protected PayrollTestBase()
     {
         _connection.Open();
-        _connection.CreateFunction("btrim", (string? value) => value?.Trim());
-        _options = new DbContextOptionsBuilder<PayrollDbContext>().UseSqlite(_connection).Options;
+        AddFunctions(_connection);
+        _options = new DbContextOptionsBuilder<PayrollDbContext>()
+            .UseSqlite(_connection.ConnectionString)
+            .AddInterceptors(new FunctionsOnOpen())
+            .Options;
         using (var db = NewDb())
         {
             db.Database.EnsureCreated();
@@ -66,6 +73,21 @@ public abstract class PayrollTestBase : IDisposable
         _runs = new PayrollRunService(_authz, _payroll, NewDb, _clock);
         _loans = new LoanService(_authz, NewDb, _clock);
         _shifts = new ShiftService(_authz, NewDb, _clock);
+    }
+
+    private static void AddFunctions(SqliteConnection connection) =>
+        connection.CreateFunction("btrim", (string? value) => value?.Trim());
+
+    private sealed class FunctionsOnOpen : DbConnectionInterceptor
+    {
+        public override void ConnectionOpened(DbConnection connection, ConnectionEndEventData eventData) =>
+            AddFunctions((SqliteConnection)connection);
+
+        public override Task ConnectionOpenedAsync(DbConnection connection, ConnectionEndEventData eventData, CancellationToken ct = default)
+        {
+            AddFunctions((SqliteConnection)connection);
+            return Task.CompletedTask;
+        }
     }
 
     public virtual void Dispose()

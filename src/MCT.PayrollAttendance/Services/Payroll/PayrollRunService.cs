@@ -115,24 +115,27 @@ public sealed class PayrollRunService(
         DateOnly? periodStart = null,
         CancellationToken ct = default)
     {
-        var periods = await ListPeriodsAsync(sessionToken, companyId, ct);
-        if (!periods.IsSuccess || periods.Data is null)
+        AuthorizationResult auth = await AuthorizeAsync(sessionToken, companyId, ct);
+        if (!auth.IsAllowed)
         {
-            return ServiceResult<PayrollSheet>.Fail(periods.ErrorCode, periods.Message, periods.Authorization);
+            return ServiceResult<PayrollSheet>.FromAuthorizationFailure(auth);
         }
 
+        DateOnly start;
         await using (var db = _contextFactory())
         {
-            DateOnly start = periodStart ?? periods.Data[0].Start;
+            start = periodStart ?? PaySchedule.ForDate(
+                DateOnly.FromDateTime(_timeProvider.GetLocalNow().DateTime),
+                await SettingHistory.LoadAsync(db, companyId, ct)).Start;
             PayrollEntity? saved = await SavedPayrolls(db, companyId)
                 .FirstOrDefaultAsync(p => p.PayrollPeriod.StartDate == start && PayrollPeriodStore.LockedStatuses.Contains(p.Status), ct);
             if (saved is not null)
             {
-                return ServiceResult<PayrollSheet>.Ok(ToSheet(saved, saved.Details), periods.Authorization);
+                return ServiceResult<PayrollSheet>.Ok(ToSheet(saved, saved.Details), auth);
             }
         }
 
-        var open = await LoadOpenAsync(sessionToken, companyId, periodStart ?? periods.Data[0].Start, ct);
+        var open = await LoadOpenAsync(sessionToken, companyId, start, ct);
         return open.IsSuccess && open.Data is not null
             ? ServiceResult<PayrollSheet>.Ok(open.Data.Sheet, open.Authorization)
             : ServiceResult<PayrollSheet>.Fail(open.ErrorCode, open.Message, open.Authorization);

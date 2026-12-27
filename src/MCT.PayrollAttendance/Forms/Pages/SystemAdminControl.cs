@@ -356,6 +356,7 @@ public class SystemAdminControl : UserControl, IRefreshablePage
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException or DbUpdateException)
         {
+            Data.DataChanges.MarkLoadFailed();
             ShowTransientDatabaseError("load companies");
         }
         catch (Exception)

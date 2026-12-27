@@ -1,5 +1,6 @@
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Payroll;
 
@@ -52,14 +53,18 @@ public sealed class PayrollPeriodLoader
 
     private static async Task<(IReadOnlyList<PayrollPeriod> Periods, ServiceResult<PayrollSheet> Sheet)> LoadFirstAsync()
     {
-        var periods = await AppServices.LoadForActiveCompanyAsync(
+        var periodsTask = AppServices.LoadForActiveCompanyAsync(
             (token, company) => AppServices.PayrollRuns.ListPeriodsAsync(token, company));
+        var sheetTask = AppServices.LoadForActiveCompanyAsync(
+            (token, company) => AppServices.PayrollRuns.GetAsync(token, company));
+        await Task.WhenAll(periodsTask, sheetTask);
+
+        var periods = await periodsTask;
         if (periods.Data is not { Count: > 0 } list)
         {
             return ([], ServiceResult<PayrollSheet>.Fail(periods.ErrorCode, periods.Message));
         }
-        return (list, await AppServices.LoadForActiveCompanyAsync(
-            (token, company) => AppServices.PayrollRuns.GetAsync(token, company, list[0].Start)));
+        return (list, await sheetTask);
     }
 
     public FilterDropdown Picker { get; }
@@ -70,9 +75,9 @@ public sealed class PayrollPeriodLoader
     public string? Error { get; private set; }
 
     /// <summary>Gets newer amounts while the current ones stay on screen.</summary>
-    public Task RefreshAsync() => IsLoading ? Task.CompletedTask : ReloadAsync();
+    public Task RefreshAsync() => IsLoading ? Task.CompletedTask : ReloadAsync(keepOnFailure: true);
 
-    public async Task ReloadAsync()
+    public async Task ReloadAsync(bool keepOnFailure = false)
     {
         if (_periods.FirstOrDefault(p => p.Label == Picker.SelectedItem) is not { } period)
         {
@@ -80,11 +85,13 @@ public sealed class PayrollPeriodLoader
         }
 
         int request = ++_request;
+        int failures = DataChanges.LoadFailures;
         var result = await AppServices.LoadForActiveCompanyAsync(
             (token, company) => AppServices.PayrollRuns.GetAsync(token, company, period.Start));
 
         // Ignore an answer for a cutoff the user has already left.
-        if (request == _request && !_owner.IsDisposed)
+        if (request == _request && !_owner.IsDisposed
+            && !(keepOnFailure && !result.IsSuccess && failures != DataChanges.LoadFailures))
         {
             Accept(result);
             AppServices.HandleAuthorizationFailure(result, _owner.FindForm());

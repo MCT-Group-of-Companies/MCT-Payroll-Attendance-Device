@@ -11,7 +11,10 @@ public static class ScreenLoader
     public static bool IsBusy => Volatile.Read(ref _pending) > 0;
 
     /// <summary>Call from the UI thread. The result is dropped when the user already closed the screen.</summary>
-    public static async void Run<T>(Control screen, Func<Task<T>> load, Action<T> show)
+    public static async void Run<T>(Control screen, Func<Task<T>> load, Action<T> show) => await RunAsync(screen, load, show);
+
+    /// <summary>Same, for a caller that needs to know when the data has arrived.</summary>
+    public static async Task RunAsync<T>(Control screen, Func<Task<T>> load, Action<T> show)
     {
         Interlocked.Increment(ref _pending);
         try

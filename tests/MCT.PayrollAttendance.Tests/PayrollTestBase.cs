@@ -176,6 +176,36 @@ public abstract class PayrollTestBase : IDisposable
         await db.SaveChangesAsync();
     }
 
+    /// <summary>Marks any remaining unrecorded working days in the cutoff as ABSENT (0 pay) so ReleaseAsync's unconfirmed guard passes.</summary>
+    protected async Task FillRemainingCutoffDaysAbsentAsync(long companyId, long employeeId, DateOnly periodStart)
+    {
+        DateOnly periodEnd = periodStart.Day == 1
+            ? new DateOnly(periodStart.Year, periodStart.Month, 15)
+            : new DateOnly(periodStart.Year, periodStart.Month, DateTime.DaysInMonth(periodStart.Year, periodStart.Month));
+
+        await using var db = NewDb();
+        var existing = (await db.AttendanceRecords
+            .Where(a => a.CompanyId == companyId && a.EmployeeId == employeeId && a.AttendanceDate >= periodStart && a.AttendanceDate <= periodEnd)
+            .Select(a => a.AttendanceDate)
+            .ToListAsync()).ToHashSet();
+
+        for (DateOnly d = periodStart; d <= periodEnd; d = d.AddDays(1))
+        {
+            if (!existing.Contains(d))
+            {
+                db.AttendanceRecords.Add(new AttendanceEntity
+                {
+                    CompanyId = companyId,
+                    EmployeeId = employeeId,
+                    AttendanceDate = d,
+                    AttendanceStatus = "ABSENT",
+                    DaysWorked = 0m
+                });
+            }
+        }
+        await db.SaveChangesAsync();
+    }
+
     /// <summary>Approves Dec 16 to 31 with three days worked, so new rules can only start in January.</summary>
     protected async Task ApproveCurrentCutoffAsync(string token, long companyId, long employeeId)
     {

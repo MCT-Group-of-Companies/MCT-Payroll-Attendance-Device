@@ -477,7 +477,7 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
                 AppSession.SessionToken,
                 new CreateEmployeeRequest(
                     CompanyIds: input.CompanyIds,
-                    EmployeeCode: string.Empty,
+                    EmployeeCode: input.EmployeeCode,
                     EmployeeName: input.FullName,
                     Email: input.Email,
                     SalaryType: "DAILY",

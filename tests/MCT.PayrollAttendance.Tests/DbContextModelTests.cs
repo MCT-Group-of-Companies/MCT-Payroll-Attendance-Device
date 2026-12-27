@@ -25,7 +25,7 @@ public class DbContextModelTests
         var entityTypes = db.Model.GetEntityTypes().ToList();
         var tableNames = entityTypes.Select(e => e.GetTableName()).ToHashSet(StringComparer.Ordinal);
 
-        Assert.Equal(27, entityTypes.Count);
+        Assert.Equal(28, entityTypes.Count);
 
         // Dropped tables must not exist
         Assert.DoesNotContain("users", tableNames);
@@ -43,6 +43,7 @@ public class DbContextModelTests
         Assert.Contains("employee_companies", tableNames);
         Assert.Contains("auth_sessions", tableNames);
         Assert.Contains("attendance", tableNames);
+        Assert.Contains("attendance_adjustment_details", tableNames);
         Assert.Contains("payrolls", tableNames);
         Assert.Contains("shifts", tableNames);
         Assert.Contains("audit_logs", tableNames);
@@ -126,8 +127,11 @@ public class DbContextModelTests
         {
             ("attendance", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("attendance", "recorded_by", "employee_id", DeleteBehavior.SetNull),
+            ("attendance_adjustment_details", "voided_by", "employee_id", DeleteBehavior.SetNull),
+            ("attendance_files", "committed_by", "employee_id", DeleteBehavior.SetNull),
             ("attendance_files", "uploaded_by", "employee_id", DeleteBehavior.SetNull),
             ("attendance_imports", "matched_employee_id", "employee_id", DeleteBehavior.SetNull),
+            ("attendance_imports", "updated_by", "employee_id", DeleteBehavior.SetNull),
             ("audit_logs", "employee_id", "employee_id", DeleteBehavior.SetNull),
             ("auth_sessions", "employee_id", "employee_id", DeleteBehavior.Cascade),
             ("employee_allowances", "employee_id", "employee_id", DeleteBehavior.Cascade),

@@ -57,6 +57,7 @@ public sealed class PayrollRunTests : PayrollTestBase
     {
         World w = await SeedAsync();
         await AddDayAsync(w.CompanyA, w.EmployeeA, 16, count: 3);
+        await FillRemainingCutoffDaysAbsentAsync(w.CompanyA, w.EmployeeA, CutoffStart);
         Assert.False((await _runs.ReleaseAsync(w.SupA, w.CompanyA, CutoffStart)).IsSuccess);
         Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
         Assert.False((await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart)).IsSuccess);
@@ -134,6 +135,7 @@ public sealed class PayrollRunTests : PayrollTestBase
         foreach (DateOnly start in starts)
         {
             await AddDaysAsync(w.CompanyA, w.EmployeeA, start, 3);
+            await FillRemainingCutoffDaysAbsentAsync(w.CompanyA, w.EmployeeA, start);
         }
         Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
         LoanDto loan = Assert.Single((await _loans.ListAsync(w.SupA, w.CompanyA)).Data!);
@@ -162,7 +164,9 @@ public sealed class PayrollRunTests : PayrollTestBase
         {
             Ok(await _loans.CreateAsync(token, company, new CreateLoanRequest(employee, "LOAN", "Salary loan", 1000m, 400m, false)));
             Ok(await _config.SaveHolidayAsync(token, company, new DateOnly(2026, 12, 25), "Christmas Day", HolidayType.Regular));
-            await ApproveCurrentCutoffAsync(token, company, employee);
+            await AddDaysAsync(company, employee, CutoffStart, 3);
+            await FillRemainingCutoffDaysAbsentAsync(company, employee, CutoffStart);
+            Ok(await _runs.ApproveAsync(token, company, CutoffStart));
             Ok(await _runs.ReleaseAsync(token, company, CutoffStart));
         }
 

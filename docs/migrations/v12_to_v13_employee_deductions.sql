@@ -1,12 +1,12 @@
 -- =====================================================================
--- MCT Payroll System - Migration: v10 -> v11 (Employee deductions and contributions)
+-- MCT Payroll System - Migration: v12 -> v13 (Employee deductions and contributions)
 --   * each employee has their own SSS, PhilHealth, Pag-IBIG, and tax setting in each company
 --   * every loan belongs to one company, and a cash bond can be returned
 --   * payroll details keep the pay that tax was computed on
--- Idempotent single-transaction migration for existing v10 databases. The EF Core migration
+-- Idempotent single-transaction migration for existing v12 databases. The EF Core migration
 -- EmployeeDeductionSettings makes the same changes, so run one or the other.
 --
--- BEFORE RUNNING: run v10_to_v11_review.sql and settle its lists with payroll, approve past cutoffs that were
+-- BEFORE RUNNING: run v12_to_v13_review.sql and settle its lists with payroll, approve past cutoffs that were
 -- already paid, back up the database, and close the app on every computer. The old app writes to employee_benefits,
 -- which the new one does not read. That table stays as a backup until one full month of payrolls has passed.
 -- =====================================================================

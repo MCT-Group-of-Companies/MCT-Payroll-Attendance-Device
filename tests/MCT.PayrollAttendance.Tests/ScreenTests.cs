@@ -99,6 +99,26 @@ public sealed class ScreenTests : PayrollTestBase
             ["Salary & Schedule", "Attendance", "Premium Pay", "Holidays", "Allowances & Deductions", "Contributions", "Tax", "History"],
             ShowConfiguration("config", ("Salary & Schedule", "Changes start on Jan 1, 2027."), ("Attendance", "Changes start on Dec 16, 2026.")));
 
+        using (var attPage = new AttendanceTimekeepingControl())
+        {
+            Paint(attPage, "attendance-columns");
+            List<AntdUI.Table> tables = FindControls<AntdUI.Table>(attPage).ToList();
+            string[] dailyHeaders = tables[0].Columns.Select(c => c.Title).ToArray();
+            Assert.Equal(["EMPLOYEE", "DATE", "1ST TIMEZONE", "2ND TIMEZONE", "OT IN / OUT", "LATE", "OT", "UT", "REMARKS", "STATUS", "ACTION"], dailyHeaders);
+
+            string[] stagedHeaders = tables[1].Columns.Select(c => c.Title).ToArray();
+            Assert.Equal(["EMPLOYEE", "DATE", "1ST TIMEZONE", "2ND TIMEZONE", "OT", "LATE", "OVERTIME", "UNDERTIME", "TOTAL PRESENT", "TOTAL ABSENT", "STATUS", "CLEAN"], stagedHeaders);
+        }
+
+        Assert.Equal(AntdUI.TTypeMini.Success, MctTableHelper.CreateStatusTag("Valid").Type);
+        Assert.Equal(AntdUI.TTypeMini.Warn, MctTableHelper.CreateStatusTag("Incomplete").Type);
+        Assert.Equal(AntdUI.TTypeMini.Error, MctTableHelper.CreateStatusTag("Error").Type);
+        Assert.Equal(AntdUI.TTypeMini.Warn, MctTableHelper.CreateStatusTag("Conflict").Type);
+        Assert.Equal(AntdUI.TTypeMini.Info, MctTableHelper.CreateStatusTag("Overwrite").Type);
+        Assert.Equal(AntdUI.TTypeMini.Default, MctTableHelper.CreateStatusTag("Keep").Type);
+        Assert.Equal(AntdUI.TTypeMini.Primary, MctTableHelper.CreateStatusTag("Reconcile").Type);
+        Assert.Equal(AntdUI.TTypeMini.Default, MctTableHelper.CreateStatusTag("Excluded").Type);
+
         var employees = _employees.ListAsync(token, w.CompanyA, isActiveCompanyContext: true).GetAwaiter().GetResult().Data!;
         var record = CompanyScopeLoader.ToEmployeeRecord(employees[0]);
         var day16 = _attendance.ListByCompanyAsync(token, w.CompanyA).GetAwaiter().GetResult().Data![^1];
@@ -109,6 +129,7 @@ public sealed class ScreenTests : PayrollTestBase
         ShowModal(new PayItemModal(null, CutoffStart, employees), "modal-pay-item");
         ShowModal(new PayItemModal(null, NextMonth, employees), "modal-pay-item-later");
         ShowModal(new EditAttendanceModal(day16), "modal-edit-attendance");
+        ShowModal(new RecordAttendanceModal(open.Period, [new StagedEmployeeOption(w.EmployeeA, "EMP-A", "Ana")], [day16]), "modal-record-attendance");
         ShowModal(new EmployeeAttendanceModal(day16.Initials, day16.EmployeeName, day16.Company, day16.Role, day16.EmployeeId), "modal-attendance");
         ShowModal(new ViewDetailsModal(record), "modal-details");
         ShowModal(new AddEmployeeModal("EMP-9", record, [new Data.Repositories.AssignedCompanyInfo(w.CompanyA, "Company A")], lockCompany: true), "modal-employee");
@@ -290,7 +311,7 @@ public sealed class ScreenTests : PayrollTestBase
             main.NavigateTo("Attendance");
             UiThread.WaitForData();
             var attendance = FindControls<AttendanceTimekeepingControl>(main).Single();
-            Assert.Contains("2 record(s)", Texts(attendance));
+            Assert.Contains(Texts(attendance), t => t.EndsWith("2 row(s)"));
 
             // Another PC adds a day; this one is not told about it.
             using (var db = NewDb())
@@ -306,12 +327,12 @@ public sealed class ScreenTests : PayrollTestBase
                 db.SaveChanges();
             }
             Click();
-            Assert.Contains("3 record(s)", Texts(attendance));
+            Assert.Contains(Texts(attendance), t => t.EndsWith("3 row(s)"));
             Assert.True(refresh.Enabled);
 
             offline = true;
             Click();
-            Assert.Contains("3 record(s)", Texts(attendance));
+            Assert.Contains(Texts(attendance), t => t.EndsWith("3 row(s)"));
             Assert.Contains("Could not update", Texts(header));
         });
     }

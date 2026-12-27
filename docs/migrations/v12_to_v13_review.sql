@@ -1,5 +1,5 @@
 -- =====================================================================
--- MCT Payroll System - Lists to settle with payroll before v10_to_v11_employee_deductions.sql
+-- MCT Payroll System - Lists to settle with payroll before v12_to_v13_employee_deductions.sql
 -- Read only. Changes nothing, and refuses to if something here ever tried.
 -- Run it BEFORE the update. Settle every list first: some employees will see a deduction for the first time.
 -- =====================================================================

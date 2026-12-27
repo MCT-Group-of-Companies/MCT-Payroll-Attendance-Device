@@ -6,6 +6,7 @@ using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Models;
+using MCT.PayrollAttendance.Services.Attendance;
 using MCT.PayrollAttendance.Services.Auth;
 using MCT.PayrollAttendance.Services.Employees;
 using MCT.PayrollAttendance.Services.Operations;
@@ -329,28 +330,21 @@ public sealed class PayrollRunService(
         CancellationToken ct = default) =>
         await ChangeApprovedAsync(sessionToken, companyId, periodStart, async (db, payroll, auth, now) =>
         {
-            var period = new { payroll.PayrollPeriod.StartDate, payroll.PayrollPeriod.PeriodYear, payroll.PayrollPeriod.PeriodMonth, payroll.PayrollPeriod.Cutoff };
-            if (period.Cutoff == 1
-                && await PayrollConfigurationService.IsTaxOnSecondCutoffAsync(db, companyId, period.StartDate, ct)
-                && await db.Payrolls.AnyAsync(p => p.CompanyId == companyId
-                    && p.PayrollPeriod.PeriodYear == period.PeriodYear
-                    && p.PayrollPeriod.PeriodMonth == period.PeriodMonth
-                    && p.PayrollPeriod.Cutoff == 2
-                    && PayrollPeriodStore.LockedStatuses.Contains(p.Status), ct))
+            if (await WhyNotReopenAsync(db, payroll, ct) is { } reason)
             {
-                return "The second cutoff of this month is already approved, and its tax was computed from this payroll. It cannot be reopened while that one is approved.";
+                return reason;
             }
 
-            // The loan amounts booked here go back to being unpaid.
-            List<DeductionScheduleEntity> schedules = await SchedulesOfAsync(db, payroll.PayrollId, ct);
-            payroll.Status = "FOR_REVIEW";
-            payroll.ApprovedBy = null;
-            payroll.ApprovedAt = null;
-            payroll.UpdatedAt = now;
-            await db.SaveChangesAsync(ct);
-            await DeleteItemsAsync(db, payroll.PayrollId, ct);
-            db.DeductionSchedules.RemoveRange(schedules);
-            AddAudit(db, auth, companyId, "REOPEN", payroll.PayrollId, now, new { period_start = periodStart });
+            await ReopenApprovedPayrollInTransactionAsync(
+                db,
+                payroll,
+                auth.Actor!.EmployeeId,
+                companyId,
+                AuditModulePayroll,
+                "REOPEN",
+                new { period_start = periodStart },
+                now,
+                ct);
             return null;
         }, ct);
 
@@ -361,6 +355,17 @@ public sealed class PayrollRunService(
         CancellationToken ct = default) =>
         await ChangeApprovedAsync(sessionToken, companyId, periodStart, async (db, payroll, auth, now) =>
         {
+            var period = new PayrollPeriod(
+                payroll.PayrollPeriod.StartDate,
+                payroll.PayrollPeriod.EndDate,
+                payroll.PayrollPeriod.PayDate,
+                payroll.PayrollPeriod.Cutoff);
+            int unconfirmedCount = await AttendanceUnconfirmedHelper.CountUnconfirmedAttendanceAsync(db, companyId, period, ct);
+            if (unconfirmedCount > 0)
+            {
+                return $"Cannot release payslips while {unconfirmedCount} unconfirmed attendance day(s) remain in {period.Label}. Confirm actual punches or declare projected attendance first.";
+            }
+
             // The database freezes schedules once the payroll is released, so payments are recorded first.
             foreach (DeductionScheduleEntity schedule in await SchedulesOfAsync(db, payroll.PayrollId, ct))
             {
@@ -387,6 +392,60 @@ public sealed class PayrollRunService(
             });
             return null;
         }, ct);
+
+    /// <summary>
+    /// Why an approved payroll cannot be reopened, or null. Reopening the first cutoff would leave the second one with tax
+    /// computed from pay that can still change, whether it is reopened by hand or by an attendance change.
+    /// </summary>
+    internal static async Task<string?> WhyNotReopenAsync(PayrollDbContext db, PayrollEntity payroll, CancellationToken ct)
+    {
+        PayrollPeriodEntity period = payroll.PayrollPeriod;
+        return period.Cutoff == 1
+            && await PayrollConfigurationService.IsTaxOnSecondCutoffAsync(db, payroll.CompanyId, period.StartDate, ct)
+            && await db.Payrolls.AnyAsync(p => p.CompanyId == payroll.CompanyId
+                && p.PayrollPeriod.PeriodYear == period.PeriodYear
+                && p.PayrollPeriod.PeriodMonth == period.PeriodMonth
+                && p.PayrollPeriod.Cutoff == 2
+                && PayrollPeriodStore.LockedStatuses.Contains(p.Status), ct)
+            ? "The second cutoff of this month is already approved, and its tax was computed from this payroll. It cannot be reopened while that one is approved."
+            : null;
+    }
+
+    /// <summary>
+    /// Full reopen cleanup shared by PayrollRunService.ReopenAsync and attendance mutations on APPROVED cutoffs.
+    /// Clears approval metadata, deletes payroll_items, and deletes SCHEDULED deduction_schedules inside the caller's Serializable transaction.
+    /// </summary>
+    internal static async Task ReopenApprovedPayrollInTransactionAsync(
+        PayrollDbContext db,
+        PayrollEntity payroll,
+        long actorId,
+        long companyId,
+        string auditModule,
+        string auditAction,
+        object auditNewValues,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        List<DeductionScheduleEntity> schedules = await SchedulesOfAsync(db, payroll.PayrollId, ct);
+        payroll.Status = "FOR_REVIEW";
+        payroll.ApprovedBy = null;
+        payroll.ApprovedAt = null;
+        payroll.UpdatedAt = now;
+        await db.SaveChangesAsync(ct);
+        await DeleteItemsAsync(db, payroll.PayrollId, ct);
+        db.DeductionSchedules.RemoveRange(schedules.Where(s => s.Status == "SCHEDULED"));
+        db.AuditLogs.Add(new AuditLogEntity
+        {
+            EmployeeId = actorId,
+            CompanyId = companyId,
+            Module = auditModule,
+            Action = auditAction,
+            TableName = "payrolls",
+            RecordId = payroll.PayrollId,
+            NewValues = JsonSerializer.Serialize(auditNewValues),
+            CreatedAt = now
+        });
+    }
 
     public async Task<ServiceResult<IReadOnlyList<PayrollSheet>>> ListForEmployeeAsync(
         string? sessionToken,
@@ -772,6 +831,7 @@ public sealed class PayrollRunService(
 
     private static void Fill(PayrollDetailEntity detail, PayrollResult pay, PayrollAdjustments edits, DateTimeOffset now)
     {
+        detail.DailyRate = pay.DailyRate;
         detail.BasicSalary = pay.BasicPay;
         detail.TotalAllowances = pay.Allowances;
         detail.TotalOvertime = pay.OvertimePay;

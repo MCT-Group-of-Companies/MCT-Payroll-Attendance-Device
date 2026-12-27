@@ -35,6 +35,7 @@ public sealed class PayrollDbContext : DbContext
     public DbSet<AttendanceFileEntity> AttendanceFiles => Set<AttendanceFileEntity>();
     public DbSet<AttendanceImportEntity> AttendanceImports => Set<AttendanceImportEntity>();
     public DbSet<AttendanceEntity> AttendanceRecords => Set<AttendanceEntity>();
+    public DbSet<AttendanceAdjustmentDetailEntity> AttendanceAdjustmentDetails => Set<AttendanceAdjustmentDetailEntity>();
     public DbSet<PayrollEntity> Payrolls => Set<PayrollEntity>();
     public DbSet<PayrollDetailEntity> PayrollDetails => Set<PayrollDetailEntity>();
     public DbSet<PayrollAdjustmentEntity> PayrollAdjustments => Set<PayrollAdjustmentEntity>();
@@ -296,13 +297,61 @@ public sealed class PayrollDbContext : DbContext
             .IsUnique();
 
         // Attendance
-        modelBuilder.Entity<AttendanceFileEntity>()
-            .HasOne(f => f.UploadedByEmployee)
-            .WithMany()
-            .HasForeignKey(f => f.UploadedBy);
+        modelBuilder.Entity<AttendanceFileEntity>(entity =>
+        {
+            entity.ToTable("attendance_files", t =>
+            {
+                t.HasCheckConstraint("ck_attendance_files_status", "status IN ('DRAFT','COMMITTED','CANCELLED')");
+                t.HasCheckConstraint("ck_attendance_files_compression", "compression IN ('GZIP','NONE')");
+                t.HasCheckConstraint("ck_attendance_files_skipped_row_count", "skipped_row_count >= 0");
+            });
+
+            entity.Property(f => f.OriginalSizeBytes).HasDefaultValue(0L);
+            entity.Property(f => f.StoredSizeBytes).HasDefaultValue(0L);
+            entity.Property(f => f.ContentType).HasDefaultValue("application/octet-stream");
+            entity.Property(f => f.Compression).HasDefaultValue("GZIP");
+            entity.Property(f => f.DuplicateOverride).HasDefaultValue(false);
+            entity.Property(f => f.ExtractedRowCount).HasDefaultValue(0);
+            entity.Property(f => f.SkippedRowCount).HasDefaultValue(0);
+            entity.Property(f => f.CommittedRowCount).HasDefaultValue(0);
+            entity.Property(f => f.Status).HasDefaultValue("DRAFT");
+
+            entity.HasIndex(f => new { f.CompanyId, f.FileHash })
+                .HasDatabaseName("ix_attendance_files_company_hash");
+
+            entity.HasIndex(f => new { f.CompanyId, f.PayrollPeriodId, f.UploadedAt })
+                .HasDatabaseName("ix_attendance_files_company_period");
+
+            entity.HasOne(f => f.UploadedByEmployee)
+                .WithMany()
+                .HasForeignKey(f => f.UploadedBy);
+
+            entity.HasOne(f => f.CommittedByEmployee)
+                .WithMany()
+                .HasForeignKey(f => f.CommittedBy);
+        });
 
         modelBuilder.Entity<AttendanceImportEntity>(entity =>
         {
+            entity.ToTable("attendance_imports", t =>
+            {
+                t.HasCheckConstraint(
+                    "ck_attendance_imports_status",
+                    "status IN ('VALID','WARNING_CONFLICT','WARNING_INCOMPLETE','WARNING_NAME_MATCH','ERROR','EXCLUDED')");
+                t.HasCheckConstraint(
+                    "ck_attendance_imports_conflict_resolution",
+                    "conflict_resolution IS NULL OR conflict_resolution IN ('OVERWRITE','KEEP','RECONCILE_PROJECTED')");
+                t.HasCheckConstraint(
+                    "ck_attendance_imports_late_minutes",
+                    "late_minutes IS NULL OR late_minutes >= 0");
+            });
+
+            entity.Property(i => i.Status).HasDefaultValue("VALID");
+            entity.Property(i => i.IsExcluded).HasDefaultValue(false);
+
+            entity.HasIndex(i => new { i.AttendanceFileId, i.RowNumber })
+                .HasDatabaseName("ix_attendance_imports_file_row");
+
             entity.HasOne(i => i.AttendanceFile)
                 .WithMany(f => f.Imports)
                 .HasForeignKey(i => i.AttendanceFileId);
@@ -310,19 +359,38 @@ public sealed class PayrollDbContext : DbContext
             entity.HasOne(i => i.MatchedEmployee)
                 .WithMany()
                 .HasForeignKey(i => i.MatchedEmployeeId);
+
+            entity.HasOne(i => i.UpdatedByEmployee)
+                .WithMany()
+                .HasForeignKey(i => i.UpdatedBy);
         });
 
         modelBuilder.Entity<AttendanceEntity>(entity =>
         {
-            entity.HasIndex(a => new { a.EmployeeId, a.AttendanceDate })
+            entity.HasIndex(a => new { a.EmployeeId, a.CompanyId, a.AttendanceDate })
+                .HasDatabaseName("ux_attendance_employee_company_date")
                 .IsUnique();
 
+            entity.HasIndex(a => new { a.CompanyId, a.AttendanceDate })
+                .HasDatabaseName("ix_attendance_company_date");
+
             entity.Property(a => a.ScheduledMinutes).HasDefaultValue(480).ValueGeneratedNever();
-            entity.ToTable(t => t.HasCheckConstraint("ck_attendance_scheduled_minutes", "scheduled_minutes BETWEEN 60 AND 1440"));
+            entity.Property(a => a.ReconciledFromProjected).HasDefaultValue(false);
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("ck_attendance_scheduled_minutes", "scheduled_minutes BETWEEN 60 AND 1440");
+                t.HasCheckConstraint(
+                    "ck_attendance_status",
+                    "attendance_status IN ('PRESENT','ABSENT','HALF_DAY','OVERTIME_ONLY','UNCONFIRMED')");
+            });
 
             entity.HasOne(a => a.Employee)
                 .WithMany(e => e.AttendanceRecords)
                 .HasForeignKey(a => a.EmployeeId);
+
+            entity.HasOne(a => a.AttendanceFile)
+                .WithMany()
+                .HasForeignKey(a => a.AttendanceFileId);
 
             entity.HasOne(a => a.Import)
                 .WithMany()
@@ -331,6 +399,24 @@ public sealed class PayrollDbContext : DbContext
             entity.HasOne(a => a.RecordedByEmployee)
                 .WithMany()
                 .HasForeignKey(a => a.RecordedBy);
+        });
+
+        modelBuilder.Entity<AttendanceAdjustmentDetailEntity>(entity =>
+        {
+            entity.HasIndex(d => new { d.AttendanceDate, d.AdjustmentId })
+                .HasDatabaseName("ix_attendance_adjustment_details_date");
+
+            entity.HasOne(d => d.Adjustment)
+                .WithOne(a => a.AttendanceDetail)
+                .HasForeignKey<AttendanceAdjustmentDetailEntity>(d => d.AdjustmentId);
+
+            entity.HasOne(d => d.SourceAttendance)
+                .WithMany()
+                .HasForeignKey(d => d.SourceAttendanceId);
+
+            entity.HasOne(d => d.VoidedByEmployee)
+                .WithMany()
+                .HasForeignKey(d => d.VoidedBy);
         });
 
         // Payroll
@@ -560,6 +646,12 @@ public sealed class PayrollDbContext : DbContext
             .HasForeignKey(f => f.UploadedBy)
             .OnDelete(DeleteBehavior.SetNull);
 
+        modelBuilder.Entity<AttendanceFileEntity>()
+            .HasOne(f => f.CommittedByEmployee)
+            .WithMany()
+            .HasForeignKey(f => f.CommittedBy)
+            .OnDelete(DeleteBehavior.SetNull);
+
         modelBuilder.Entity<AttendanceImportEntity>()
             .HasOne(i => i.AttendanceFile)
             .WithMany(f => f.Imports)
@@ -570,6 +662,12 @@ public sealed class PayrollDbContext : DbContext
             .HasOne(i => i.MatchedEmployee)
             .WithMany()
             .HasForeignKey(i => i.MatchedEmployeeId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<AttendanceImportEntity>()
+            .HasOne(i => i.UpdatedByEmployee)
+            .WithMany()
+            .HasForeignKey(i => i.UpdatedBy)
             .OnDelete(DeleteBehavior.SetNull);
 
         modelBuilder.Entity<AttendanceEntity>()
@@ -585,6 +683,12 @@ public sealed class PayrollDbContext : DbContext
             .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<AttendanceEntity>()
+            .HasOne(a => a.AttendanceFile)
+            .WithMany()
+            .HasForeignKey(a => a.AttendanceFileId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<AttendanceEntity>()
             .HasOne(a => a.Import)
             .WithMany()
             .HasForeignKey(a => a.ImportId)
@@ -594,6 +698,24 @@ public sealed class PayrollDbContext : DbContext
             .HasOne(a => a.RecordedByEmployee)
             .WithMany()
             .HasForeignKey(a => a.RecordedBy)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<AttendanceAdjustmentDetailEntity>()
+            .HasOne(d => d.Adjustment)
+            .WithOne(a => a.AttendanceDetail)
+            .HasForeignKey<AttendanceAdjustmentDetailEntity>(d => d.AdjustmentId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<AttendanceAdjustmentDetailEntity>()
+            .HasOne(d => d.SourceAttendance)
+            .WithMany()
+            .HasForeignKey(d => d.SourceAttendanceId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<AttendanceAdjustmentDetailEntity>()
+            .HasOne(d => d.VoidedByEmployee)
+            .WithMany()
+            .HasForeignKey(d => d.VoidedBy)
             .OnDelete(DeleteBehavior.SetNull);
 
         modelBuilder.Entity<PayrollEntity>()

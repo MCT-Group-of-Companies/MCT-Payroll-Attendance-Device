@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Services;
+using MCT.PayrollAttendance.Services.Attendance;
 using MCT.PayrollAttendance.Services.Employees;
 using MCT.PayrollAttendance.Services.Payroll;
 
@@ -358,6 +359,7 @@ public sealed class EmployeeDeductionTests : PayrollTestBase
                 Assert.False((await _loans.SetStatusAsync(token, w.CompanyA, id, "CANCELLED")).IsSuccess);
                 Assert.Equal(0m, Assert.Single((await _loans.ListAsync(token, w.CompanyA)).Data!).Held);
             }
+            await FillRemainingCutoffDaysAbsentAsync(w.CompanyA, w.EmployeeA, starts[i]);
             Ok(await _runs.ReleaseAsync(token, w.CompanyA, starts[i]));
             if (i == 0)
             {
@@ -460,6 +462,28 @@ public sealed class EmployeeDeductionTests : PayrollTestBase
     }
 
     [Fact]
+    public async Task AttendanceChange_CannotReopenAFirstCutoffWhoseTaxWasTakenOnTheSecond()
+    {
+        World w = await SecondCutoffTaxAsync();
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, FirstHalf.Start, 2);
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, CutoffStart, 2);
+        Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, FirstHalf.Start));
+        Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
+        AdjustAttendanceRequest Change(DateOnly date) => new(
+            "EMP-A", date, new(8, 0), new(12, 0), new(13, 0), new(17, 0), "Fixed", ConfirmReopenApproved: true);
+
+        var refused = await _attendance.AdjustDailyAttendanceAsync(w.SupA, w.CompanyA, Change(FirstHalf.Start));
+        Assert.Equal(ServiceErrorCode.Conflict, refused.ErrorCode);
+        Assert.Contains("cannot be reopened", refused.Message);
+        Assert.Equal(PayrollState.Approved, (await SheetAsync(w.SupA, w.CompanyA, FirstHalf.Start)).State);
+
+        // The second cutoff first, then the first one.
+        Ok(await _attendance.AdjustDailyAttendanceAsync(w.SupA, w.CompanyA, Change(CutoffStart)));
+        Ok(await _attendance.AdjustDailyAttendanceAsync(w.SupA, w.CompanyA, Change(FirstHalf.Start)));
+        Assert.Equal(PayrollState.Open, (await SheetAsync(w.SupA, w.CompanyA, FirstHalf.Start)).State);
+    }
+
+    [Fact]
     public async Task SecondCutoffTax_WithNoFirstCutoff_NeedsAConfirmation_AndThenBlocksTheFirst()
     {
         World w = await SecondCutoffTaxAsync();
@@ -474,6 +498,7 @@ public sealed class EmployeeDeductionTests : PayrollTestBase
 
         await AddDaysAsync(w.CompanyA, w.EmployeeA, FirstHalf.Start, 2);
         Assert.Contains("Reopen that payroll first", (await _runs.ApproveAsync(w.SupA, w.CompanyA, FirstHalf.Start, true)).Message);
+        await FillRemainingCutoffDaysAbsentAsync(w.CompanyA, w.EmployeeA, CutoffStart);
         Ok(await _runs.ReleaseAsync(w.SupA, w.CompanyA, CutoffStart));
         Assert.Equal("SECOND_CUTOFF_RELEASED", Assert.Single((await SheetAsync(w.SupA, w.CompanyA, FirstHalf.Start)).Warnings).Code);
         Assert.False((await _runs.ApproveAsync(w.SupA, w.CompanyA, FirstHalf.Start)).IsSuccess);

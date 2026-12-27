@@ -254,7 +254,7 @@ public sealed class PayrollConfigurationTests : PayrollTestBase
         Assert.True((await _companies.DeleteAsync(w.Admin, w.CompanyA)).IsSuccess);
         await using var check = NewDb();
         Assert.Equal(w.CompanyB, (await check.PayrollItemTypes.SingleAsync(t => t.CompanyId != null)).CompanyId);
-        Assert.Equal(PayrollItemCodes.Contributions.Length + PayrollItemCodes.Loans.Length, await check.PayrollItemTypes.CountAsync(t => t.CompanyId == null));
+        Assert.Equal(PayrollItemCodes.Contributions.Length + PayrollItemCodes.Loans.Length + 1, await check.PayrollItemTypes.CountAsync(t => t.CompanyId == null));
         Assert.Equal(Rates().Count, await check.ContributionRates.CountAsync());
         Assert.DoesNotContain((await _config.GetHistoryAsync(w.SupB, w.CompanyB)).Data!, h => h.ChangedBy == "Sup A");
     }
@@ -320,8 +320,8 @@ public sealed class PayrollConfigurationTests : PayrollTestBase
     public void Calculator_FirstCutoffOnlyContribution_SkipsSecondCutoff()
     {
         PayrollRules rules = Rules() with { ContributionFrequencies = new Dictionary<string, string> { ["SSS_EE"] = "FIRST_CUTOFF" } };
-        Assert.Equal(0m, PayrollCalculator.Compute(Employee(1000m), [], rules).Sss);
+        Assert.Equal(0m, PayrollCalculator.Compute(Employee(1000m), [Day(16)], rules).Sss);
         PayrollRules first = rules with { Period = new PayrollPeriod(new(2026, 12, 1), new(2026, 12, 15), new(2026, 12, 15), 1) };
-        Assert.Equal(1100m, PayrollCalculator.Compute(Employee(1000m), [], first).Sss);
+        Assert.Equal(1100m, PayrollCalculator.Compute(Employee(1000m), [Day(1)], first).Sss);
     }
 }

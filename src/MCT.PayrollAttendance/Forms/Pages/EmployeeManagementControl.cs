@@ -477,7 +477,7 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
                 AppSession.SessionToken,
                 new CreateEmployeeRequest(
                     CompanyIds: input.CompanyIds,
-                    EmployeeCode: string.Empty,
+                    EmployeeCode: input.EmployeeCode,
                     EmployeeName: input.FullName,
                     Email: input.Email,
                     SalaryType: "DAILY",
@@ -486,18 +486,6 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
                     DateHired: input.DateHired,
                     Shift: input.Shift.ToUpperInvariant(),
                     WorkingDays: EmployeeDirectoryService.FormatWorkingDays(input.WorkingDays),
-                    HasSss: input.HasSss,
-                    SssAmount: input.SssAmount,
-                    HasPhilHealth: input.HasPhilHealth,
-                    PhilHealthAmount: input.PhilHealthAmount,
-                    HasPagIbig: input.HasPagIbig,
-                    PagIbigAmount: input.PagIbigAmount,
-                    HasCashBond: input.HasCashBond,
-                    CashBondAmount: input.CashBondAmount,
-                    HasOthers: input.HasOthers,
-                    OthersAmount: input.OthersAmount,
-                    HasWithholdingTax: input.HasWithholdingTax,
-                    WithholdingTaxAmount: input.WithholdingTaxAmount,
                     RestDays: RestDaysOf(input.WorkingDays))),
             supervisorAssignedCompanyIds: AppSession.IsSupervisor && AppSession.ActiveCompanyId.HasValue ? [AppSession.ActiveCompanyId.Value] : null,
             activeCompanyId: AppSession.ActiveCompanyId);
@@ -512,6 +500,16 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
         if (dialogResult == DialogResult.OK)
         {
             await LoadEmployeesAsync();
+            ShowDeductionNotice(modal.LastResult?.Data);
+        }
+    }
+
+    /// <summary>Says which company now deducts the contributions, and what a company the employee left still has to settle.</summary>
+    private void ShowDeductionNotice(EmployeeDto? saved)
+    {
+        if (saved?.DeductionNotice is { Length: > 0 } notice)
+        {
+            UiKit.Info(this, $"{saved.EmployeeName} was saved.\n\n{notice}", "Employee Saved");
         }
     }
 
@@ -544,18 +542,6 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
                     DateHired: input.DateHired,
                     Shift: input.Shift.ToUpperInvariant(),
                     WorkingDays: EmployeeDirectoryService.FormatWorkingDays(input.WorkingDays),
-                    HasSss: input.HasSss,
-                    SssAmount: input.SssAmount,
-                    HasPhilHealth: input.HasPhilHealth,
-                    PhilHealthAmount: input.PhilHealthAmount,
-                    HasPagIbig: input.HasPagIbig,
-                    PagIbigAmount: input.PagIbigAmount,
-                    HasCashBond: input.HasCashBond,
-                    CashBondAmount: input.CashBondAmount,
-                    HasOthers: input.HasOthers,
-                    OthersAmount: input.OthersAmount,
-                    HasWithholdingTax: input.HasWithholdingTax,
-                    WithholdingTaxAmount: input.WithholdingTaxAmount,
                     RestDays: RestDaysOf(input.WorkingDays))),
             supervisorAssignedCompanyIds: AppSession.IsSupervisor && AppSession.ActiveCompanyId.HasValue ? [AppSession.ActiveCompanyId.Value] : null,
             activeCompanyId: AppSession.ActiveCompanyId);
@@ -570,9 +556,14 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
         if (dialogResult == DialogResult.OK)
         {
             await LoadEmployeesAsync();
-            if (modal.LastResult?.Data?.Recalculated?.Summary is { Length: > 0 } summary)
+            if (modal.LastResult?.Data is { Recalculated.Summary: { Length: > 0 } summary } saved)
             {
-                UiKit.Info(this, $"{dto.EmployeeName} was saved.{summary}", "Employee Saved");
+                string notice = saved.DeductionNotice is { Length: > 0 } deductions ? $"\n\n{deductions}" : string.Empty;
+                UiKit.Info(this, $"{dto.EmployeeName} was saved.{summary}{notice}", "Employee Saved");
+            }
+            else
+            {
+                ShowDeductionNotice(modal.LastResult?.Data);
             }
         }
     }
@@ -613,6 +604,7 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
             await LoadEmployeesAsync();
+            ShowDeductionNotice(result.Data);
         }
     }
 
@@ -687,18 +679,6 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
         BasicSalary: dto.BasicSalary,
         Allowances: dto.ActiveAllowances,
         WorkingDays: EmployeeDirectoryService.ParseWorkingDays(dto.WorkingDays),
-        HasSss: dto.HasSss,
-        HasPhilHealth: dto.HasPhilHealth,
-        HasPagIbig: dto.HasPagIbig,
-        HasCashBond: dto.HasCashBond,
-        HasOthers: dto.HasOthers,
-        SssAmount: dto.SssAmount,
-        PhilHealthAmount: dto.PhilHealthAmount,
-        PagIbigAmount: dto.PagIbigAmount,
-        CashBondAmount: dto.CashBondAmount,
-        OthersAmount: dto.OthersAmount,
-        HasWithholdingTax: dto.HasWithholdingTax,
-        WithholdingTaxAmount: dto.WithholdingTaxAmount,
         AssignedCompanies: dto.AssignedCompanies,
         DbEmployeeId: dto.EmployeeId,
         DatabaseId: dto.EmployeeId,

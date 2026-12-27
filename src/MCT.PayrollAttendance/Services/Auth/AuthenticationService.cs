@@ -230,7 +230,7 @@ public sealed class AuthenticationService : IAuthenticationService
 
             AuthenticatedUser user = BuildAuthenticatedUser(employee);
 
-            return AuthResult.Success(user, rawToken, signIn.AccessToken);
+            return AuthResult.Success(user, rawToken, signIn.AccessToken, signIn.RefreshToken);
         }
         catch (Exception ex) when (IsDatabaseOrConfigException(ex))
         {

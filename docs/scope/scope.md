@@ -11,6 +11,8 @@
 | Create user account | in-progress | [0005](../specs/0005-create-user-account/index.md) |
 | Employee form shifts, statutory benefits, and validation | in-progress | [0006](../specs/0006-employee-form-shifts-and-benefits/index.md) |
 | Multi company assignments, withholding tax, editable employee code, and user account payroll fields | in-progress | [0007](../specs/0007-multi-company-withholding-and-account-fields/index.md) |
+| Attendance and timekeeping import, cleaning, projected days, and adjustments | in-progress | [0008](../specs/0008-attendance-and-timekeeping/index.md) |
+| Attendance page Supabase display and company scoped import refinements | in-progress | [0009](../specs/0009-attendance-page-and-import-refinements/index.md) |
 
 ---
 
@@ -107,7 +109,46 @@
 - [ ] Verify it: /check verify multi-company-withholding-and-account-fields
 - [x] Test it: /test multi-company-withholding-and-account-fields
 
+---
+
+## Attendance and timekeeping import, cleaning, projected days, and adjustments (in-progress)
+
+**Spec:** [0008](../specs/0008-attendance-and-timekeeping/index.md) · code in `src/MCT.PayrollAttendance/Data/`, `src/MCT.PayrollAttendance/Services/Attendance/`, `src/MCT.PayrollAttendance/Services/Auth/`, `src/MCT.PayrollAttendance/Services/Payroll/`, `src/MCT.PayrollAttendance/Forms/Pages/AttendanceTimekeepingControl.cs`, `src/MCT.PayrollAttendance/Forms/Modals/`
+
+**Intent:** Stream biometric Card Report Excel exports (`.xls` and `.xlsx`) and flat CSV/Excel files into lean PostgreSQL staging rows for interactive cleaning before committing, prune staging rows on commit, retain original files in a private Supabase Storage bucket with adaptive GZip compression and `SECURITY DEFINER` row level security, surface dynamic unconfirmed days from `working_days`, support projected attendance reconciliation, safely reopen Approved cutoffs, and record post distribution adjustments in `payroll_adjustments`.
+
+**Done when:** Supervisors upload, detect duplicates, clean, and commit Card Report and CSV/Excel files with automatic `attendance_imports` pruning and lossless original file downloads; `PunchMetrics` computes deduplicated `ot_in`/`ot_out` and night minutes; Summary Review and `ReleaseAsync` enforce dynamic unconfirmed day checks; Approved cutoffs reopen cleanly while Distributed cutoffs stay locked behind `payroll_adjustments` adjustments; Supervisor company isolation holds; and unit tests cover `AC-1` through `AC-16`.
+
+- [x] Design it (spec)
+- [x] Build it: /develop attendance-and-timekeeping
+  - [x] PostgreSQL migration (`v10_to_v11_attendance_staging_and_adjustments.sql`), `payroll_schema_v4.sql` sync, `PayrollDbContext` FK delete behavior alignment, `attendance_adjustment_details`, `payroll_details.daily_rate`, and Supabase Storage `attendance-files` bucket + `SECURITY DEFINER` RLS SQL (AC-1, AC-3, AC-4, AC-8, AC-15)
+  - [x] Pluggable `ExcelDataReader` Card Report and tabular CSV/Excel parsers plus `PunchMetrics` and `AttendanceRecalculator` overtime union (`ot_in`/`ot_out`) support (AC-1, AC-9)
+  - [x] `SupabaseAuthClient` JWT refresh, adaptive GZip `SupabaseStorageClient`, and refactored `AttendanceImportService` staging, duplicate SHA256 check, cleaning, `Serializable` commit/pruning, manual edits, and full `APPROVED` reopen cleanup (AC-2, AC-3, AC-4, AC-5, AC-6, AC-7, AC-8, AC-10, AC-14, AC-16)
+  - [x] Dynamic `UNCONFIRMED` (`working_days`), projected attendance reconciliation, Summary Review, `PayrollRunService.ReleaseAsync` unconfirmed guard, `payroll_adjustments` post distribution adjustments, 4 tab `AttendanceTimekeepingControl` UI, and xUnit tests (AC-11, AC-12, AC-13, AC-15, AC-16)
+- [ ] Verify it: /check verify attendance-and-timekeeping
+- [ ] Test it: /test attendance-and-timekeeping
+
+---
+
+## Attendance page Supabase display and company scoped import refinements (in-progress)
+
+**Spec:** [0009](../specs/0009-attendance-page-and-import-refinements/index.md) · code in `src/MCT.PayrollAttendance/Data/`, `src/MCT.PayrollAttendance/Services/Attendance/`, `src/MCT.PayrollAttendance/Forms/Pages/AttendanceTimekeepingControl.cs`, `src/MCT.PayrollAttendance/Forms/Modals/`, `src/MCT.PayrollAttendance/Controls/MctTableHelper.cs`
+
+**Intent:** Display strictly persisted Supabase rows on Daily Attendance while keeping missing day guards in Summary Review and Release Payslips, filter Excel and CSV imports strictly by active company employee code matched to Card Report ID before Storage upload, align WinForms punch labels to 1st Timezone and 2nd Timezone, and streamline Import and Clean to show Late, Overtime, Undertime, Total Present, and Total Absent.
+
+**Done when:** Daily Attendance displays only persisted Supabase rows with a `LATE` column and Record Attendance modal, Excel and CSV imports skip non active company rows with persisted `skipped_row_count` and reject zero match uploads before Storage, WinForms grids and modals show 1st and 2nd Timezone labels while keeping PostgreSQL columns and CSV template headers unchanged, Import and Clean displays the 12 column layout with live cutoff totals and hover tooltips, and unit tests cover `AC-1` through `AC-8`.
+
+- [x] Design it (spec)
+- [x] Build it: /develop attendance-page-and-import-refinements
+  - [x] Additive migration (`v11_to_v12_attendance_import_metrics.sql`, EF Core migration, `payroll_schema_v4.sql`) adding `attendance_files.skipped_row_count` and `attendance_imports.late_minutes` with `CHECK >= 0` guards (AC-3, AC-6, AC-8)
+  - [x] `AttendanceImportService` strict active company `employee_code` filtering before Storage upload, zero match rejection, `WARNING_NAME_MATCH` removal, stale metric reset, active employee manual insert guard, and live cutoff `TotalPresent` / `TotalAbsent` computation (AC-2, AC-3, AC-4, AC-6, AC-8)
+  - [x] Daily Attendance Supabase only query (`includeUnconfirmed: false`), `1ST TIMEZONE` / `2ND TIMEZONE` and `LATE` columns, `EditAttendanceModal` label updates, and `RecordAttendanceModal` (AC-1, AC-2, AC-5, AC-8)
+  - [x] Import and Clean 12 column layout (`Late`, `Overtime`, `Undertime`, `Total Present`, `Total Absent`), skipped rows banner and Files history count, compact `STATUS` pills + `AntdUI` hover tooltips, `StagedRowEditorModal` cleanup, and xUnit tests (AC-3, AC-5, AC-6, AC-7, AC-8)
+- [ ] Verify it: /check verify attendance-page-and-import-refinements
+- [ ] Test it: /test attendance-page-and-import-refinements
+
 ## Deferred
 
 - PostgreSQL persistence for `payroll_periods`, `payrolls`, `payroll_details`, and `employee_deductions` calculation workflows (from spec 0003)
 - Periodic `audit_logs` export and archival policy (from spec 0003)
+- Consume `PENDING` `payroll_adjustments` rows (including `ATTENDANCE` adjustments) inside `PayrollComputationService` / `PayrollRunService` during payroll generation (from spec 0008)

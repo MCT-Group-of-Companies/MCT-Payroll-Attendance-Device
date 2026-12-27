@@ -18,18 +18,6 @@ public sealed record EmployeeRecord(
     decimal BasicSalary,
     decimal Allowances,
     bool[] WorkingDays,
-    bool HasSss = false,
-    bool HasPhilHealth = false,
-    bool HasPagIbig = false,
-    bool HasCashBond = false,
-    bool HasOthers = false,
-    decimal? SssAmount = null,
-    decimal? PhilHealthAmount = null,
-    decimal? PagIbigAmount = null,
-    decimal? CashBondAmount = null,
-    decimal? OthersAmount = null,
-    bool HasWithholdingTax = false,
-    decimal? WithholdingTaxAmount = null,
     IReadOnlyList<AssignedCompanyInfo>? AssignedCompanies = null,
     long? DbEmployeeId = null,
     long? DatabaseId = null,
@@ -121,24 +109,6 @@ public static class EmployeeDirectoryService
 
         return new EmployeeSummaryStats(total, active, inactive, recent);
     }
-
-    public static decimal GetSssContribution(EmployeeRecord employee) =>
-        !employee.HasSss ? 0m : (employee.SssAmount ?? Math.Round(employee.BasicSalary * 0.045m, 2));
-
-    public static decimal GetPhilHealthContribution(EmployeeRecord employee) =>
-        !employee.HasPhilHealth ? 0m : (employee.PhilHealthAmount ?? Math.Round(employee.BasicSalary * 0.025m, 2));
-
-    public static decimal GetPagIbigContribution(EmployeeRecord employee) =>
-        !employee.HasPagIbig ? 0m : (employee.PagIbigAmount ?? 200m);
-
-    public static decimal GetCashBondContribution(EmployeeRecord employee) =>
-        !employee.HasCashBond ? 0m : (employee.CashBondAmount ?? 0m);
-
-    public static decimal GetOthersContribution(EmployeeRecord employee) =>
-        !employee.HasOthers ? 0m : (employee.OthersAmount ?? 0m);
-
-    public static decimal GetWithholdingTaxContribution(EmployeeRecord employee) =>
-        !employee.HasWithholdingTax ? 0m : (employee.WithholdingTaxAmount ?? 0m);
 
     public static string FormatWorkingDays(bool[]? workingDays)
     {

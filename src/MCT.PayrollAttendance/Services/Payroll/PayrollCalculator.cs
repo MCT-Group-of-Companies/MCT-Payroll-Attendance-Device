@@ -28,6 +28,15 @@ public sealed record PayLine(string Code, string Label, decimal Amount, PayLineK
 /// <summary>One employee's pay for one cutoff. Every total comes from the lines, whether just computed or loaded from a saved payroll.</summary>
 public sealed record PayrollResult(PayrollPeriod Period, decimal DailyRate, decimal BasicEarned, IReadOnlyList<PayLine> Lines)
 {
+    /// <summary>The pay that tax is computed on. Null for a payroll saved before this was kept.</summary>
+    public decimal? TaxableIncome { get; init; }
+
+    /// <summary>The month's tax waits for the first cutoff to be approved, so no tax line is shown yet.</summary>
+    public bool IsTaxPending { get; init; }
+
+    /// <summary>Deduction types with no saved setting. They are left out of the lines and must be fixed before approval.</summary>
+    public IReadOnlyList<string> MissingSettings { get; init; } = [];
+
     public decimal BasicPay => Sum(PayrollItemCodes.Basic);
     public decimal Allowances => Sum(PayrollItemCodes.Allowance) + CompanyItems(PayLineKind.Earning);
     public decimal OvertimePay => Sum(PayrollItemCodes.Overtime);
@@ -43,7 +52,7 @@ public sealed record PayrollResult(PayrollPeriod Period, decimal DailyRate, deci
     public decimal Tax => Sum(PayrollItemCodes.Tax);
     public decimal Loans => Sum(PayrollItemCodes.Loan);
     public decimal CashAdvances => Sum(PayrollItemCodes.CashAdvance);
-    public decimal OtherLoans => Sum(PayrollItemCodes.OtherDeduction);
+    public decimal OtherLoans => Sum(PayrollItemCodes.OtherDeduction) + Sum(PayrollItemCodes.CashBond);
     public decimal CompanyDeductions => CompanyItems(PayLineKind.Deduction);
     public decimal Statutory => Sss + PhilHealth + PagIbig;
 
@@ -168,21 +177,23 @@ public static class PayrollCalculator
         Add(PayrollItemCodes.AdvancePay, "Advance Pay", advancePay);
         Add(PayrollItemCodes.Bonus, "Bonus / Adjustment", Math.Max(0m, Money(adjustments.Bonus)));
 
-        var (sss, sssEmployer) = Contribution(
-            rules, "SSS", PayrollItemCodes.SssEmployee, monthlySalary, employee.HasSss, employee.SssAmount);
-        var (philHealth, philHealthEmployer) = Contribution(
-            rules, "PHILHEALTH", PayrollItemCodes.PhilHealthEmployee, monthlySalary, employee.HasPhilHealth, employee.PhilHealthAmount);
-        var (pagIbig, pagIbigEmployer) = Contribution(
-            rules, "PAGIBIG", PayrollItemCodes.PagIbigEmployee, monthlySalary, employee.HasPagIbig, employee.PagIbigAmount);
-
+        // Someone with no pay this cutoff owes no contributions and no tax for it.
         decimal gross = lines.Sum(l => l.Amount);
+        (decimal, decimal) Contribution(string type, string code) => gross <= 0m
+            ? (0m, 0m)
+            : ContributionFor(rules, type, code, monthlySalary, rules.SettingOf(employee.DatabaseId, type));
+        var (sss, sssEmployer) = Contribution(DeductionTypes.Sss, PayrollItemCodes.SssEmployee);
+        var (philHealth, philHealthEmployer) = Contribution(DeductionTypes.PhilHealth, PayrollItemCodes.PhilHealthEmployee);
+        var (pagIbig, pagIbigEmployer) = Contribution(DeductionTypes.PagIbig, PayrollItemCodes.PagIbigEmployee);
         decimal taxable = Math.Max(0m, gross - nonTaxable - attendanceDeduction - sss - philHealth - pagIbig);
+        bool taxPending = rules.IsTaxOnSecondCutoff && period.Cutoff == 2 && rules.OtherCutoff is { IsReady: false };
+        decimal tax = gross <= 0m || taxPending ? 0m : TaxFor(rules, taxable, employee.DatabaseId);
 
         Add(PayrollItemCodes.AttendanceDeduction, "Absence / Late / Undertime", attendanceDeduction, PayLineKind.Deduction);
         Add(PayrollItemCodes.SssEmployee, "SSS", sss, PayLineKind.Deduction);
         Add(PayrollItemCodes.PhilHealthEmployee, "PhilHealth", philHealth, PayLineKind.Deduction);
         Add(PayrollItemCodes.PagIbigEmployee, "Pag-IBIG", pagIbig, PayLineKind.Deduction);
-        Add(PayrollItemCodes.Tax, "Withholding Tax", ComputeTax(taxable, rules.TaxBrackets), PayLineKind.Deduction);
+        Add(PayrollItemCodes.Tax, "Withholding Tax", tax, PayLineKind.Deduction);
         foreach (CompanyItemRule item in items.Where(i => !i.IsEarning))
         {
             Add(item.Code, item.Name, ItemAmount(item), PayLineKind.Deduction);
@@ -195,7 +206,12 @@ public static class PayrollCalculator
         Add(PayrollItemCodes.PhilHealthEmployer, "PhilHealth (employer)", philHealthEmployer, PayLineKind.Employer);
         Add(PayrollItemCodes.PagIbigEmployer, "Pag-IBIG (employer)", pagIbigEmployer, PayLineKind.Employer);
 
-        return new PayrollResult(period, Money(dailyRate), basicEarned, lines);
+        return new PayrollResult(period, Money(dailyRate), basicEarned, lines)
+        {
+            TaxableIncome = taxable,
+            IsTaxPending = taxPending,
+            MissingSettings = DeductionTypes.All.Where(t => rules.SettingOf(employee.DatabaseId, t) is null).ToList()
+        };
     }
 
     public static bool IsRestDay(EmployeeRecord employee, DateOnly date) =>
@@ -272,26 +288,52 @@ public static class PayrollCalculator
             : (rate.EmployeeShare, rate.EmployerShare);
     }
 
-    private static (decimal Employee, decimal Employer) Contribution(
+    /// <summary>
+    /// The whole month's tax, from the taxable pay of both cutoffs. The table is for half a month, so it is used on the
+    /// average of the two and doubled.
+    /// </summary>
+    public static decimal ComputeMonthTax(decimal firstTaxable, decimal secondTaxable, IReadOnlyList<TaxBracketEntity> brackets) =>
+        2m * ComputeTax((firstTaxable + secondTaxable) / 2m, brackets);
+
+    private static decimal TaxFor(PayrollRules rules, decimal taxable, long? employeeId)
+    {
+        DeductionSetting? setting = rules.SettingOf(employeeId, DeductionTypes.Tax);
+        string frequency = rules.ContributionFrequencies.GetValueOrDefault(PayrollItemCodes.Tax, "EVERY_PERIOD");
+        if (setting is not { IsEnrolled: true } || !AppliesOn(frequency, rules.Period.Cutoff))
+        {
+            return 0m;
+        }
+        if (setting.CustomAmount is { } custom)
+        {
+            return ThisCutoff(custom, frequency, rules.Period.Cutoff);
+        }
+        return rules.IsTaxOnSecondCutoff
+            ? ComputeMonthTax(rules.OtherCutoff?.TaxableOf(employeeId) ?? 0m, taxable, rules.TaxBrackets)
+            : ComputeTax(taxable, rules.TaxBrackets);
+    }
+
+    private static (decimal Employee, decimal Employer) ContributionFor(
         PayrollRules rules,
         string type,
         string code,
         decimal monthlySalary,
-        bool enrolled,
-        decimal? customEmployeeAmount)
+        DeductionSetting? setting)
     {
         string frequency = rules.ContributionFrequencies.GetValueOrDefault(code, "EVERY_PERIOD");
-        if (!enrolled || !AppliesOn(frequency, rules.Period.Cutoff))
+        if (setting is not { IsEnrolled: true } || !AppliesOn(frequency, rules.Period.Cutoff))
         {
             return (0m, 0m);
         }
 
         var (employee, employer) = MonthlyContribution(type, monthlySalary, rules.ContributionRates);
-        employee = customEmployeeAmount ?? employee;
-        return frequency == "EVERY_PERIOD"
-            ? (HalfOf(employee, rules.Period.Cutoff), HalfOf(employer, rules.Period.Cutoff))
-            : (Money(employee), Money(employer));
+        // A typed amount replaces the employee's share only. The employer still pays the company rate.
+        return (ThisCutoff(setting.CustomAmount ?? employee, frequency, rules.Period.Cutoff),
+            ThisCutoff(employer, frequency, rules.Period.Cutoff));
     }
+
+    /// <summary>Half of a monthly amount when it is taken every payroll, or all of it when it is taken once a month.</summary>
+    private static decimal ThisCutoff(decimal monthly, string frequency, int cutoff) =>
+        frequency == "EVERY_PERIOD" ? HalfOf(monthly, cutoff) : Money(monthly);
 
     private static decimal DaysWorked(AttendanceRecord day) =>
         day.DaysWorked is { } worked

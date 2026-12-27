@@ -1,3 +1,4 @@
+using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -5,6 +6,7 @@ using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Services.Auth;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Services.Admin;
 
@@ -278,11 +280,18 @@ public sealed class CompanyService : ICompanyService
         }
     }
 
-    public async Task<ServiceResult<CompanyDto>> SetActiveAsync(
+    public Task<ServiceResult<CompanyDto>> SetActiveAsync(
         string? sessionToken,
         long companyId,
         bool isActive,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => SetActiveCoreAsync(sessionToken, companyId, isActive, ct));
+
+    private async Task<ServiceResult<CompanyDto>> SetActiveCoreAsync(
+        string? sessionToken,
+        long companyId,
+        bool isActive,
+        CancellationToken ct)
     {
         AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
             sessionToken,
@@ -303,7 +312,7 @@ public sealed class CompanyService : ICompanyService
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await using var db = _contextFactory();
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
 
         CompanyEntity? entity = await _companyRepository.GetByIdForUpdateAsync(db, companyId, ct);
         if (entity is null)
@@ -349,6 +358,11 @@ public sealed class CompanyService : ICompanyService
         entity.UpdatedAt = now;
         await db.SaveChangesAsync(ct);
 
+        // Contributions follow each employee to a company that is still open. Reopening one enrolls nobody again.
+        List<long> linkedEmployeeIds = await LinkedEmployeeIdsAsync(db, companyId, ct);
+        var moves = await DeductionCompanyRules.ApplyAsync(db, linkedEmployeeIds, auth.Actor.EmployeeId, now, ct);
+        await db.SaveChangesAsync(ct);
+
         int inactivatedEmployees = 0;
         int inactivatedSupervisors = 0;
 
@@ -391,7 +405,8 @@ public sealed class CompanyService : ICompanyService
                 company_name = entity.CompanyName,
                 is_active = entity.IsActive,
                 inactivated_employees = inactivatedEmployees,
-                inactivated_supervisors = inactivatedSupervisors
+                inactivated_supervisors = inactivatedSupervisors,
+                employees_with_moved_contributions = moves.Select(m => m.EmployeeId).Distinct().Count()
             }),
             CreatedAt = now
         });
@@ -405,10 +420,16 @@ public sealed class CompanyService : ICompanyService
         return ServiceResult<CompanyDto>.Ok(dto, auth);
     }
 
-    public async Task<ServiceResult<DeleteCompanyResult>> DeleteAsync(
+    public Task<ServiceResult<DeleteCompanyResult>> DeleteAsync(
         string? sessionToken,
         long companyId,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => DeleteCoreAsync(sessionToken, companyId, ct));
+
+    private async Task<ServiceResult<DeleteCompanyResult>> DeleteCoreAsync(
+        string? sessionToken,
+        long companyId,
+        CancellationToken ct)
     {
         AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
             sessionToken,
@@ -429,7 +450,7 @@ public sealed class CompanyService : ICompanyService
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
         await using var db = _contextFactory();
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
 
         CompanyEntity? entity = await _companyRepository.GetByIdForUpdateAsync(db, companyId, ct);
         if (entity is null)
@@ -467,6 +488,11 @@ public sealed class CompanyService : ICompanyService
         // Identify affected employees and supervisors before cascading deletes remove employee_companies / null out company_id.
         List<long> affectedEmployeeIds = await _companyRepository.GetActiveEmployeeIdsAsync(db, companyId, ct);
         List<long> affectedSupervisorIds = await _companyRepository.GetActiveSupervisorIdsForCompanyAsync(db, companyId, ct);
+
+        // Before the settings are deleted with the company, its contributions move to one the employee still works in.
+        await DeductionCompanyRules.ApplyAsync(
+            db, await LinkedEmployeeIdsAsync(db, companyId, ct), auth.Actor.EmployeeId, now, ct, closingCompanyId: companyId);
+        await db.SaveChangesAsync(ct);
 
         await _companyRepository.DeleteOwnedPayrollDataAsync(db, companyId, ct);
         _companyRepository.Remove(db, entity);
@@ -520,6 +546,12 @@ public sealed class CompanyService : ICompanyService
             new DeleteCompanyResult(companyId, companyName, inactivatedEmployees, inactivatedSupervisors),
             auth);
     }
+
+    private static Task<List<long>> LinkedEmployeeIdsAsync(PayrollDbContext db, long companyId, CancellationToken ct) =>
+        db.EmployeeCompanies
+            .Where(ec => ec.CompanyId == companyId && ec.Employee.Role == AuthRepository.RoleEmployee)
+            .Select(ec => ec.EmployeeId)
+            .ToListAsync(ct);
 
     private async Task<string?> ValidateAndInactivateAdminsAsync(
         PayrollDbContext db,

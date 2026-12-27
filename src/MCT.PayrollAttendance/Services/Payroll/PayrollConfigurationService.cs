@@ -177,7 +177,10 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
     private static readonly string[] Frequencies = ["EVERY_PERIOD", "FIRST_CUTOFF", "SECOND_CUTOFF"];
     private static readonly string[] CalcMethods = ["FIXED", "PERCENT_BASIC"];
     private static readonly string[] Eligibilities = ["ALL", "SELECTED"];
-    private static readonly string[] ContributionTypes = ["SSS", "PHILHEALTH", "PAGIBIG"];
+    private static readonly string[] ContributionTypes = DeductionTypes.Contributions;
+
+    /// <summary>Built-in deductions whose cutoff can be chosen.</summary>
+    private static readonly string[] ScheduledDeductions = [.. PayrollItemCodes.Contributions, PayrollItemCodes.Tax];
 
     private readonly IAuthorizationService _authorizationService;
     private readonly Func<PayrollDbContext> _contextFactory;
@@ -375,9 +378,9 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
 
         List<PayrollItemTypeEntity> contributionTypes = await db.PayrollItemTypes
             .AsNoTracking()
-            .Where(t => t.CompanyId == null && PayrollItemCodes.Contributions.Contains(t.ItemCode))
+            .Where(t => t.CompanyId == null && ScheduledDeductions.Contains(t.ItemCode))
             .ToListAsync(ct);
-        List<ContributionFrequencyDto> frequencies = PayrollItemCodes.Contributions
+        List<ContributionFrequencyDto> frequencies = ScheduledDeductions
             .Select(code => contributionTypes.FirstOrDefault(t => t.ItemCode == code))
             .OfType<PayrollItemTypeEntity>()
             .Select(t => new ContributionFrequencyDto(
@@ -567,8 +570,10 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
         DateOnly? expectedStart = null,
         CancellationToken ct = default)
     {
-        string? invalid = PayrollItemCodes.Contributions.Contains(itemCode) && Frequencies.Contains(frequency)
-            ? null
+        // Tax on the first cutoff only is not offered: the month's pay is not known yet.
+        string? invalid = itemCode == PayrollItemCodes.Tax
+            ? frequency is "EVERY_PERIOD" or "SECOND_CUTOFF" ? null : "Withholding tax can be deducted every payroll or on the second cutoff only."
+            : PayrollItemCodes.Contributions.Contains(itemCode) && Frequencies.Contains(frequency) ? null
             : "Choose a valid contribution and schedule.";
         return ChangeRulesAsync<DateOnly>(sessionToken, companyId, invalid, async (db, auth, _, starts, now) =>
         {
@@ -931,8 +936,24 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
         }
 
         await using var db = _contextFactory();
+        var rules = await LoadPayrollRulesAsync(db, companyId, Today, periodCount, periodStart, ct);
+        return rules with { Authorization = auth };
+    }
+
+    /// <summary>
+    /// The rules as the given context sees them. Approval calls this inside its own transaction, so what it saves cannot
+    /// be older than what is in the database.
+    /// </summary>
+    internal static async Task<ServiceResult<IReadOnlyList<PayrollRules>>> LoadPayrollRulesAsync(
+        PayrollDbContext db,
+        long companyId,
+        DateOnly today,
+        int periodCount,
+        DateOnly? periodStart,
+        CancellationToken ct)
+    {
         SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
-        if (periodStart is { } start && (start > Today || PaySchedule.ForDate(start, history).Start != start))
+        if (periodStart is { } start && (start > today || PaySchedule.ForDate(start, history).Start != start))
         {
             return Invalid<IReadOnlyList<PayrollRules>>("This is not a payroll cutoff of the active company.");
         }
@@ -951,12 +972,13 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
             .Include(d => d.FirstDeductionPeriod)
             .Include(d => d.Schedules)
                 .ThenInclude(s => s.PayrollPeriod)
-            .Where(d => d.Status == "ACTIVE" && d.Employee.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
+            .Where(d => d.Status == "ACTIVE" && d.CompanyId == companyId)
             .OrderBy(d => d.DeductionId)
             .ToListAsync(ct);
+        var (settings, shared) = await LoadDeductionSettingsAsync(db, companyId, ct);
 
         var result = new List<PayrollRules>();
-        DateOnly date = periodStart ?? Today;
+        DateOnly date = periodStart ?? today;
         for (int i = 0; i < Math.Clamp(periodCount, 1, 24); i++)
         {
             PayrollPeriod period = PaySchedule.ForDate(date, history);
@@ -977,7 +999,7 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
             }
 
             List<PayrollItemRuleEntity> effective = itemRules.Where(r => IsEffective(r, asOf)).ToList();
-            result.Add(new PayrollRules(
+            var rules = new PayrollRules(
                 period,
                 history.At(asOf),
                 rates,
@@ -1001,13 +1023,97 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
                     .ToList())
             {
                 Holidays = holidays,
-                Loans = loans.Select(d => InstallmentFor(d, period)).OfType<LoanInstallment>().ToList()
-            });
+                Loans = loans.Select(d => InstallmentFor(d, period)).OfType<LoanInstallment>().ToList(),
+                DeductionSettings = settings,
+                SharedContributions = shared
+            };
+            result.Add(rules.IsTaxOnSecondCutoff
+                ? rules with { OtherCutoff = await LoadOtherCutoffAsync(db, companyId, period, history, ct) }
+                : rules);
             date = period.Start.AddDays(-1);
         }
 
-        return ServiceResult<IReadOnlyList<PayrollRules>>.Ok(result, auth);
+        return ServiceResult<IReadOnlyList<PayrollRules>>.Ok(result);
     }
+
+    /// <summary>This company's settings per employee, and the contributions another active company of theirs deducts as well.</summary>
+    private static async Task<(
+        IReadOnlyDictionary<long, IReadOnlyDictionary<string, DeductionSetting>> Settings,
+        IReadOnlyDictionary<long, IReadOnlyList<string>> Shared)> LoadDeductionSettingsAsync(PayrollDbContext db, long companyId, CancellationToken ct)
+    {
+        var rows = await db.EmployeeDeductionSettings
+            .AsNoTracking()
+            .Where(s => s.CompanyId == companyId)
+            .Select(s => new { s.EmployeeId, s.DeductionType, s.Mode, s.CustomAmount })
+            .ToListAsync(ct);
+        var elsewhere = await EnrolledContributions(db)
+            .Where(s => s.CompanyId != companyId && s.Employee.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
+            .Select(s => new { s.EmployeeId, s.DeductionType })
+            .Distinct()
+            .ToListAsync(ct);
+
+        Dictionary<long, IReadOnlyDictionary<string, DeductionSetting>> settings = rows
+            .GroupBy(r => r.EmployeeId)
+            .ToDictionary(
+                g => g.Key,
+                g => (IReadOnlyDictionary<string, DeductionSetting>)g.ToDictionary(r => r.DeductionType, r => new DeductionSetting(r.Mode, r.CustomAmount)));
+        Dictionary<long, IReadOnlyList<string>> shared = elsewhere
+            .Where(e => settings.TryGetValue(e.EmployeeId, out var own) && own.GetValueOrDefault(e.DeductionType) is { IsEnrolled: true })
+            .GroupBy(e => e.EmployeeId)
+            .ToDictionary(
+                g => g.Key,
+                g => (IReadOnlyList<string>)DeductionTypes.Contributions.Where(t => g.Any(e => e.DeductionType == t)).ToList());
+        return (settings, shared);
+    }
+
+    /// <summary>SSS, PhilHealth, and Pag-IBIG settings that are deducted now: the company is active and the employee still works there.</summary>
+    internal static IQueryable<EmployeeDeductionSettingEntity> EnrolledContributions(PayrollDbContext db) =>
+        db.EmployeeDeductionSettings
+            .AsNoTracking()
+            .Where(s => s.DeductionType != DeductionTypes.Tax
+                && s.Mode != DeductionModes.NotEnrolled
+                && s.Company.IsActive
+                && s.Employee.EmployeeCompanies.Any(ec => ec.CompanyId == s.CompanyId));
+
+    private static async Task<OtherCutoff> LoadOtherCutoffAsync(
+        PayrollDbContext db,
+        long companyId,
+        PayrollPeriod period,
+        SettingHistory history,
+        CancellationToken ct)
+    {
+        PayrollPeriod other = PaySchedule.ForDate(period.Cutoff == 2 ? period.Start.AddDays(-1) : period.End.AddDays(1), history);
+        var payroll = await db.Payrolls
+            .AsNoTracking()
+            .Where(p => p.CompanyId == companyId
+                && p.PayrollPeriod.PeriodYear == other.Start.Year
+                && p.PayrollPeriod.PeriodMonth == other.Start.Month
+                && p.PayrollPeriod.Cutoff == other.Cutoff)
+            .Select(p => new { p.PayrollId, p.Status })
+            .FirstOrDefaultAsync(ct);
+        if (payroll is not null && PayrollPeriodStore.LockedStatuses.Contains(payroll.Status))
+        {
+            List<CutoffTaxable> taxable = await db.PayrollDetails
+                .AsNoTracking()
+                .Where(d => d.PayrollId == payroll.PayrollId)
+                .OrderBy(d => d.Employee.EmployeeName)
+                .Select(d => new CutoffTaxable(d.EmployeeId, d.Employee.EmployeeCode, d.Employee.EmployeeName, d.TaxableIncome))
+                .ToListAsync(ct);
+            return new OtherCutoff(other, payroll.Status == "DISTRIBUTED" ? OtherCutoffState.Released : OtherCutoffState.Approved, taxable);
+        }
+
+        bool started = payroll is not null || await db.AttendanceRecords.AnyAsync(
+            a => a.CompanyId == companyId && a.AttendanceDate >= other.Start && a.AttendanceDate <= other.End, ct);
+        return new OtherCutoff(other, started ? OtherCutoffState.Open : OtherCutoffState.NothingRecorded, []);
+    }
+
+    /// <summary>Whether a cutoff's month takes all of its tax on the second cutoff.</summary>
+    internal static async Task<bool> IsTaxOnSecondCutoffAsync(PayrollDbContext db, long companyId, DateOnly date, CancellationToken ct) =>
+        (await db.PayrollItemRules
+            .AsNoTracking()
+            .Where(r => r.CompanyId == companyId && r.ItemType.CompanyId == null && r.ItemType.ItemCode == PayrollItemCodes.Tax)
+            .ToListAsync(ct))
+        .FirstOrDefault(r => IsEffective(r, date))?.Frequency == "SECOND_CUTOFF";
 
     /// <summary>What is due this cutoff, never more than what is left after amounts already booked in other cutoffs.</summary>
     private static LoanInstallment? InstallmentFor(EmployeeDeductionEntity loan, PayrollPeriod period)

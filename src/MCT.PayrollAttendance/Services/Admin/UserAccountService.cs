@@ -30,19 +30,7 @@ public sealed record UserAccountDto(
     string SalaryType = "MONTHLY",
     string Shift = "MORNING",
     DateOnly DateHired = default,
-    string WorkingDays = "0111110",
-    bool HasSss = false,
-    decimal SssAmount = 0m,
-    bool HasPhilHealth = false,
-    decimal PhilHealthAmount = 0m,
-    bool HasPagIbig = false,
-    decimal PagIbigAmount = 0m,
-    bool HasCashBond = false,
-    decimal CashBondAmount = 0m,
-    bool HasOthers = false,
-    decimal OthersAmount = 0m,
-    bool HasWithholdingTax = false,
-    decimal WithholdingTaxAmount = 0m);
+    string WorkingDays = "0111110");
 
 public sealed record CreateUserRequest(
     string? EmployeeCode,
@@ -54,19 +42,7 @@ public sealed record CreateUserRequest(
     decimal BasicSalary = 0m,
     string Shift = "MORNING",
     DateOnly? DateHired = null,
-    string WorkingDays = "0111110",
-    bool HasSss = false,
-    decimal SssAmount = 0m,
-    bool HasPhilHealth = false,
-    decimal PhilHealthAmount = 0m,
-    bool HasPagIbig = false,
-    decimal PagIbigAmount = 0m,
-    bool HasCashBond = false,
-    decimal CashBondAmount = 0m,
-    bool HasOthers = false,
-    decimal OthersAmount = 0m,
-    bool HasWithholdingTax = false,
-    decimal WithholdingTaxAmount = 0m);
+    string WorkingDays = "0111110");
 
 public sealed record UpdateUserRequest(
     string FullName,
@@ -78,19 +54,7 @@ public sealed record UpdateUserRequest(
     decimal BasicSalary = 0m,
     string Shift = "MORNING",
     DateOnly? DateHired = null,
-    string WorkingDays = "0111110",
-    bool HasSss = false,
-    decimal SssAmount = 0m,
-    bool HasPhilHealth = false,
-    decimal PhilHealthAmount = 0m,
-    bool HasPagIbig = false,
-    decimal PagIbigAmount = 0m,
-    bool HasCashBond = false,
-    decimal CashBondAmount = 0m,
-    bool HasOthers = false,
-    decimal OthersAmount = 0m,
-    bool HasWithholdingTax = false,
-    decimal WithholdingTaxAmount = 0m);
+    string WorkingDays = "0111110");
 
 public interface IUserAccountService
 {
@@ -178,7 +142,6 @@ public sealed class UserAccountService : IUserAccountService
             .Include(e => e.EmployeeCompanies)
                 .ThenInclude(ec => ec.Company)
             .Include(e => e.Salary)
-            .Include(e => e.Benefits)
             .Where(e => e.Role == AuthRepository.RoleAdmin || e.Role == AuthRepository.RoleSupervisor)
             .OrderBy(e => e.Role)
             .ThenBy(e => e.EmployeeName)
@@ -227,18 +190,6 @@ public sealed class UserAccountService : IUserAccountService
                 request.BasicSalary,
                 request.DateHired ?? localToday,
                 request.WorkingDays,
-                request.HasSss,
-                request.SssAmount,
-                request.HasPhilHealth,
-                request.PhilHealthAmount,
-                request.HasPagIbig,
-                request.PagIbigAmount,
-                request.HasCashBond,
-                request.CashBondAmount,
-                request.HasOthers,
-                request.OthersAmount,
-                request.HasWithholdingTax,
-                request.WithholdingTaxAmount,
                 localToday,
                 out ValidatedEmployeeInput? validated,
                 out string? validationError)
@@ -361,25 +312,6 @@ public sealed class UserAccountService : IUserAccountService
                 EmployeeId = entity.EmployeeId,
                 SalaryType = "DAILY",
                 BasicSalary = validated.BasicSalary,
-                CreatedAt = now,
-                UpdatedAt = now
-            });
-
-            db.EmployeeBenefits.Add(new EmployeeBenefitsEntity
-            {
-                EmployeeId = entity.EmployeeId,
-                HasSss = validated.HasSss,
-                SssAmount = validated.SssAmount,
-                HasPhilHealth = validated.HasPhilHealth,
-                PhilHealthAmount = validated.PhilHealthAmount,
-                HasPagIbig = validated.HasPagIbig,
-                PagIbigAmount = validated.PagIbigAmount,
-                HasCashBond = validated.HasCashBond,
-                CashBondAmount = validated.CashBondAmount,
-                HasOthers = validated.HasOthers,
-                OthersAmount = validated.OthersAmount,
-                HasWithholdingTax = validated.HasWithholdingTax,
-                WithholdingTaxAmount = validated.WithholdingTaxAmount,
                 CreatedAt = now,
                 UpdatedAt = now
             });
@@ -567,7 +499,6 @@ public sealed class UserAccountService : IUserAccountService
             .Include(e => e.EmployeeCompanies)
                 .ThenInclude(ec => ec.Company)
             .Include(e => e.Salary)
-            .Include(e => e.Benefits)
             .FirstOrDefaultAsync(
                 e => e.EmployeeId == employeeId
                      && (e.Role == AuthRepository.RoleAdmin || e.Role == AuthRepository.RoleSupervisor),
@@ -599,18 +530,6 @@ public sealed class UserAccountService : IUserAccountService
                 rawBasicSalary,
                 request.DateHired ?? entity.DateHired,
                 request.WorkingDays,
-                request.HasSss,
-                request.SssAmount,
-                request.HasPhilHealth,
-                request.PhilHealthAmount,
-                request.HasPagIbig,
-                request.PagIbigAmount,
-                request.HasCashBond,
-                request.CashBondAmount,
-                request.HasOthers,
-                request.OthersAmount,
-                request.HasWithholdingTax,
-                request.WithholdingTaxAmount,
                 localToday,
                 out ValidatedEmployeeInput? validated,
                 out string? validationError)
@@ -768,44 +687,6 @@ public sealed class UserAccountService : IUserAccountService
         {
             entity.Salary.BasicSalary = validated.BasicSalary;
             entity.Salary.UpdatedAt = now;
-        }
-
-        if (entity.Benefits is null)
-        {
-            db.EmployeeBenefits.Add(new EmployeeBenefitsEntity
-            {
-                EmployeeId = entity.EmployeeId,
-                HasSss = validated.HasSss,
-                SssAmount = validated.SssAmount,
-                HasPhilHealth = validated.HasPhilHealth,
-                PhilHealthAmount = validated.PhilHealthAmount,
-                HasPagIbig = validated.HasPagIbig,
-                PagIbigAmount = validated.PagIbigAmount,
-                HasCashBond = validated.HasCashBond,
-                CashBondAmount = validated.CashBondAmount,
-                HasOthers = validated.HasOthers,
-                OthersAmount = validated.OthersAmount,
-                HasWithholdingTax = validated.HasWithholdingTax,
-                WithholdingTaxAmount = validated.WithholdingTaxAmount,
-                CreatedAt = now,
-                UpdatedAt = now
-            });
-        }
-        else
-        {
-            entity.Benefits.HasSss = validated.HasSss;
-            entity.Benefits.SssAmount = validated.SssAmount;
-            entity.Benefits.HasPhilHealth = validated.HasPhilHealth;
-            entity.Benefits.PhilHealthAmount = validated.PhilHealthAmount;
-            entity.Benefits.HasPagIbig = validated.HasPagIbig;
-            entity.Benefits.PagIbigAmount = validated.PagIbigAmount;
-            entity.Benefits.HasCashBond = validated.HasCashBond;
-            entity.Benefits.CashBondAmount = validated.CashBondAmount;
-            entity.Benefits.HasOthers = validated.HasOthers;
-            entity.Benefits.OthersAmount = validated.OthersAmount;
-            entity.Benefits.HasWithholdingTax = validated.HasWithholdingTax;
-            entity.Benefits.WithholdingTaxAmount = validated.WithholdingTaxAmount;
-            entity.Benefits.UpdatedAt = now;
         }
 
         // Sync employee_companies for both ADMIN and SUPERVISOR.
@@ -1176,7 +1057,6 @@ public sealed class UserAccountService : IUserAccountService
             .Include(e => e.EmployeeCompanies)
                 .ThenInclude(ec => ec.Company)
             .Include(e => e.Salary)
-            .Include(e => e.Benefits)
             .SingleAsync(e => e.EmployeeId == employeeId, ct);
 
         return MapDto(entity);
@@ -1208,19 +1088,7 @@ public sealed class UserAccountService : IUserAccountService
             entity.Salary?.SalaryType ?? "MONTHLY",
             entity.Shift,
             entity.DateHired,
-            entity.WorkingDays,
-            entity.Benefits?.HasSss ?? false,
-            entity.Benefits?.SssAmount ?? 0m,
-            entity.Benefits?.HasPhilHealth ?? false,
-            entity.Benefits?.PhilHealthAmount ?? 0m,
-            entity.Benefits?.HasPagIbig ?? false,
-            entity.Benefits?.PagIbigAmount ?? 0m,
-            entity.Benefits?.HasCashBond ?? false,
-            entity.Benefits?.CashBondAmount ?? 0m,
-            entity.Benefits?.HasOthers ?? false,
-            entity.Benefits?.OthersAmount ?? 0m,
-            entity.Benefits?.HasWithholdingTax ?? false,
-            entity.Benefits?.WithholdingTaxAmount ?? 0m);
+            entity.WorkingDays);
     }
 
     public async Task<ServiceResult<UserAccountDto>> ResendTemporaryCredentialsAsync(

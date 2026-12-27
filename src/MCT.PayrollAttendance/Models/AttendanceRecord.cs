@@ -26,16 +26,25 @@ public sealed record AttendanceRecord(
     string Remarks = "",
     decimal? DaysWorked = null,
     int NightMinutes = 0,
-    int ScheduledMinutes = 480)
+    int ScheduledMinutes = 480,
+    TimeSpan? OtIn = null,
+    TimeSpan? OtOut = null,
+    bool IsProjected = false,
+    bool IsVirtualUnconfirmed = false,
+    bool ReconciledFromProjected = false,
+    long? AttendanceId = null,
+    long? DbEmployeeId = null)
 {
     /// <summary>A clock-in or clock-out is missing, so the day must be corrected before payroll can be approved.</summary>
-    public bool IsUnconfirmed => Status.Equals("Unconfirmed", StringComparison.OrdinalIgnoreCase);
+    public bool IsUnconfirmed => IsVirtualUnconfirmed || Status.Equals("Unconfirmed", StringComparison.OrdinalIgnoreCase);
 
     public string FormattedDate => FormatOrdinalDate(Date);
 
     public string ClockWindowAm => FormatWindow(AmIn, AmOut);
 
     public string ClockWindowPm => FormatWindow(PmIn, PmOut);
+
+    public string ClockWindowOt => FormatWindow(OtIn, OtOut);
 
     public string ClockWindowCombined => (AmIn, PmOut) switch
     {

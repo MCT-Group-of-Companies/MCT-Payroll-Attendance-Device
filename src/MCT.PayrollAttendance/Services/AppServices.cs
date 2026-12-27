@@ -26,13 +26,15 @@ public static class AppServices
         supabaseAuthClient: new SupabaseAuthClient(),
         accessTokenProvider: () => AppSession.SupabaseAccessToken);
     public static IAuditLogQueryService AuditLogs { get; private set; } = new AuditLogQueryService(Authorization);
-    public static IAttendanceImportService Attendance { get; private set; } = new AttendanceImportService(Authorization);
+    public static ISupabaseStorageClient Storage { get; private set; } = new SupabaseStorageClient();
+    public static IAttendanceImportService Attendance { get; private set; } = new AttendanceImportService(Authorization, storageClient: Storage);
     public static IOperationalAuditService Operations { get; private set; } = new OperationalAuditService(Authorization);
 
     public static IPayrollConfigurationService Configuration { get; private set; } = new PayrollConfigurationService(Authorization);
     public static IPayrollComputationService PayrollComputation { get; private set; } = new PayrollComputationService(Configuration, Employees, Attendance);
     public static IPayrollRunService PayrollRuns { get; private set; } = new PayrollRunService(Authorization, PayrollComputation);
     public static ILoanService Loans { get; private set; } = new LoanService(Authorization);
+    public static IEmployeeDeductionSettingsService DeductionSettings { get; private set; } = new EmployeeDeductionSettingsService(Authorization);
     public static IShiftService Shifts { get; private set; } = new ShiftService(Authorization);
 
     public static event Action<string>? SessionInvalidated;
@@ -57,12 +59,14 @@ public static class AppServices
             accessTokenProvider: () => AppSession.SupabaseAccessToken,
             employeeRepository: employeeRepo);
         AuditLogs = new AuditLogQueryService(Authorization, contextFactory);
-        Attendance = new AttendanceImportService(Authorization, contextFactory, timeProvider);
+        Storage = new SupabaseStorageClient();
+        Attendance = new AttendanceImportService(Authorization, contextFactory, timeProvider, Storage);
         Operations = new OperationalAuditService(Authorization, auditRepo, timeProvider);
         Configuration = new PayrollConfigurationService(Authorization, contextFactory, timeProvider);
         PayrollComputation = new PayrollComputationService(Configuration, Employees, Attendance);
         PayrollRuns = new PayrollRunService(Authorization, PayrollComputation, contextFactory, timeProvider);
         Loans = new LoanService(Authorization, contextFactory, timeProvider);
+        DeductionSettings = new EmployeeDeductionSettingsService(Authorization, contextFactory, timeProvider);
         Shifts = new ShiftService(Authorization, contextFactory, timeProvider);
     }
 

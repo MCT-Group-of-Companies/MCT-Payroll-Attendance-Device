@@ -15,7 +15,11 @@ public class ConfirmModal : BaseModalForm
         string cancelText = "Cancel",
         bool isDestructive = false)
     {
-        Size = new Size(460, 268);
+        // Long messages, such as a list of people, get a wider and taller window, and scroll when even that is not enough.
+        Font messageFont = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular);
+        int width = message.Length > 260 ? 600 : 460;
+        int textHeight = TextRenderer.MeasureText(message, messageFont, new Size(width - 48 - 54 - 34, 0), TextFormatFlags.WordBreak).Height + 16;
+        Size = new Size(width, Math.Clamp(textHeight + 168, 268, 620));
         MinimumSize = new Size(420, 240);
         BackColor = AppTheme.Colors.SurfaceModal;
 
@@ -95,9 +99,10 @@ public class ConfirmModal : BaseModalForm
 
         var lblMessage = new Label
         {
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
             Text = message,
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
+            Height = Math.Max(textHeight, 96),
+            Font = messageFont,
             ForeColor = AppTheme.Colors.TextPrimary,
             TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true,
@@ -106,7 +111,9 @@ public class ConfirmModal : BaseModalForm
         };
 
         row.Controls.Add(iconBadge, 0, 0);
-        row.Controls.Add(lblMessage, 1, 0);
+        var messageHost = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = AppTheme.Colors.SurfaceModal, Margin = new Padding(0) };
+        messageHost.Controls.Add(lblMessage);
+        row.Controls.Add(messageHost, 1, 0);
         body.Controls.Add(row);
 
         Controls.Add(body);

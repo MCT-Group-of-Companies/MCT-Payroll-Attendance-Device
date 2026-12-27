@@ -1,6 +1,8 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Models;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Data.Repositories;
 
@@ -32,7 +34,7 @@ public interface IEmployeeRepository
 }
 
 /// <summary>
-/// Repository for employee records, companies, salary profiles, and statutory benefits.
+/// Repository for employee records, companies, and salary profiles.
 /// </summary>
 public sealed class EmployeeRepository : IEmployeeRepository
 {
@@ -55,7 +57,6 @@ public sealed class EmployeeRepository : IEmployeeRepository
                 .ThenInclude(ec => ec.Company)
             .Include(e => e.AssignedShift)
             .Include(e => e.Salary)
-            .Include(e => e.Benefits)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
             .AsQueryable();
 
@@ -81,7 +82,6 @@ public sealed class EmployeeRepository : IEmployeeRepository
                 .ThenInclude(ec => ec.Company)
             .Include(e => e.AssignedShift)
             .Include(e => e.Salary)
-            .Include(e => e.Benefits)
             .Include(e => e.Allowances.Where(a => a.Status == "ACTIVE"))
             .FirstOrDefaultAsync(e => e.EmployeeCode.ToLower() == normalized, ct);
 
@@ -145,6 +145,7 @@ public sealed class EmployeeRepository : IEmployeeRepository
     public async Task UpsertAsync(EmployeeRecord record, CancellationToken ct = default)
     {
         await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         DateTimeOffset now = DateTimeOffset.UtcNow;
 
         var targetCompanyIds = new List<long>();
@@ -192,14 +193,14 @@ public sealed class EmployeeRepository : IEmployeeRepository
         EmployeeEntity? entity = record.DbEmployeeId is > 0
             ? await db.Employees
                 .Include(e => e.Salary)
-                .Include(e => e.Benefits)
                 .Include(e => e.EmployeeCompanies)
                 .FirstOrDefaultAsync(e => e.EmployeeId == record.DbEmployeeId.Value, ct)
             : await db.Employees
                 .Include(e => e.Salary)
-                .Include(e => e.Benefits)
                 .Include(e => e.EmployeeCompanies)
                 .FirstOrDefaultAsync(e => e.EmployeeCode.ToLower() == normalizedCodeLower, ct);
+
+        List<long> previousCompanyIds = entity?.EmployeeCompanies.Select(ec => ec.CompanyId).ToList() ?? [];
 
         string normalizedStatus = record.Status.Trim().ToUpperInvariant() switch
         {
@@ -239,23 +240,6 @@ public sealed class EmployeeRepository : IEmployeeRepository
                 {
                     SalaryType = "DAILY",
                     BasicSalary = record.BasicSalary,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                },
-                Benefits = new EmployeeBenefitsEntity
-                {
-                    HasSss = record.HasSss,
-                    SssAmount = record.HasSss ? (record.SssAmount ?? 0m) : 0m,
-                    HasPhilHealth = record.HasPhilHealth,
-                    PhilHealthAmount = record.HasPhilHealth ? (record.PhilHealthAmount ?? 0m) : 0m,
-                    HasPagIbig = record.HasPagIbig,
-                    PagIbigAmount = record.HasPagIbig ? (record.PagIbigAmount ?? 0m) : 0m,
-                    HasCashBond = record.HasCashBond,
-                    CashBondAmount = record.HasCashBond ? (record.CashBondAmount ?? 0m) : 0m,
-                    HasOthers = record.HasOthers,
-                    OthersAmount = record.HasOthers ? (record.OthersAmount ?? 0m) : 0m,
-                    HasWithholdingTax = record.HasWithholdingTax,
-                    WithholdingTaxAmount = record.HasWithholdingTax ? (record.WithholdingTaxAmount ?? 0m) : 0m,
                     CreatedAt = now,
                     UpdatedAt = now
                 }
@@ -323,47 +307,12 @@ public sealed class EmployeeRepository : IEmployeeRepository
                 entity.Salary.BasicSalary = record.BasicSalary;
                 entity.Salary.UpdatedAt = now;
             }
-
-            if (entity.Benefits is null)
-            {
-                entity.Benefits = new EmployeeBenefitsEntity
-                {
-                    EmployeeId = entity.EmployeeId,
-                    HasSss = record.HasSss,
-                    SssAmount = record.HasSss ? (record.SssAmount ?? 0m) : 0m,
-                    HasPhilHealth = record.HasPhilHealth,
-                    PhilHealthAmount = record.HasPhilHealth ? (record.PhilHealthAmount ?? 0m) : 0m,
-                    HasPagIbig = record.HasPagIbig,
-                    PagIbigAmount = record.HasPagIbig ? (record.PagIbigAmount ?? 0m) : 0m,
-                    HasCashBond = record.HasCashBond,
-                    CashBondAmount = record.HasCashBond ? (record.CashBondAmount ?? 0m) : 0m,
-                    HasOthers = record.HasOthers,
-                    OthersAmount = record.HasOthers ? (record.OthersAmount ?? 0m) : 0m,
-                    HasWithholdingTax = record.HasWithholdingTax,
-                    WithholdingTaxAmount = record.HasWithholdingTax ? (record.WithholdingTaxAmount ?? 0m) : 0m,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                };
-            }
-            else
-            {
-                entity.Benefits.HasSss = record.HasSss;
-                entity.Benefits.SssAmount = record.HasSss ? (record.SssAmount ?? 0m) : 0m;
-                entity.Benefits.HasPhilHealth = record.HasPhilHealth;
-                entity.Benefits.PhilHealthAmount = record.HasPhilHealth ? (record.PhilHealthAmount ?? 0m) : 0m;
-                entity.Benefits.HasPagIbig = record.HasPagIbig;
-                entity.Benefits.PagIbigAmount = record.HasPagIbig ? (record.PagIbigAmount ?? 0m) : 0m;
-                entity.Benefits.HasCashBond = record.HasCashBond;
-                entity.Benefits.CashBondAmount = record.HasCashBond ? (record.CashBondAmount ?? 0m) : 0m;
-                entity.Benefits.HasOthers = record.HasOthers;
-                entity.Benefits.OthersAmount = record.HasOthers ? (record.OthersAmount ?? 0m) : 0m;
-                entity.Benefits.HasWithholdingTax = record.HasWithholdingTax;
-                entity.Benefits.WithholdingTaxAmount = record.HasWithholdingTax ? (record.WithholdingTaxAmount ?? 0m) : 0m;
-                entity.Benefits.UpdatedAt = now;
-            }
         }
 
         await db.SaveChangesAsync(ct);
+        await DeductionCompanyRules.ApplyAsync(db, [entity.EmployeeId], actorEmployeeId: null, now, ct, previousCompanyIds);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
     }
 
     private static EmployeeRecord MapToRecord(EmployeeEntity e)
@@ -372,7 +321,6 @@ public sealed class EmployeeRepository : IEmployeeRepository
         decimal basicSalary = e.Salary?.BasicSalary ?? 0m;
         decimal allowances = e.Allowances.Sum(a => a.Amount);
         string status = char.ToUpperInvariant(e.Status[0]) + e.Status[1..].ToLowerInvariant();
-        EmployeeBenefitsEntity? b = e.Benefits;
         List<AssignedCompanyInfo> assignedCompanies = e.EmployeeCompanies
             .Where(ec => ec.Company is not null && ec.Company.IsActive)
             .Select(ec => new AssignedCompanyInfo(ec.CompanyId, ec.Company!.CompanyName))
@@ -395,18 +343,6 @@ public sealed class EmployeeRepository : IEmployeeRepository
             BasicSalary: basicSalary,
             Allowances: allowances,
             WorkingDays: EmployeeDirectoryService.ParseWorkingDays(e.WorkingDays),
-            HasSss: b?.HasSss ?? false,
-            HasPhilHealth: b?.HasPhilHealth ?? false,
-            HasPagIbig: b?.HasPagIbig ?? false,
-            HasCashBond: b?.HasCashBond ?? false,
-            HasOthers: b?.HasOthers ?? false,
-            SssAmount: b?.SssAmount ?? 0m,
-            PhilHealthAmount: b?.PhilHealthAmount ?? 0m,
-            PagIbigAmount: b?.PagIbigAmount ?? 0m,
-            CashBondAmount: b?.CashBondAmount ?? 0m,
-            OthersAmount: b?.OthersAmount ?? 0m,
-            HasWithholdingTax: b?.HasWithholdingTax ?? false,
-            WithholdingTaxAmount: b?.WithholdingTaxAmount ?? 0m,
             AssignedCompanies: assignedCompanies,
             DbEmployeeId: e.EmployeeId,
             DatabaseId: e.EmployeeId,

@@ -37,6 +37,7 @@ public class PayrollProcessingControl : UserControl, IRefreshablePage
     private readonly StatCard _cardDeductions;
     private readonly StatCard _cardNet;
     private readonly StatCard _cardStatus;
+    private readonly Label _warnings;
     private readonly AppButton _btnApprove;
     private readonly AppButton _btnReopen;
     private int _currentPage = 1;
@@ -109,7 +110,15 @@ public class PayrollProcessingControl : UserControl, IRefreshablePage
         };
         _pagination.PageChanged += (_, page) => { _currentPage = page; BindRows(); };
 
-        PageLayout.Fill(this, actionBar, [_cardGross, _cardDeductions, _cardNet, _cardStatus], _searchInput, _pagination, _grid, _emptyState);
+        // Above the table, so it is read before the amounts.
+        _warnings = UiKit.Text(string.Empty, AppTheme.Typography.Body(), AppTheme.Colors.StatusLateFg);
+        _warnings.Dock = DockStyle.Top;
+        _warnings.Visible = false;
+        _warnings.BackColor = AppTheme.Colors.StatusLateBg;
+        _warnings.Padding = new Padding(12, 6, 12, 6);
+        _warnings.AutoEllipsis = true;
+
+        PageLayout.Fill(this, actionBar, [_cardGross, _cardDeductions, _cardNet, _cardStatus], _searchInput, _pagination, _grid, _emptyState, _warnings);
         ShowSheet();
         _payroll.Start();
     }
@@ -138,10 +147,26 @@ public class PayrollProcessingControl : UserControl, IRefreshablePage
             PayrollState.Approved => "Ready to release in Payslips",
             _ => "Payslips are released"
         };
+        ShowWarnings(sheet?.Warnings ?? []);
         _btnApprove.Visible = sheet?.State == PayrollState.Open;
         _btnReopen.Visible = sheet?.State == PayrollState.Approved;
         _payroll.MarkLoading(_cardGross, _cardDeductions, _cardNet, _cardStatus);
         BindRows();
+    }
+
+    /// <summary>The first few warnings fit here. Approving always shows all of them.</summary>
+    private void ShowWarnings(IReadOnlyList<PayrollWarning> warnings)
+    {
+        const int shown = 2;
+        List<string> lines = warnings.Take(shown).Select(w => w.Message).ToList();
+        if (warnings.Count > shown)
+        {
+            lines.Add($"and {warnings.Count - shown} more. You will see all of them when you approve.");
+        }
+        _warnings.Text = string.Join("\n", lines);
+        _warnings.AccessibleName = _warnings.Text;
+        _warnings.Height = 14 + lines.Count * 20;
+        _warnings.Visible = lines.Count > 0;
     }
 
     private List<PayrollRow> GetFiltered()
@@ -190,7 +215,8 @@ public class PayrollProcessingControl : UserControl, IRefreshablePage
 
     private static string NoteOf(PayrollRow row)
     {
-        string note = row.Problem ?? row.Note ?? row.Edits.Remarks;
+        string note = string.Join("; ", new[] { row.Problem, row.Pay.IsTaxPending ? "tax pending" : null, row.Note }.OfType<string>());
+        note = note.Length == 0 ? row.Edits.Remarks : note;
         return note.Length == 0 ? "-" : char.ToUpperInvariant(note[0]) + note[1..];
     }
 
@@ -218,13 +244,17 @@ public class PayrollProcessingControl : UserControl, IRefreshablePage
         {
             return;
         }
-        int noAttendance = sheet.Rows.Count(r => r.Note is not null);
+        int noAttendance = sheet.Rows.Count(r => r.HasNoAttendance);
         string warning = sheet.Period.End > DateOnly.FromDateTime(DateTime.Today)
             ? $"\n\nThis cutoff is not over yet. Attendance after today will not be counted, and the days to {UiKit.Date(sheet.Period.End)} will be locked."
             : string.Empty;
         if (noAttendance > 0)
         {
             warning += $"\n\n{noAttendance} employee(s) have no attendance. They will not be paid for this cutoff.";
+        }
+        if (sheet.Warnings.Count > 0)
+        {
+            warning += "\n\nPlease check:\n" + string.Join("\n", sheet.Warnings.Select(w => $"• {w.Message}"));
         }
         if (!ConfirmModal.Show(FindForm(), "Approve Payroll",
             $"Approve {sheet.Period.Label} for {sheet.Rows.Count} employee(s), net {UiKit.Peso(sheet.Rows.Sum(r => r.Pay.NetPay))}?{warning}",
@@ -234,9 +264,15 @@ public class PayrollProcessingControl : UserControl, IRefreshablePage
         }
 
         var result = await AppServices.ForActiveCompanyAsync(
-            (token, company) => AppServices.PayrollRuns.ApproveAsync(token, company, sheet.Period.Start));
+            (token, company) => AppServices.PayrollRuns.ApproveAsync(
+                token, company, sheet.Period.Start, warningsConfirmed: true, shown: sheet));
         if (AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
+            // Usually the amounts changed, so show the current ones.
+            if (result.ErrorCode == ServiceErrorCode.Conflict && !IsDisposed)
+            {
+                await _payroll.ReloadAsync(keepOnFailure: true);
+            }
             return;
         }
         await _payroll.ReloadAsync();

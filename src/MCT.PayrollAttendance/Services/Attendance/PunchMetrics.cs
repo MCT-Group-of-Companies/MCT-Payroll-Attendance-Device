@@ -26,11 +26,59 @@ public sealed record PunchMetrics(
         TimeOnly? pmIn,
         TimeOnly? pmOut,
         ShiftTimes shift,
+        SettingsSnapshot settings) =>
+        Compute(amIn, amOut, pmIn, pmOut, null, null, shift, settings);
+
+    /// <summary>
+    /// Computes daily metrics for AM/PM punches plus optional dedicated OT In/Out punches.
+    /// Post-shift overtime and dedicated overtime are combined by interval union so overlap is never double counted.
+    /// </summary>
+    public static PunchMetrics Compute(
+        TimeOnly? amIn,
+        TimeOnly? amOut,
+        TimeOnly? pmIn,
+        TimeOnly? pmOut,
+        TimeOnly? otIn,
+        TimeOnly? otOut,
+        ShiftTimes shift,
         SettingsSnapshot settings)
     {
-        if (amIn is null && amOut is null && pmIn is null && pmOut is null)
+        bool hasRegular = amIn is not null || amOut is not null || pmIn is not null || pmOut is not null;
+        bool hasOtIn = otIn is not null;
+        bool hasOtOut = otOut is not null;
+
+        if (!hasRegular && !hasOtIn && !hasOtOut)
         {
             return Absent;
+        }
+
+        // Unpaired dedicated overtime punch is incomplete and requires review.
+        if (hasOtIn != hasOtOut)
+        {
+            return Unconfirmed;
+        }
+
+        int nightStart = (int)settings[PayrollSettingCatalog.NightStart];
+        int nightEnd = After(nightStart, (int)settings[PayrollSettingCatalog.NightEnd]);
+
+        // Overtime-only record (no AM/PM punches, valid paired OT In/Out).
+        if (!hasRegular)
+        {
+            int otOnlyStart = otIn!.Value.Hour * 60 + otIn.Value.Minute;
+            int otOnlyEnd = otOut!.Value.Hour * 60 + otOut.Value.Minute;
+            if (otOnlyEnd <= otOnlyStart)
+            {
+                otOnlyEnd += Day;
+            }
+
+            int otOnlyDuration = otOnlyEnd - otOnlyStart;
+            if (otOnlyDuration is <= 0 or > ShiftTimes.LongestShift)
+            {
+                return Unconfirmed;
+            }
+
+            int otOnlyNight = ComputeNightMinutes([(otOnlyStart, otOnlyEnd)], nightStart, nightEnd);
+            return new PunchMetrics("OVERTIME_ONLY", 0m, 0, 0, otOnlyDuration, otOnlyNight);
         }
 
         int start = shift.Start;
@@ -77,19 +125,88 @@ public sealed record PunchMetrics(
             return Unconfirmed;
         }
 
+        int firstIn = spans[0].In;
+        int lastOut = spans[^1].Out;
+
+        (int In, int Out)? dedicatedOt = null;
+        if (hasOtIn && hasOtOut)
+        {
+            int otStart = otIn!.Value.Hour * 60 + otIn.Value.Minute;
+            if (otStart < firstIn - Day / 4)
+            {
+                otStart += Day;
+            }
+            else if (firstIn < Day / 4 && otStart > firstIn + Day / 2)
+            {
+                otStart -= Day;
+            }
+
+            int otEnd = otOut!.Value.Hour * 60 + otOut.Value.Minute;
+            while (otEnd <= otStart)
+            {
+                otEnd += Day;
+            }
+
+            int otDuration = otEnd - otStart;
+            if (otDuration is <= 0 or > ShiftTimes.LongestShift)
+            {
+                return Unconfirmed;
+            }
+
+            dedicatedOt = (otStart, otEnd);
+        }
+
         int Worked(int from, int to) => spans.Sum(s =>
             Overlap(s.In, s.Out, from, to) - Overlap(Math.Max(s.In, from), Math.Min(s.Out, to), breakStart, breakEnd));
 
-        int firstIn = spans[0].In;
-        int lastOut = spans[^1].Out;
         int scheduled = end - start - (breakEnd - breakStart);
         int regular = Worked(start, end);
-        int overtime = Math.Max(0, lastOut - Math.Max(end, firstIn));
 
-        int nightStart = (int)settings[PayrollSettingCatalog.NightStart];
-        int nightEnd = After(nightStart, (int)settings[PayrollSettingCatalog.NightEnd]);
-        int night = new[] { -Day, 0, Day }.Sum(offset =>
-            Worked(Math.Max(nightStart + offset, start), Math.Max(nightEnd + offset, start)));
+        var otIntervals = new List<(int In, int Out)>();
+        int postShiftStart = Math.Max(end, firstIn);
+        if (lastOut > postShiftStart)
+        {
+            otIntervals.Add((postShiftStart, lastOut));
+        }
+        if (dedicatedOt is { } ded)
+        {
+            otIntervals.Add(ded);
+        }
+
+        int overtime = MergeIntervals(otIntervals).Sum(i => i.Out - i.In);
+
+        // Combine regular worked segments (post shift start, excluding unpaid break) with dedicated OT for night diff.
+        var nightWorkSegments = new List<(int In, int Out)>();
+        foreach (var (sIn, sOut) in spans)
+        {
+            int clampedIn = Math.Max(sIn, start);
+            if (sOut <= clampedIn)
+            {
+                continue;
+            }
+
+            if (breakEnd > breakStart && clampedIn < breakEnd && sOut > breakStart)
+            {
+                if (clampedIn < breakStart)
+                {
+                    nightWorkSegments.Add((clampedIn, breakStart));
+                }
+                if (sOut > breakEnd)
+                {
+                    nightWorkSegments.Add((breakEnd, sOut));
+                }
+            }
+            else
+            {
+                nightWorkSegments.Add((clampedIn, sOut));
+            }
+        }
+        if (dedicatedOt is { } dedNight)
+        {
+            nightWorkSegments.Add(dedNight);
+        }
+
+        int night = ComputeNightMinutes(MergeIntervals(nightWorkSegments), nightStart, nightEnd);
 
         if (Worked(start, breakStart) == 0 || Worked(breakEnd, end) == 0)
         {
@@ -112,6 +229,51 @@ public sealed record PunchMetrics(
         day.UndertimeHours = Hours(UndertimeMinutes);
         day.OvertimeHours = Hours(OvertimeMinutes);
         day.NightMinutes = NightMinutes;
+    }
+
+    private static int ComputeNightMinutes(List<(int In, int Out)> mergedSegments, int nightStart, int nightEnd)
+    {
+        if (mergedSegments.Count == 0)
+        {
+            return 0;
+        }
+
+        int total = 0;
+        foreach (int offset in new[] { -Day, 0, Day })
+        {
+            int wStart = nightStart + offset;
+            int wEnd = nightEnd + offset;
+            foreach (var (sIn, sOut) in mergedSegments)
+            {
+                total += Overlap(sIn, sOut, wStart, wEnd);
+            }
+        }
+        return total;
+    }
+
+    private static List<(int In, int Out)> MergeIntervals(List<(int In, int Out)> intervals)
+    {
+        if (intervals.Count <= 1)
+        {
+            return intervals;
+        }
+
+        var ordered = intervals.OrderBy(i => i.In).ThenBy(i => i.Out).ToList();
+        var merged = new List<(int In, int Out)> { ordered[0] };
+        for (int i = 1; i < ordered.Count; i++)
+        {
+            var last = merged[^1];
+            var next = ordered[i];
+            if (next.In <= last.Out)
+            {
+                merged[^1] = (last.In, Math.Max(last.Out, next.Out));
+            }
+            else
+            {
+                merged.Add(next);
+            }
+        }
+        return merged;
     }
 
     private static int After(int start, int minute) => minute <= start ? minute + Day : minute;

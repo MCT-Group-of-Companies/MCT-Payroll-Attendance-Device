@@ -953,9 +953,10 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
     private async Task<Control> BuildTaxAsync()
     {
         var loaded = await LoadRatesAsync();
-        if (loaded.Data is not { } data)
+        var items = await LoadItemsAsync();
+        if (loaded.Data is not { } data || items.Data is not { } itemData)
         {
-            return Failed(loaded.Message);
+            return Failed(loaded.IsSuccess ? items.Message : loaded.Message);
         }
 
         var card = new SectionCard
@@ -983,18 +984,52 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
         });
         card.BodyHost.Controls.Add(grid);
         card.BodyHost.Controls.Add(RateToolbar(versionPicker, grid, () => grid.Rows.Add("", "", "")));
-        card.BodyHost.Controls.Add(SaveBar(StartNote("Changes", data.Starts.Cutoff, data.Starts.Today), save));
+        ContributionFrequencyDto? current = itemData.ContributionFrequencies.FirstOrDefault(f => f.Code == PayrollItemCodes.Tax);
+        FilterDropdown schedule = UiKit.Dropdown(
+            TaxSchedules.Select(f => f.Label), PayItemModal.LabelOf(TaxSchedules, current?.Frequency ?? "EVERY_PERIOD"));
+        schedule.SetAccessibleName("When withholding tax is deducted");
+        schedule.Dock = DockStyle.None;
+        schedule.Size = new Size(180, 36);
+        schedule.Margin = new Padding(0, 0, 8, 0);
+        AppButton saveSchedule = UiKit.Button("Save Schedule", AppButtonVariant.SecondaryOutline, () =>
+        {
+            string code = PayItemModal.CodeOf(TaxSchedules, schedule.SelectedItem);
+            return SaveRatesAsync("Tax", "Withholding tax schedule", itemData.Starts.Month,
+                (token, company, start) => AppServices.Configuration.SaveContributionFrequencyAsync(token, company, PayrollItemCodes.Tax, code, start),
+                code == "SECOND_CUTOFF" ? SecondCutoffTaxWarning : null);
+        });
+
+        string note = $"{StartNote("Changes", data.Starts.Cutoff, data.Starts.Today)} A new schedule starts on {UiKit.Date(itemData.Starts.Month)}.";
+        if (current is not null && current.CurrentFrequency != current.Frequency)
+        {
+            note += $" Until then: {PayItemModal.LabelOf(TaxSchedules, current.CurrentFrequency).ToLowerInvariant()}.";
+        }
+        Label deduct = UiKit.Text("Deduct", AppTheme.Typography.Label(), AppTheme.Colors.TextSecondary);
+        deduct.Dock = DockStyle.None;
+        deduct.Size = new Size(58, 32);
+        card.BodyHost.Controls.Add(SaveBar(note, save, deduct, schedule, saveSchedule));
         return card;
     }
+
+    private static readonly (string Code, string Label)[] TaxSchedules =
+    [
+        ("EVERY_PERIOD", "Every payroll"),
+        ("SECOND_CUTOFF", "Second cutoff only")
+    ];
+
+    private const string SecondCutoffTaxWarning =
+        "Tax for the whole month will be taken on the second cutoff, so that payday will be lower. "
+        + "Anyone who leaves before then will not be taxed automatically. Check this with your accountant.";
 
     private async Task SaveRatesAsync(
         string tab,
         string what,
         DateOnly start,
-        Func<string?, long, DateOnly, Task<ServiceResult<DateOnly>>> save)
+        Func<string?, long, DateOnly, Task<ServiceResult<DateOnly>>> save,
+        string? warning = null)
     {
         if (ConfirmModal.Show(FindForm(), "Save " + what,
-            $"Use this for {AppSession.ActiveCompanyName} from {UiKit.Date(start)}? Other companies and approved payrolls do not change.",
+            (warning is null ? string.Empty : warning + "\n\n") + $"Use this for {AppSession.ActiveCompanyName} from {UiKit.Date(start)}? Other companies and approved payrolls do not change.",
             confirmText: "Save"))
         {
             var result = await AppServices.ForActiveCompanyAsync((token, company) => save(token, company, start));

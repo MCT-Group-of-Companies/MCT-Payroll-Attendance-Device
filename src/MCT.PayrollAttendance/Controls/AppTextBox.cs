@@ -342,6 +342,13 @@ public class AppTextBox : UserControl
         set => _customValidator = value;
     }
 
+    /// <summary>What a screen reader says for this field, when there is no label above it.</summary>
+    public void SetAccessibleName(string name)
+    {
+        AccessibleName = name;
+        _innerTextBox.AccessibleName = name;
+    }
+
     public void SetTextAndDefault(string? value)
     {
         string normalized = value ?? string.Empty;

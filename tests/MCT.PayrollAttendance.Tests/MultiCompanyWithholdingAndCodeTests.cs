@@ -122,11 +122,11 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
     }
 
     [Fact]
-    public async Task EmployeeCreateEditProfileAndPayslip_SupportsMultiCompanyEditableCodeAndWithholdingTax()
+    public async Task EmployeeCreateEditProfileAndPayslip_SupportsMultiCompanyAndEditableCode()
     {
         var (_, adminToken, compA, compB) = await SeedAdminAndCompaniesAsync();
 
-        // Create with auto-generated code, 2 companies, and Withholding Tax = 1500
+        // Create with auto-generated code, 2 companies
         var createRes = await _employeeService.CreateAsync(
             adminToken,
             new CreateEmployeeRequest(
@@ -139,33 +139,17 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
                 Status: "ACTIVE",
                 DateHired: new DateOnly(2026, 12, 1),
                 Shift: "MORNING",
-                WorkingDays: "0111110",
-                HasSss: true,
-                SssAmount: 1000m,
-                HasWithholdingTax: true,
-                WithholdingTaxAmount: 1500m));
+                WorkingDays: "0111110"));
 
         Assert.True(createRes.IsSuccess);
         var created = createRes.Data!;
         Assert.StartsWith("EMP-", created.EmployeeCode);
         Assert.Equal(2, created.AssignedCompanies.Count);
         Assert.Equal("MCT Alpha, MCT Beta", created.CompanyNames);
-        Assert.True(created.HasWithholdingTax);
-        Assert.Equal(1500m, created.WithholdingTaxAmount);
 
-        // Profile uses explicit WithholdingTaxAmount when HasWithholdingTax is true
-        var profileRes = await _employeeService.GetProfileAsync(adminToken, created.EmployeeId);
-        Assert.True(profileRes.IsSuccess);
-        Assert.Equal(1500m, profileRes.Data!.EstimatedTax);
-
-        // EmployeeDirectoryService uses explicit WithholdingTaxAmount and SssAmount when enabled
-        var empRecord = new EmployeeRecord(
-            created.EmployeeCode, "EC", created.EmployeeName, created.CompanyNames, "Morning", "Active",
-            new DateTime(2026, 12, 1), "elena@mct.local", 30000m, 0m, [false, true, true, true, true, true, false],
-            HasSss: true, SssAmount: 1000m, HasWithholdingTax: true, WithholdingTaxAmount: 1500m,
-            AssignedCompanies: created.AssignedCompanies, DbEmployeeId: created.EmployeeId);
-        Assert.Equal(1000m, EmployeeDirectoryService.GetSssContribution(empRecord));
-        Assert.Equal(1500m, EmployeeDirectoryService.GetWithholdingTaxContribution(empRecord));
+        // Contributions start in the first company by id, and tax is taken in both
+        Assert.Equal("SSS, PhilHealth, Pag-IBIG: now deducted by MCT Alpha.", created.DeductionNotice);
+        Assert.True((await _employeeService.GetProfileAsync(adminToken, created.EmployeeId)).IsSuccess);
 
         // Edit EmployeeCode (trimmed + uppercased) without changing primary key
         var editRes = await _employeeService.UpdateAsync(
@@ -182,17 +166,11 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
                 CompanyIds: [compA],
                 DateHired: new DateOnly(2026, 12, 1),
                 Shift: "MORNING",
-                WorkingDays: "0111110",
-                HasSss: true,
-                SssAmount: 1000m,
-                HasWithholdingTax: false,
-                WithholdingTaxAmount: 999m));
+                WorkingDays: "0111110"));
 
         Assert.True(editRes.IsSuccess);
         Assert.Equal(created.EmployeeId, editRes.Data!.EmployeeId);
         Assert.Equal("EMP_CUSTOM-09", editRes.Data.EmployeeCode);
-        Assert.False(editRes.Data.HasWithholdingTax);
-        Assert.Equal(0m, editRes.Data.WithholdingTaxAmount);
 
         // Duplicate code (different casing) returns Conflict
         var dupCodeRes = await _employeeService.CreateAsync(
@@ -209,6 +187,10 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
 
         // UpsertAsync matches by DbEmployeeId even when EmployeeCode changes
         var repo = new EmployeeRepository(CreateContext);
+        var empRecord = new EmployeeRecord(
+            created.EmployeeCode, "EC", created.EmployeeName, created.CompanyNames, "Morning", "Active",
+            new DateTime(2026, 12, 1), "elena@mct.local", 30000m, 0m, [false, true, true, true, true, true, false],
+            AssignedCompanies: created.AssignedCompanies, DbEmployeeId: created.EmployeeId);
         await repo.UpsertAsync(empRecord with { EmployeeId = "EMP_UPSERT_09", DbEmployeeId = created.EmployeeId });
         var loaded = await repo.GetByCodeAsync("EMP_UPSERT_09");
         Assert.NotNull(loaded);
@@ -281,7 +263,7 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
     {
         var (_, adminToken, compA, compB) = await SeedAdminAndCompaniesAsync();
 
-        // Create Admin with 2 companies, BasicSalary = 45000, NIGHT shift, Withholding Tax = 2000
+        // Create Admin with 2 companies, BasicSalary = 45000, NIGHT shift
         var createAdminRes = await _userService.CreateAsync(adminToken, new CreateUserRequest(
             EmployeeCode: null,
             FullName: "Second Admin",
@@ -292,9 +274,7 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
             BasicSalary: 45000m,
             Shift: "NIGHT",
             DateHired: new DateOnly(2026, 11, 15),
-            WorkingDays: "0111110",
-            HasWithholdingTax: true,
-            WithholdingTaxAmount: 2000m));
+            WorkingDays: "0111110"));
 
         Assert.True(createAdminRes.IsSuccess);
         var createdAdmin = createAdminRes.Data!;
@@ -302,8 +282,6 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
         Assert.Equal(2, createdAdmin.AssignedCompanies.Count);
         Assert.Equal(45000m, createdAdmin.BasicSalary);
         Assert.Equal("NIGHT", createdAdmin.Shift);
-        Assert.True(createdAdmin.HasWithholdingTax);
-        Assert.Equal(2000m, createdAdmin.WithholdingTaxAmount);
 
         // Edit Admin preserves SalaryType and updates EmployeeCode and companies
         var editAdminRes = await _userService.UpdateAsync(adminToken, createdAdmin.EmployeeId, new UpdateUserRequest(
@@ -316,9 +294,7 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
             BasicSalary: 50000m,
             Shift: "MORNING",
             DateHired: new DateOnly(2026, 11, 15),
-            WorkingDays: "0111110",
-            HasWithholdingTax: true,
-            WithholdingTaxAmount: 2500m));
+            WorkingDays: "0111110"));
 
         Assert.True(editAdminRes.IsSuccess);
         Assert.Equal("ADM-999", editAdminRes.Data!.EmployeeCode);
@@ -383,70 +359,8 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
         }
     }
 
-    // covers: AC-1
-    [Fact]
-    public async Task WithholdingTax_WhenUnchecked_FallsBackToFormulaInProfileAndPayslip_AndNegativeAmountFailsValidation()
-    {
-        var (_, adminToken, compA, _) = await SeedAdminAndCompaniesAsync();
-
-        // Negative withholding tax amount when checked fails validation
-        var negRes = await _employeeService.CreateAsync(
-            adminToken,
-            new CreateEmployeeRequest(
-                CompanyIds: [compA],
-                EmployeeCode: "",
-                EmployeeName: "Neg Tax Worker",
-                Email: null,
-                SalaryType: "MONTHLY",
-                BasicSalary: 30000m,
-                HasWithholdingTax: true,
-                WithholdingTaxAmount: -50m));
-        Assert.False(negRes.IsSuccess);
-        Assert.Equal(ServiceErrorCode.ValidationError, negRes.ErrorCode);
-
-        // Unchecked withholding tax falls back to formula (even if a nonzero amount was passed, it is zeroed)
-        var createRes = await _employeeService.CreateAsync(
-            adminToken,
-            new CreateEmployeeRequest(
-                CompanyIds: [compA],
-                EmployeeCode: "",
-                EmployeeName: "Formula Tax Worker",
-                Email: null,
-                SalaryType: "MONTHLY",
-                BasicSalary: 30000m,
-                HasWithholdingTax: false,
-                WithholdingTaxAmount: 999m));
-        Assert.True(createRes.IsSuccess);
-        var created = createRes.Data!;
-        Assert.False(created.HasWithholdingTax);
-        Assert.Equal(0m, created.WithholdingTaxAmount);
-
-        await using (var db = CreateContext())
-        {
-            db.TaxBrackets.Add(new TaxBracketEntity
-            {
-                PayBasis = "MONTHLY",
-                BracketFrom = 20833m,
-                BracketTo = null,
-                BaseTax = 0m,
-                Rate = 0.15m,
-                EffectiveFrom = new DateOnly(2026, 1, 1),
-                CreatedAt = _clock.GetUtcNow(),
-                UpdatedAt = _clock.GetUtcNow()
-            });
-            await db.SaveChangesAsync();
-        }
-
-        var profileRes = await _employeeService.GetProfileAsync(adminToken, created.EmployeeId);
-        Assert.True(profileRes.IsSuccess);
-        // Formula fallback for 30,000 monthly is > 0 (not 0 or 999)
-        Assert.True(profileRes.Data!.EstimatedTax > 0m);
-        Assert.NotEqual(999m, profileRes.Data.EstimatedTax);
-    }
-
     // covers: AC-2
     [Theory]
-    [InlineData("A")]
     [InlineData("EMP 01")]
     [InlineData("EMP,01")]
     [InlineData("EMP$01")]
@@ -455,6 +369,18 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
         bool ok = EmployeeValidator.TryNormalizeEmployeeCode(badCode, required: true, out _, out string? error);
         Assert.False(ok);
         Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Theory]
+    [InlineData("1", "1")]
+    [InlineData("a", "A")]
+    [InlineData("  7  ", "7")]
+    public void EmployeeCode_ValidationAllowsSingleCharacterCodes(string rawCode, string expected)
+    {
+        bool ok = EmployeeValidator.TryNormalizeEmployeeCode(rawCode, required: true, out string normalized, out string? error);
+        Assert.True(ok);
+        Assert.Null(error);
+        Assert.Equal(expected, normalized);
     }
 
     // covers: AC-2
@@ -809,6 +735,9 @@ public class MultiCompanyWithholdingAndCodeTests : IDisposable
 
             return Task.FromResult(SupabaseSignInResult.InvalidCredentials());
         }
+
+        public Task<SupabaseSignInResult> RefreshSessionAsync(string refreshToken, CancellationToken ct = default) =>
+            Task.FromResult(SupabaseSignInResult.InvalidCredentials());
 
         public Task<ServiceResult<bool>> UpdateOwnPasswordAsync(string accessToken, string newPassword, CancellationToken ct = default) =>
             Task.FromResult(ServiceResult<bool>.Ok(true));

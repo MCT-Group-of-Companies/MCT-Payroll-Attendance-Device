@@ -1,3 +1,5 @@
+using System.Data;
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using MCT.PayrollAttendance.Data;
@@ -17,7 +19,18 @@ public sealed record LoanDto(
     decimal Installment,
     decimal Balance,
     DateOnly StartsOn,
-    string Status);
+    string Status,
+    string ItemCode = PayrollItemCodes.Loan,
+    decimal? ReturnedAmount = null,
+    DateOnly? ReturnedOn = null)
+{
+    public bool IsBond => ItemCode == PayrollItemCodes.CashBond;
+
+    /// <summary>What released payrolls have collected so far. For a cash bond, the money held for the employee.</summary>
+    public decimal Held => Status == "RETURNED" ? 0m : TotalAmount - Balance;
+
+    public bool CanReturn => IsBond && Held > 0m && Status is ("ACTIVE" or "SUSPENDED" or "PAID");
+}
 
 public sealed record CreateLoanRequest(
     long EmployeeId,
@@ -29,15 +42,24 @@ public sealed record CreateLoanRequest(
 
 public interface ILoanService
 {
-    Task<ServiceResult<IReadOnlyList<LoanDto>>> ListAsync(string? sessionToken, long companyId, CancellationToken ct = default);
+    /// <summary>Everything this company collects, also from people who have left it. One employee's when an id is given.</summary>
+    Task<ServiceResult<IReadOnlyList<LoanDto>>> ListAsync(
+        string? sessionToken, long companyId, long? employeeId = null, CancellationToken ct = default);
 
     Task<ServiceResult<bool>> CreateAsync(string? sessionToken, long companyId, CreateLoanRequest request, CancellationToken ct = default);
 
     /// <summary>ACTIVE resumes deductions, SUSPENDED pauses them, and CANCELLED ends them for good.</summary>
     Task<ServiceResult<bool>> SetStatusAsync(string? sessionToken, long companyId, long deductionId, string status, CancellationToken ct = default);
+
+    /// <summary>Records that the money held in a cash bond was given back in full. Returns the amount.</summary>
+    Task<ServiceResult<decimal>> ReturnBondAsync(
+        string? sessionToken, long companyId, long deductionId, DateOnly returnedOn, string? note, CancellationToken ct = default);
 }
 
-/// <summary>Employee loans, cash advances, and other amounts repaid over several cutoffs. Payroll reduces the balance when it is released.</summary>
+/// <summary>
+/// Employee loans, cash advances, cash bonds, and other amounts collected over several cutoffs. Each belongs to one company, and
+/// only its payroll deducts it. Payroll reduces the balance when it is released.
+/// </summary>
 public sealed class LoanService(
     IAuthorizationService authorization,
     Func<PayrollDbContext>? contextFactory = null,
@@ -48,7 +70,11 @@ public sealed class LoanService(
     private readonly Func<PayrollDbContext> _contextFactory = contextFactory ?? DbContextFactory.Create;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
-    public async Task<ServiceResult<IReadOnlyList<LoanDto>>> ListAsync(string? sessionToken, long companyId, CancellationToken ct = default)
+    public async Task<ServiceResult<IReadOnlyList<LoanDto>>> ListAsync(
+        string? sessionToken,
+        long companyId,
+        long? employeeId = null,
+        CancellationToken ct = default)
     {
         AuthorizationResult auth = await AuthorizeAsync(sessionToken, companyId, ct);
         if (!auth.IsAllowed)
@@ -59,7 +85,7 @@ public sealed class LoanService(
         await using var db = _contextFactory();
         List<LoanDto> rows = await db.EmployeeDeductions
             .AsNoTracking()
-            .Where(d => d.Employee.EmployeeCompanies.Any(ec => ec.CompanyId == companyId))
+            .Where(d => d.CompanyId == companyId && (employeeId == null || d.EmployeeId == employeeId))
             .OrderByDescending(d => d.DeductionId)
             .Select(d => new LoanDto(
                 d.DeductionId,
@@ -71,7 +97,10 @@ public sealed class LoanService(
                 d.InstallmentAmount,
                 d.Balance,
                 d.FirstDeductionPeriod.StartDate,
-                d.Status))
+                d.Status,
+                d.ItemType.ItemCode,
+                d.ReturnedAmount,
+                d.ReturnedOn))
             .ToListAsync(ct);
         return ServiceResult<IReadOnlyList<LoanDto>>.Ok(rows, auth);
     }
@@ -97,7 +126,9 @@ public sealed class LoanService(
         }
         if (total is <= 0m or > 10_000_000m || installment <= 0m || installment > total)
         {
-            return Invalid("Enter a balance above zero, and an amount per payroll that is not more than the balance.");
+            return Invalid(request.ItemCode == PayrollItemCodes.CashBond
+                ? "Enter a target above zero, and an amount per payroll that is not more than the target."
+                : "Enter a balance above zero, and an amount per payroll that is not more than the balance.");
         }
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
@@ -130,6 +161,7 @@ public sealed class LoanService(
         var loan = new EmployeeDeductionEntity
         {
             EmployeeId = employee.EmployeeId,
+            CompanyId = companyId,
             ItemTypeId = type.ItemTypeId,
             TotalAmount = total,
             InstallmentAmount = installment,
@@ -175,29 +207,117 @@ public sealed class LoanService(
             return Invalid("Choose a valid status.");
         }
 
-        await using var db = _contextFactory();
-        EmployeeDeductionEntity? loan = await db.EmployeeDeductions
-            .FirstOrDefaultAsync(d => d.DeductionId == deductionId && d.Employee.EmployeeCompanies.Any(ec => ec.CompanyId == companyId), ct);
-        if (loan is null)
+        return await ChangeAsync<bool>(companyId, deductionId, (db, loan, now) =>
         {
-            return ServiceResult<bool>.Fail(ServiceErrorCode.NotFound, "This loan was not found in the active company.");
-        }
-        if (loan.Status is "PAID" or "CANCELLED")
+            if (loan.Status is "PAID" or "CANCELLED" or "RETURNED")
+            {
+                return Invalid("One that is paid, cancelled, or returned can no longer change.");
+            }
+
+            decimal held = loan.TotalAmount - loan.Balance;
+            if (status == "CANCELLED" && loan.ItemType.ItemCode == PayrollItemCodes.CashBond && held > 0m)
+            {
+                return Invalid(string.Create(CultureInfo.InvariantCulture, $"This cash bond holds ₱{held:N2}. Record its return instead."));
+            }
+
+            AddAudit(db, auth, companyId, "UPDATE", deductionId, new { status = loan.Status }, new { status }, now);
+            loan.Status = status;
+            loan.UpdatedAt = now;
+            return ServiceResult<bool>.Ok(true, auth);
+        }, ct);
+    }
+
+    public async Task<ServiceResult<decimal>> ReturnBondAsync(
+        string? sessionToken,
+        long companyId,
+        long deductionId,
+        DateOnly returnedOn,
+        string? note,
+        CancellationToken ct = default)
+    {
+        AuthorizationResult auth = await AuthorizeAsync(sessionToken, companyId, ct);
+        if (!auth.IsAllowed)
         {
-            return Invalid("A paid or cancelled loan can no longer change.");
-        }
-        if (await db.DeductionSchedules.AnyAsync(s => s.DeductionId == deductionId && s.Status == "SCHEDULED", ct))
-        {
-            return Invalid("This loan is part of an approved payroll. Release or reopen that payroll first.");
+            return ServiceResult<decimal>.FromAuthorizationFailure(auth);
         }
 
-        DateTimeOffset now = _timeProvider.GetUtcNow();
-        AddAudit(db, auth, companyId, "UPDATE", deductionId, new { status = loan.Status }, new { status }, now);
-        loan.Status = status;
-        loan.UpdatedAt = now;
-        await db.SaveChangesAsync(ct);
-        return ServiceResult<bool>.Ok(true, auth);
+        static ServiceResult<decimal> Refused(string message) => ServiceResult<decimal>.Fail(ServiceErrorCode.ValidationError, message);
+        string trimmed = (note ?? string.Empty).Trim();
+        if (trimmed.Length > 250)
+        {
+            return Refused("Keep the note to 250 characters or fewer.");
+        }
+        if (returnedOn > DateOnly.FromDateTime(_timeProvider.GetLocalNow().DateTime))
+        {
+            return Refused("The return date cannot be in the future.");
+        }
+
+        return await ChangeAsync(companyId, deductionId, (db, bond, now) =>
+        {
+            decimal held = bond.TotalAmount - bond.Balance;
+            if (bond.ItemType.ItemCode != PayrollItemCodes.CashBond)
+            {
+                return Refused("Only a cash bond can be returned.");
+            }
+            if (bond.Status is not ("ACTIVE" or "SUSPENDED" or "PAID"))
+            {
+                return Refused("This cash bond was already returned or cancelled.");
+            }
+            if (held <= 0m)
+            {
+                return Refused("Nothing has been collected for this cash bond yet. Cancel it instead.");
+            }
+
+            AddAudit(db, auth, companyId, "RETURN", deductionId, new { status = bond.Status }, new
+            {
+                status = "RETURNED",
+                returned_amount = held,
+                returned_on = returnedOn
+            }, now);
+            bond.Status = "RETURNED";
+            bond.ReturnedAmount = held;
+            bond.ReturnedOn = returnedOn;
+            bond.ReturnedBy = auth.Actor!.EmployeeId;
+            bond.ReturnNote = trimmed.Length == 0 ? null : trimmed;
+            bond.UpdatedAt = now;
+            return ServiceResult<decimal>.Ok(held, auth);
+        }, ct);
     }
+
+    /// <summary>
+    /// Changes one of this company's rows. Serializable, so a payroll approved at the same moment cannot book an amount that
+    /// was just paused, cancelled, or returned.
+    /// </summary>
+    private Task<ServiceResult<T>> ChangeAsync<T>(
+        long companyId,
+        long deductionId,
+        Func<PayrollDbContext, EmployeeDeductionEntity, DateTimeOffset, ServiceResult<T>> change,
+        CancellationToken ct) =>
+        ConcurrentWrite.RunAsync(async () =>
+        {
+            await using var db = _contextFactory();
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            EmployeeDeductionEntity? loan = await db.EmployeeDeductions
+                .Include(d => d.ItemType)
+                .FirstOrDefaultAsync(d => d.DeductionId == deductionId && d.CompanyId == companyId, ct);
+            if (loan is null)
+            {
+                return ServiceResult<T>.Fail(ServiceErrorCode.NotFound, "This loan or cash bond was not found in the active company.");
+            }
+            if (await db.DeductionSchedules.AnyAsync(s => s.DeductionId == deductionId && s.Status == "SCHEDULED", ct))
+            {
+                return ServiceResult<T>.Fail(
+                    ServiceErrorCode.ValidationError, "This is part of an approved payroll. Release or reopen that payroll first.");
+            }
+
+            ServiceResult<T> result = change(db, loan, _timeProvider.GetUtcNow());
+            if (result.IsSuccess)
+            {
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
+            return result;
+        });
 
     private Task<AuthorizationResult> AuthorizeAsync(string? sessionToken, long companyId, CancellationToken ct) =>
         authorization.AuthorizeAsync(sessionToken, Permission.ManageDeductions, targetCompanyId: companyId, ct: ct);

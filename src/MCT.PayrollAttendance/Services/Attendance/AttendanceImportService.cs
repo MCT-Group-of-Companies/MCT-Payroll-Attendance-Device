@@ -54,6 +54,9 @@ public interface IAttendanceImportService
         string? sessionToken,
         long companyId,
         bool isActiveCompanyContext = false,
+        DateOnly? from = null,
+        DateOnly? to = null,
+        string? employeeCode = null,
         CancellationToken ct = default);
 }
 
@@ -418,6 +421,9 @@ public sealed class AttendanceImportService : IAttendanceImportService
         string? sessionToken,
         long companyId,
         bool isActiveCompanyContext = false,
+        DateOnly? from = null,
+        DateOnly? to = null,
+        string? employeeCode = null,
         CancellationToken ct = default)
     {
         AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
@@ -433,11 +439,25 @@ public sealed class AttendanceImportService : IAttendanceImportService
         }
 
         await using var db = _contextFactory();
-        var entities = await db.AttendanceRecords
+        var query = db.AttendanceRecords
             .AsNoTracking()
             .Include(a => a.Employee)
             .Include(a => a.Company)
-            .Where(a => a.CompanyId == companyId && a.Employee.Role == AuthRepository.RoleEmployee)
+            .Where(a => a.CompanyId == companyId && a.Employee.Role == AuthRepository.RoleEmployee);
+        if (from is { } first)
+        {
+            query = query.Where(a => a.AttendanceDate >= first);
+        }
+        if (to is { } last)
+        {
+            query = query.Where(a => a.AttendanceDate <= last);
+        }
+        if (employeeCode is not null)
+        {
+            query = query.Where(a => a.Employee.EmployeeCode == employeeCode);
+        }
+
+        var entities = await query
             .OrderByDescending(a => a.AttendanceDate)
             .ThenBy(a => a.Employee.EmployeeName)
             .ToListAsync(ct);

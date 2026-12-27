@@ -45,6 +45,22 @@ public sealed class AttendanceImportTests : PayrollTestBase
     }
 
     [Fact]
+    public async Task ListByCompany_CanBeLimitedToDatesAndOneEmployee()
+    {
+        World w = await SeedAsync();
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, CutoffStart, 5);
+
+        var all = await _attendance.ListByCompanyAsync(w.SupA, w.CompanyA);
+        var some = await _attendance.ListByCompanyAsync(
+            w.SupA, w.CompanyA, from: CutoffStart.AddDays(1), to: CutoffStart.AddDays(3), employeeCode: "EMP-A");
+        var nobody = await _attendance.ListByCompanyAsync(w.SupA, w.CompanyA, employeeCode: "EMP-B");
+
+        Assert.Equal(5, all.Data!.Count);
+        Assert.Equal([19, 18, 17], some.Data!.Select(r => r.Date.Day));
+        Assert.Empty(nobody.Data!);
+    }
+
+    [Fact]
     public void ParseCsvLine_KeepsCommasInsideQuotes()
     {
         string[] lines = AttendanceCsvImportService.GenerateSampleCsvTemplate().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);

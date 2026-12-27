@@ -96,6 +96,7 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
     private readonly SemaphoreSlim _oneLoadAtATime = new(1, 1);
     private int _selection;
     private int _pending;
+    private string _openTab = FirstTab;
 
     public PayrollConfigControl()
     {
@@ -144,10 +145,20 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
     }
 
     /// <summary>Leaves the open tab alone, because it may hold values the user has not saved yet.</summary>
-    public Task RefreshDataAsync()
+    public async Task RefreshDataAsync()
     {
         PreloadTabs();
-        return Task.CompletedTask;
+        while (IsBusy && !IsDisposed)
+        {
+            await Task.Delay(50);
+        }
+    }
+
+    /// <summary>Drops what was loaded before and builds the open tab again, including anything typed on it.</summary>
+    public void ReloadOpenTab()
+    {
+        ClearCache();
+        SelectTab(_openTab);
     }
 
     public IReadOnlyCollection<string> TabNames => _tabs.Keys;
@@ -171,6 +182,7 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
         _tabBar.ResumeLayout();
 
         int selection = ++_selection;
+        _openTab = label;
         _pending++;
         try
         {

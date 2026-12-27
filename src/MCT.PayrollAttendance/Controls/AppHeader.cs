@@ -16,6 +16,10 @@ public class AppHeader : UserControl
     private readonly Label _lblSystem;
     private readonly TableLayoutPanel _layout;
     private readonly System.Windows.Forms.Timer _clockTimer;
+    private readonly Label _lblUpdated;
+    private readonly AppButton _btnRefresh;
+
+    public event EventHandler? RefreshRequested;
 
     public AppHeader()
     {
@@ -81,7 +85,7 @@ public class AppHeader : UserControl
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 3,
+            RowCount = 4,
             BackColor = AppTheme.Colors.SurfaceWhite,
             Margin = new Padding(0)
         };
@@ -89,6 +93,7 @@ public class AppHeader : UserControl
         rightPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 44f));
         rightPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 22f));
         rightPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 22f));
+        rightPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         _lblClock = new Label
         {
@@ -126,6 +131,36 @@ public class AppHeader : UserControl
         rightPanel.Controls.Add(_lblDate, 0, 1);
         rightPanel.Controls.Add(_lblSystem, 0, 2);
 
+        _btnRefresh = new AppButton
+        {
+            Variant = AppButtonVariant.SecondaryOutline,
+            Text = "Refresh",
+            Size = new Size(84, 28),
+            Font = AppTheme.Typography.CreateFont(9f, FontStyle.Bold),
+            Margin = new Padding(8, 0, 0, 0),
+            Visible = false
+        };
+        _btnRefresh.Click += (_, _) => RefreshRequested?.Invoke(this, EventArgs.Empty);
+        _lblUpdated = new Label
+        {
+            AutoSize = true,
+            Font = AppTheme.Typography.CreateFont(9f, FontStyle.Regular),
+            ForeColor = AppTheme.Colors.TextMuted,
+            UseCompatibleTextRendering = true,
+            Margin = new Padding(0, 6, 0, 0)
+        };
+        var refreshRow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false,
+            BackColor = AppTheme.Colors.SurfaceWhite,
+            Margin = new Padding(0)
+        };
+        refreshRow.Controls.Add(_btnRefresh);
+        refreshRow.Controls.Add(_lblUpdated);
+        rightPanel.Controls.Add(refreshRow, 0, 3);
+
         _layout.Controls.Add(leftPanel, 0, 0);
         _layout.Controls.Add(rightPanel, 1, 0);
         Controls.Add(_layout);
@@ -145,6 +180,14 @@ public class AppHeader : UserControl
     {
         _lblPageTitle.Text = title;
         _lblPageSubtitle.Text = subtitle;
+    }
+
+    /// <summary>A null status hides the Refresh button, for screens that cannot reload.</summary>
+    public void SetRefreshStatus(string? status, bool busy = false)
+    {
+        _lblUpdated.Text = status ?? string.Empty;
+        _btnRefresh.Visible = status is not null;
+        _btnRefresh.Enabled = !busy;
     }
 
     public void SetSessionUser(

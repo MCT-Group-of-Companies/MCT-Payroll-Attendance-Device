@@ -164,6 +164,62 @@ public sealed class ScreenTests : PayrollTestBase
         });
     }
 
+    [Fact]
+    public async Task RefreshButton_GetsNewerData_AndKeepsTheScreenWhenTheDatabaseFails()
+    {
+        World w = await SeedAsync();
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, CutoffStart, 2);
+        var login = await _auth.LoginAsync(new LoginRequest("a@mct.local", "Password123!"));
+        AppSession.SetSession(login.User!, login.SessionToken!);
+        bool offline = false;
+        AppServices.InitializeDefaults(() => offline ? throw new InvalidOperationException("offline") : NewDb(), _clock);
+
+        UiThread.Run(() =>
+        {
+            using var main = new MainForm(_auth, _authz) { Size = new Size(1120, 720) };
+            using Bitmap first = UiThread.Paint(main);
+            var header = FindControls<AppHeader>(main).Single();
+            AppButton refresh = FindControls<AppButton>(header).Single(b => b.Text == "Refresh");
+            void Click()
+            {
+                refresh.PerformClick();
+                UiThread.WaitForData();
+            }
+
+            var dashboard = FindControls<DashboardControl>(main).Single();
+            Click();
+            Assert.Same(dashboard, FindControls<DashboardControl>(main).Single());
+            Assert.Contains(Texts(header), t => t.StartsWith("Updated "));
+
+            main.NavigateTo("Attendance");
+            UiThread.WaitForData();
+            var attendance = FindControls<AttendanceTimekeepingControl>(main).Single();
+            Assert.Contains("2 record(s)", Texts(attendance));
+
+            // Another PC adds a day; this one is not told about it.
+            using (var db = NewDb())
+            {
+                db.AttendanceRecords.Add(new AttendanceEntity
+                {
+                    CompanyId = w.CompanyA,
+                    EmployeeId = w.EmployeeA,
+                    AttendanceDate = CutoffStart.AddDays(2),
+                    AttendanceStatus = "PRESENT",
+                    DaysWorked = 1m
+                });
+                db.SaveChanges();
+            }
+            Click();
+            Assert.Contains("3 record(s)", Texts(attendance));
+            Assert.True(refresh.Enabled);
+
+            offline = true;
+            Click();
+            Assert.Contains("3 record(s)", Texts(attendance));
+            Assert.Contains("Could not update", Texts(header));
+        });
+    }
+
     private static void PageShows(Control page, string name, params string[] texts)
     {
         using (page)

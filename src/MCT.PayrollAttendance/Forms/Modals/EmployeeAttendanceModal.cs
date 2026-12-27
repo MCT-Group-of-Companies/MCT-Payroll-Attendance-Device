@@ -3,7 +3,6 @@ using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
-using MCT.PayrollAttendance.Services.Auth;
 using MCT.PayrollAttendance.Services.Operations;
 
 namespace MCT.PayrollAttendance.Forms.Modals;
@@ -81,7 +80,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         btnViewDetails.Click += (_, _) =>
         {
             btnViewDetails.Enabled = false;
-            ScreenLoader.Run(this, () => CompanyScopeLoader.LoadActiveCompanyEmployeesAsync(Permission.ManageEmployees, this), employees =>
+            ScreenLoader.Run(this, () => CompanyScopeLoader.LoadActiveCompanyEmployeesAsync(this), employees =>
             {
                 btnViewDetails.Enabled = true;
                 if (employees.FirstOrDefault(e => e.EmployeeId.Equals(empId, StringComparison.OrdinalIgnoreCase)) is { } emp)
@@ -237,9 +236,9 @@ public class EmployeeAttendanceModal : BaseModalForm
         Controls.Add(filterDropdown);
         Controls.Add(_grid);
 
-        ScreenLoader.Run(this, () => CompanyScopeLoader.LoadActiveCompanyAttendanceAsync(), records =>
+        ScreenLoader.Run(this, () => CompanyScopeLoader.LoadActiveCompanyAttendanceAsync(employeeCode: empId), records =>
         {
-            _employeeRecords = records.Where(r => r.EmployeeId.Equals(empId, StringComparison.OrdinalIgnoreCase)).ToList();
+            _employeeRecords = records;
             var summary = CompanyScopeLoader.ComputeAttendanceSummary(_employeeRecords);
             avgHours.Text = FormatHours(summary.AvgWorkHours);
             avgOvertime.Text = summary.AvgOvertimeMinutes > 0

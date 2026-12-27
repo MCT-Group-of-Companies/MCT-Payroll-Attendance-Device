@@ -1,5 +1,4 @@
 using MCT.PayrollAttendance.Models;
-using MCT.PayrollAttendance.Services.Auth;
 using MCT.PayrollAttendance.Services.Employees;
 
 namespace MCT.PayrollAttendance.Services.Operations;
@@ -27,9 +26,7 @@ public static class CompanyScopeLoader
     }
 
     /// <summary>Call from the UI thread; the database work runs in the background.</summary>
-    public static async Task<IReadOnlyList<EmployeeRecord>> LoadActiveCompanyEmployeesAsync(
-        Permission permission,
-        Form? owner = null)
+    public static async Task<IReadOnlyList<EmployeeRecord>> LoadActiveCompanyEmployeesAsync(Form? owner = null)
     {
         if (!AppSession.IsSupervisor || !AppSession.ActiveCompanyId.HasValue)
         {
@@ -38,16 +35,6 @@ public static class CompanyScopeLoader
 
         try
         {
-            var authRes = await Task.Run(() => AppServices.Operations.AuthorizeScreenAsync(
-                AppSession.SessionToken,
-                permission,
-                AppSession.ActiveCompanyId));
-
-            if (AppServices.HandleAuthorizationFailure(authRes, owner))
-            {
-                return [];
-            }
-
             var empRes = await Task.Run(() => AppServices.Employees.ListAsync(
                 AppSession.SessionToken,
                 companyIdFilter: AppSession.ActiveCompanyId,
@@ -62,13 +49,16 @@ public static class CompanyScopeLoader
         }
         catch
         {
-            Data.DataChanges.Mark();
+            Data.DataChanges.MarkLoadFailed();
             return [];
         }
     }
 
     /// <summary>Call from the UI thread; the database work runs in the background.</summary>
-    public static async Task<IReadOnlyList<AttendanceRecord>> LoadActiveCompanyAttendanceAsync(Form? owner = null)
+    public static async Task<IReadOnlyList<AttendanceRecord>> LoadActiveCompanyAttendanceAsync(
+        Form? owner = null,
+        DateOnly? from = null,
+        string? employeeCode = null)
     {
         if (!AppSession.IsSupervisor || !AppSession.ActiveCompanyId.HasValue)
         {
@@ -80,7 +70,9 @@ public static class CompanyScopeLoader
             var attRes = await Task.Run(() => AppServices.Attendance.ListByCompanyAsync(
                 AppSession.SessionToken,
                 AppSession.ActiveCompanyId.Value,
-                isActiveCompanyContext: true));
+                isActiveCompanyContext: true,
+                from: from,
+                employeeCode: employeeCode));
 
             if (AppServices.HandleAuthorizationFailure(attRes, owner) || attRes.Data is null)
             {
@@ -91,7 +83,7 @@ public static class CompanyScopeLoader
         }
         catch
         {
-            Data.DataChanges.Mark();
+            Data.DataChanges.MarkLoadFailed();
             return [];
         }
     }

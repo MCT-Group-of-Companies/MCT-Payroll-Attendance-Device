@@ -50,8 +50,20 @@ public static class DbContextFactory
 
         string connectionString = ResolveReachableHost(ResolveConnectionString());
         return new DbContextOptionsBuilder<PayrollDbContext>()
-            .UseNpgsql(connectionString)
+            .UseNpgsql(LimitPoolSize(connectionString))
             .Options;
+    }
+
+    // Screens load several things at once, and the database allows only a small number of connections
+    // shared by every PC, so each app keeps to a few.
+    private static string LimitPoolSize(string connectionString)
+    {
+        var builder = new NpgsqlConnectionStringBuilder(connectionString);
+        if (!builder.ContainsKey("Maximum Pool Size"))
+        {
+            builder.MaxPoolSize = 5;
+        }
+        return builder.ConnectionString;
     }
 
     internal static string ResolveReachableHost(string connectionString)

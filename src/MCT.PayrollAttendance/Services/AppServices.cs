@@ -81,7 +81,7 @@ public static class AppServices
         catch (Exception ex) when (ex is DbException or DbUpdateException or TimeoutException or InvalidOperationException)
         {
             // Pages opened while the database was away must load again on the next visit.
-            DataChanges.Mark();
+            DataChanges.MarkLoadFailed();
             return ServiceResult<T>.Fail(ServiceErrorCode.Conflict, "The database could not be reached or refused the change. Nothing was saved. Try again.");
         }
     }

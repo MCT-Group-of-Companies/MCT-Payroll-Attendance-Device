@@ -1,6 +1,7 @@
 using System.Drawing.Drawing2D;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
@@ -29,6 +30,11 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
     }
 
     private const int PageSize = 7;
+
+    // Older records are fetched only when asked for, so the page does not slow down as they pile up.
+    private static readonly (string Label, int? Days)[] Ranges =
+        [("Last 60 days", 60), ("Last 12 months", 365), ("All dates", null)];
+    private readonly FilterDropdown _rangeFilter;
 
     private readonly Label _shiftSummaryLabel;
     private readonly SearchInput _searchInput;
@@ -61,7 +67,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         {
             Dock = DockStyle.Left,
             AutoSize = false,
-            Width = 390,
+            Width = 140,
             TextAlign = ContentAlignment.MiddleLeft,
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
@@ -103,6 +109,15 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         {
             actionFlow.Controls.Add(supCompanyFilter);
         }
+        _rangeFilter = new FilterDropdown { Dock = DockStyle.Fill, Margin = new Padding(0) };
+        _rangeFilter.SetItems(Ranges.Select(r => r.Label), Ranges[0].Label);
+        _rangeFilter.SelectedItemChanged += (_, _) =>
+        {
+            _records = null;
+            _currentPage = 1;
+            BindRows();
+            _ = Reload();
+        };
         actionFlow.Controls.Add(btnTemplate);
         actionFlow.Controls.Add(btnImportCsv);
         actionBar.Controls.Add(actionFlow);
@@ -119,7 +134,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
             Padding = new Padding(AppTheme.Spacing.PagePadding, 6, AppTheme.Spacing.PagePadding, 12)
         };
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0f));
+        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164f));
 
         _searchInput = new SearchInput
         {
@@ -148,7 +163,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         };
 
         toolbar.Controls.Add(_searchInput, 0, 0);
-        toolbar.Controls.Add(_companyFilter, 1, 0);
+        toolbar.Controls.Add(_rangeFilter, 1, 0);
 
         // Table + EmptyState host
         var gridHost = new Panel
@@ -184,7 +199,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
                 using var modal = new EditAttendanceModal(row.Source);
                 if (modal.ShowDialog(FindForm()) == DialogResult.OK)
                 {
-                    Reload();
+                    _ = Reload();
                 }
                 return;
             }
@@ -235,22 +250,23 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         Controls.Add(_pagination);
 
         BindRows();
-        Reload();
+        _ = Reload();
     }
 
-    public Task RefreshDataAsync()
-    {
-        Reload();
-        return Task.CompletedTask;
-    }
+    public Task RefreshDataAsync() => Reload();
 
     /// <summary>Gets the attendance again. Searching and changing pages only filter what is already here.</summary>
-    private void Reload()
+    private Task Reload()
     {
         int request = ++_request;
-        ScreenLoader.Run(this, () => CompanyScopeLoader.LoadActiveCompanyAttendanceAsync(FindForm()), records =>
+        DateOnly? from = Ranges.First(r => r.Label == _rangeFilter.SelectedItem).Days is { } days
+            ? DateOnly.FromDateTime(DateTime.Today).AddDays(-days)
+            : null;
+        int failures = DataChanges.LoadFailures;
+        return ScreenLoader.RunAsync(this, () => CompanyScopeLoader.LoadActiveCompanyAttendanceAsync(FindForm(), from), records =>
         {
-            if (request == _request)
+            // A failed reload keeps the records already on screen.
+            if (request == _request && (_records is null || failures == DataChanges.LoadFailures))
             {
                 _records = records;
                 BindRows();
@@ -289,7 +305,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         }
 
         _currentPage = 1;
-        Reload();
+        _ = Reload();
 
         string summary = $"Imported {result.Data.ImportedCount} attendance row(s) for {AppSession.ActiveCompanyName}.";
         if (result.Data.FailedCount > 0)
@@ -340,8 +356,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
     private void BindRows()
     {
         IReadOnlyList<AttendanceRecord> allRecords = _records ?? [];
-        _shiftSummaryLabel.Text = $"Active Company: {AppSession.ActiveCompanyName ?? "None"}  ·  "
-            + (_records is null ? ScreenLoader.LoadingText : $"Showing {allRecords.Count} attendance record(s)");
+        _shiftSummaryLabel.Text = _records is null ? ScreenLoader.LoadingText : $"{allRecords.Count} record(s)";
 
         string query = _searchInput.Text.Trim();
 
@@ -378,7 +393,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         _emptyState.ActionText = _records is null ? string.Empty : "Reset filters";
         (_emptyState.Title, _emptyState.Description) = _records is null
             ? (ScreenLoader.LoadingText, string.Empty)
-            : ("No attendance records found", "Try clearing your search query, switching the company filter, or importing a biometrics CSV.");
+            : ("No attendance records found", "Try clearing your search, choosing a longer date range, or importing a biometrics CSV.");
 
         _pagination.SetPageInfo(pageRows.Count, filtered.Count, _currentPage, totalPages);
     }

@@ -19,7 +19,11 @@ public partial class MainForm : Form
     private readonly Panel _contentHost;
 
     /// <summary>A page the user already opened. It stays ready, so going back to it is instant.</summary>
-    private sealed record OpenPage(Control Page, long DataVersion, long LoadedAt);
+    private sealed record OpenPage(Control Page, long DataVersion, long LoadedAt, DateTime UpdatedAt);
+
+    private const string UpdateFailedText = "Could not update";
+    private readonly HashSet<Control> _refreshingPages = [];
+    private Control? _shownPage;
 
     // Another computer may have saved something, so older pages get newer data, and very old ones start over.
     internal static TimeSpan RefreshPagesAfter { get; set; } = TimeSpan.FromMinutes(1);
@@ -90,6 +94,9 @@ public partial class MainForm : Form
         _header = new AppHeader();
         _header.SetSessionUser(AppSession.CurrentUser, AppSession.AssignedCompanies, AppSession.ActiveCompanyId);
 
+        _header.RefreshRequested += (_, _) => RefreshShownPage();
+        DataChanges.LoadFailed += OnLoadFailed;
+
         _contentHost = new Panel
         {
             Dock = DockStyle.Fill,
@@ -120,6 +127,7 @@ public partial class MainForm : Form
         {
             AppServices.SessionInvalidated -= OnGlobalSessionInvalidated;
             AppServices.CompanyRevoked -= OnGlobalCompanyRevoked;
+            DataChanges.LoadFailed -= OnLoadFailed;
             _inactivityMonitor.Dispose();
         };
 
@@ -141,6 +149,14 @@ public partial class MainForm : Form
         if (InvokeRequired)
         {
             BeginInvoke(() => OnGlobalCompanyRevoked(refreshedActor, message));
+            return;
+        }
+
+        // Loads running together can report the same change more than once.
+        if (refreshedActor.ActiveCompanyId == AppSession.ActiveCompanyId
+            && refreshedActor.AssignedCompanies.Select(c => c.CompanyId)
+                .SequenceEqual(AppSession.AssignedCompanies.Select(c => c.CompanyId)))
+        {
             return;
         }
 
@@ -398,10 +414,10 @@ public partial class MainForm : Form
             if (open.DataVersion == DataChanges.Version && age < RebuildPagesAfter)
             {
                 ShowOnly(open.Page);
-                if (age >= RefreshPagesAfter && open.Page is IRefreshablePage page)
+                ShowRefreshStatus();
+                if (age >= RefreshPagesAfter)
                 {
-                    _openPages[pageKey] = open with { LoadedAt = now };
-                    RefreshPage(page);
+                    _ = RefreshPageAsync(pageKey);
                 }
                 return;
             }
@@ -411,12 +427,25 @@ public partial class MainForm : Form
         // Read before loading starts: a save during the load must count as newer than the page.
         long version = DataChanges.Version;
         Control created = create();
-        _openPages[pageKey] = new OpenPage(created, version, now);
+        _openPages[pageKey] = new OpenPage(created, version, now, DateTime.Now);
         ShowOnly(created);
+        ShowRefreshStatus();
     }
 
-    private static async void RefreshPage(IRefreshablePage page)
+    private async Task RefreshPageAsync(string pageKey)
     {
+        if (!_openPages.TryGetValue(pageKey, out OpenPage? open)
+            || open.Page is not IRefreshablePage page
+            || !_refreshingPages.Add(open.Page))
+        {
+            return;
+        }
+
+        long version = DataChanges.Version;
+        long startedTick = Environment.TickCount64;
+        DateTime started = DateTime.Now;
+        int failures = DataChanges.LoadFailures;
+        ShowRefreshStatus();
         try
         {
             await page.RefreshDataAsync();
@@ -424,8 +453,80 @@ public partial class MainForm : Form
         catch (Exception ex)
         {
             System.Diagnostics.Trace.TraceWarning($"Page refresh failed: {ex.Message}");
-            DataChanges.Mark();
+            DataChanges.MarkLoadFailed();
         }
+        finally
+        {
+            _refreshingPages.Remove(open.Page);
+        }
+
+        if (IsDisposed || !_openPages.TryGetValue(pageKey, out OpenPage? current) || current.Page != open.Page)
+        {
+            return;
+        }
+
+        bool failed = failures != DataChanges.LoadFailures;
+        if (!failed)
+        {
+            _openPages[pageKey] = current with { DataVersion = version, LoadedAt = startedTick, UpdatedAt = started };
+        }
+        ShowRefreshStatus();
+        if (failed && _shownPage == open.Page)
+        {
+            _header.SetRefreshStatus(UpdateFailedText);
+        }
+    }
+
+    private void RefreshShownPage()
+    {
+        if (!_openPages.TryGetValue(_currentPageKey, out OpenPage? open) || open.Page != _shownPage)
+        {
+            return;
+        }
+
+        if (open.Page is PayrollConfigControl config)
+        {
+            if (!ConfirmModal.Show(
+                this,
+                "Refresh Configuration",
+                "Get the latest settings? Changes you have not saved on this tab will be lost.",
+                confirmText: "Refresh"))
+            {
+                return;
+            }
+            config.ReloadOpenTab();
+        }
+
+        _ = RefreshPageAsync(_currentPageKey);
+    }
+
+    private void ShowRefreshStatus()
+    {
+        if (!_openPages.TryGetValue(_currentPageKey, out OpenPage? open)
+            || open.Page != _shownPage
+            || open.Page is not IRefreshablePage)
+        {
+            return;
+        }
+
+        bool busy = _refreshingPages.Contains(open.Page);
+        _header.SetRefreshStatus(busy ? "Updating..." : $"Updated {open.UpdatedAt:h:mm tt}", busy);
+    }
+
+    private void OnLoadFailed()
+    {
+        if (!IsHandleCreated || IsDisposed)
+        {
+            return;
+        }
+
+        BeginInvoke(() =>
+        {
+            if (_openPages.TryGetValue(_currentPageKey, out OpenPage? open) && open.Page == _shownPage)
+            {
+                _header.SetRefreshStatus(UpdateFailedText);
+            }
+        });
     }
 
     /// <summary>Hides the other open pages and removes whatever is not kept.</summary>
@@ -449,6 +550,8 @@ public partial class MainForm : Form
         }
         page.Visible = true;
         _contentHost.ResumeLayout();
+        _shownPage = page;
+        _header.SetRefreshStatus(null);
     }
 
     private void ClearOpenPages()

@@ -1,10 +1,10 @@
 using System.Drawing.Drawing2D;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
-using MCT.PayrollAttendance.Services.Auth;
 using MCT.PayrollAttendance.Services.Operations;
 using MCT.PayrollAttendance.Services.Payroll;
 
@@ -13,7 +13,7 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 /// <summary>
 /// Dashboard overview page built with reusable MCT UI components (StatCard, SectionCard, StyledDataGridView).
 /// </summary>
-public class DashboardControl : UserControl
+public class DashboardControl : UserControl, IRefreshablePage
 {
     private sealed record CompanyMetric(string Company, int StaffCount, int TotalStaff, Color BarColor);
     private sealed record RecentScan(string Initials, string Name, string Company, string Time, string Status);
@@ -31,6 +31,8 @@ public class DashboardControl : UserControl
     private IReadOnlyList<EmployeeRecord> _scopedEmployees = [];
     private IReadOnlyList<AttendanceRecord> _scopedAttendance = [];
     private PayrollSheet? _payroll;
+    private Control? _root;
+    private readonly int _top;
 
     public event EventHandler<string>? NavigateRequested;
 
@@ -60,22 +62,64 @@ public class DashboardControl : UserControl
             Controls.Add(topFilterBar);
         }
 
+        _top = supCompanyFilter is null ? 8 : 54;
+        Resize += (_, _) => FitWidth();
+
         ScreenLoader.Run(this, LoadAsync, data =>
         {
             loading.Dispose();
-            (_scopedEmployees, _payroll) = (data.Employees, data.Payroll);
-            ShowOverview(data.Attendance, top: supCompanyFilter is null ? 8 : 54);
+            Show(data);
         });
+    }
+
+    public Task RefreshDataAsync()
+    {
+        // The first load is still on its way.
+        if (_root is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        int failures = DataChanges.LoadFailures;
+        return ScreenLoader.RunAsync(this, LoadAsync, data =>
+        {
+            if (failures == DataChanges.LoadFailures)
+            {
+                Show(data);
+            }
+        });
+    }
+
+    private void Show((IReadOnlyList<EmployeeRecord> Employees, PayrollSheet? Payroll, IReadOnlyList<AttendanceRecord> Attendance) data)
+    {
+        (_scopedEmployees, _payroll) = (data.Employees, data.Payroll);
+        SuspendLayout();
+        AutoScrollPosition = Point.Empty;
+        _root?.Dispose();
+        ShowOverview(data.Attendance);
+        ResumeLayout();
+    }
+
+    private void FitWidth()
+    {
+        if (_root is not null)
+        {
+            int scrollW = VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0;
+            _root.Width = Math.Max(640, ClientSize.Width - Padding.Horizontal - scrollW);
+        }
     }
 
     private static async Task<(IReadOnlyList<EmployeeRecord> Employees, PayrollSheet? Payroll, IReadOnlyList<AttendanceRecord> Attendance)> LoadAsync()
     {
-        IReadOnlyList<EmployeeRecord> employees = await CompanyScopeLoader.LoadActiveCompanyEmployeesAsync(Permission.ViewDashboard);
-        var payroll = await AppServices.LoadForActiveCompanyAsync((token, company) => AppServices.PayrollRuns.GetAsync(token, company));
-        return (employees, payroll.Data, await CompanyScopeLoader.LoadActiveCompanyAttendanceAsync());
+        var employees = CompanyScopeLoader.LoadActiveCompanyEmployeesAsync();
+        var payroll = AppServices.LoadForActiveCompanyAsync((token, company) => AppServices.PayrollRuns.GetAsync(token, company));
+        // Enough for the current cutoff and the recent scans.
+        var attendance = CompanyScopeLoader.LoadActiveCompanyAttendanceAsync(from: DateOnly.FromDateTime(DateTime.Today).AddDays(-60));
+        await Task.WhenAll(employees, payroll, attendance);
+        return (await employees, (await payroll).Data, await attendance);
     }
 
-    private void ShowOverview(IReadOnlyList<AttendanceRecord> attendance, int top)
+    private void ShowOverview(IReadOnlyList<AttendanceRecord> attendance)
     {
         _scopedAttendance = _payroll is null
             ? attendance
@@ -107,7 +151,7 @@ public class DashboardControl : UserControl
 
         var root = new TableLayoutPanel
         {
-            Location = new Point(AppTheme.Spacing.PagePadding, top),
+            Location = new Point(AppTheme.Spacing.PagePadding, _top),
             Width = 1080,
             Height = 880,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
@@ -124,14 +168,9 @@ public class DashboardControl : UserControl
         root.Controls.Add(BuildMiddleSummaryRow(), 0, 1);
         root.Controls.Add(BuildRecentActivitySection(), 0, 2);
 
-        void FitWidth()
-        {
-            int scrollW = VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0;
-            root.Width = Math.Max(640, ClientSize.Width - Padding.Horizontal - scrollW);
-        }
+        _root = root;
         Controls.Add(root);
         FitWidth();
-        Resize += (_, _) => FitWidth();
     }
 
     private TableLayoutPanel BuildKpiRow()

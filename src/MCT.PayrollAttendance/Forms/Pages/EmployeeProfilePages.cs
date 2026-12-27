@@ -190,12 +190,11 @@ public class EmployeeProfileHostControl : UserControl
 
     private async Task<(ServiceResult<IReadOnlyList<PayrollSheet>> Payrolls, IReadOnlyList<AttendanceRecord> Attendance)> LoadAsync()
     {
-        var payrolls = await AppServices.LoadForActiveCompanyAsync((token, company) =>
+        var payrolls = AppServices.LoadForActiveCompanyAsync((token, company) =>
             AppServices.PayrollRuns.ListForEmployeeAsync(token, company, _employee.DatabaseId ?? 0));
-        IReadOnlyList<AttendanceRecord> attendance = await CompanyScopeLoader.LoadActiveCompanyAttendanceAsync();
-        return (payrolls, attendance
-            .Where(r => r.EmployeeId.Equals(_employee.EmployeeId, StringComparison.OrdinalIgnoreCase))
-            .ToList());
+        var attendance = CompanyScopeLoader.LoadActiveCompanyAttendanceAsync(employeeCode: _employee.EmployeeId);
+        await Task.WhenAll(payrolls, attendance);
+        return (await payrolls, await attendance);
     }
 
     private async Task LoadProfileAsync()

@@ -392,7 +392,7 @@ public partial class MainForm : Form
     private void OpenEmployeeProfile(EmployeeRecord employee, string destinationKey, long employeeDbId)
     {
         _sidebar.SetActivePage("Employees");
-        _header.SetHeader(employee.FullName, $"Employee Profile · {employee.EmployeeId} · {employee.Company}");
+        _header.SetHeader("Employee Profile", "View employee details, attendance, payroll, and payslips.");
 
         var host = new EmployeeProfileHostControl(employee, destinationKey, employeeDbId);
         host.BackRequested += (_, _) => NavigateTo("Employees");

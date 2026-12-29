@@ -810,6 +810,21 @@ public class SystemAdminControl : UserControl, IRefreshablePage
     private async Task ToggleUserActiveAsync(UserAccountDto user)
     {
         bool nextActive = !string.Equals(user.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase);
+        string title = nextActive ? "Reactivate Account" : "Deactivate Account";
+        string message = nextActive
+            ? $"Reactivate {user.FullName} ({user.Email})? This account will be able to sign in again."
+            : $"Deactivate {user.FullName} ({user.Email})? Any active sessions will be signed out immediately and this account will no longer be able to sign in.";
+
+        if (!ConfirmModal.Show(
+            FindForm(),
+            title,
+            message,
+            confirmText: nextActive ? "Reactivate" : "Deactivate",
+            isDestructive: !nextActive))
+        {
+            return;
+        }
+
         var result = await AppServices.Users.SetActiveAsync(AppSession.SessionToken, user.EmployeeId, nextActive);
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {

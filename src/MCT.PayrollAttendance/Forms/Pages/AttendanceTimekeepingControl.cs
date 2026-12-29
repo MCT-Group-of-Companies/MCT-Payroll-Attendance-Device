@@ -163,8 +163,8 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         Dock = DockStyle.Fill;
         Padding = new Padding(0, 6, 0, 10);
 
-        // 1. Top Action Bar: Cutoff picker + status on left; company filter + Template + Import on right
-        _periodPicker = new FilterDropdown { Size = new Size(245, 40), Margin = new Padding(0, 0, 12, 0) };
+        // 1. Top Action Bar: row count on left; company filter, cutoff picker, and Import menu on right
+        _periodPicker = new FilterDropdown { Size = new Size(220, 40), Margin = new Padding(0, 0, 10, 0) };
         _periodPicker.SetFontSize(10.5f);
         _periodPicker.SetItems([ScreenLoader.LoadingText], ScreenLoader.LoadingText);
         _periodPicker.SelectedItemChanged += (_, label) =>
@@ -181,47 +181,38 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         _statusLabel = new Label
         {
             AutoSize = true,
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
+            Dock = DockStyle.Right,
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
             ForeColor = AppTheme.Colors.TextSecondary,
-            TextAlign = ContentAlignment.MiddleLeft,
-            Margin = new Padding(4, 10, 0, 0),
+            TextAlign = ContentAlignment.MiddleRight,
+            Padding = new Padding(8, 0, 0, 0),
             UseCompatibleTextRendering = true
         };
-
-        var leftFlow = UiKit.Row(_periodPicker, _statusLabel);
-
-        var btnTemplate = new AppButton
-        {
-            Variant = AppButtonVariant.SecondaryOutline,
-            Text = "Download CSV Template",
-            Size = new Size(210, 40),
-            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold),
-            Margin = new Padding(0, 0, 8, 0)
-        };
-        btnTemplate.Click += (_, _) => DownloadCsvTemplate();
 
         var btnImport = new AppButton
         {
             Variant = AppButtonVariant.CompactAction,
             CornerRadius = AppTheme.Radii.Button,
-            Text = "Import Excel / CSV",
+            Text = "Import Attendance",
             LeadingIcon = AppButtonIcon.Import,
-            Size = new Size(202, 40),
-            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold)
+            ShowDropdownChevron = true,
+            Size = new Size(222, 40),
+            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold),
+            Margin = new Padding(0)
         };
-        btnImport.Click += async (_, _) => await UploadAttendanceFileAsync();
+        btnImport.Click += (_, _) => ShowImportMenu(btnImport);
 
         Panel actionBar = UiKit.ActionBar(
-            leftFlow,
+            null,
             FilterDropdown.CreateSupervisorCompanyFilter(this, height: 40),
-            btnTemplate,
+            _periodPicker,
             btnImport);
 
-        // 2. Pill Tab Bar (4 tabs)
+        // 2. Pill Tab Bar (4 tabs on left, row count on right)
         var tabBarHost = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 46,
+            Height = 48,
             BackColor = AppTheme.Colors.SurfaceWhite,
             Padding = new Padding(AppTheme.Spacing.PagePadding, 2, AppTheme.Spacing.PagePadding, 6)
         };
@@ -232,15 +223,17 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
             WrapContents = false,
             BackColor = Color.Transparent
         };
+        var tabFont = AppTheme.Typography.CreateFont(11f, FontStyle.Bold);
         foreach (string tabName in new[] { TabDaily, TabImportClean, TabSummary, TabFilesAdj })
         {
+            int tabWidth = Math.Max(164, TextRenderer.MeasureText(tabName, tabFont).Width + 36);
             var btn = new AppButton
             {
                 Variant = tabName == _activeTab ? AppButtonVariant.CompactAction : AppButtonVariant.SecondaryOutline,
                 CornerRadius = AppTheme.Radii.Button,
                 Text = tabName,
-                Size = new Size(172, 34),
-                Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+                Size = new Size(tabWidth, 38),
+                Font = tabFont,
                 Margin = new Padding(0, 0, 8, 0)
             };
             btn.Click += (_, _) => SelectTab(tabName);
@@ -248,6 +241,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
             tabFlow.Controls.Add(btn);
         }
         tabBarHost.Controls.Add(tabFlow);
+        tabBarHost.Controls.Add(_statusLabel);
 
         // 3. Tab Panels Host
         var contentHost = new Panel
@@ -306,6 +300,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         foreach (var (name, btn) in _tabButtons)
         {
             btn.Variant = name == tabName ? AppButtonVariant.CompactAction : AppButtonVariant.SecondaryOutline;
+            btn.Height = 38;
         }
         foreach (var (name, panel) in _tabPanels)
         {
@@ -377,7 +372,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         int reqId = ++_requestId;
         DateOnly? requestedStart = _selectedPeriod?.Start;
         int failures = DataChanges.LoadFailures;
-        _statusLabel.Text = $"Company: {AppSession.ActiveCompanyName ?? "None"}  ·  Loading...";
+        _statusLabel.Text = "Loading...";
 
         return ScreenLoader.RunAsync(
             this,
@@ -487,7 +482,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         }
 
         int reqId = ++_requestId;
-        _statusLabel.Text = $"Company: {AppSession.ActiveCompanyName ?? "None"}  ·  Loading...";
+        _statusLabel.Text = "Loading...";
 
         ScreenLoader.Run(
             this,
@@ -544,14 +539,19 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
     {
         int unconfirmed = _periodSummary?.TotalUnconfirmedDays ?? 0;
         int count = _dailyRecords?.Count ?? 0;
-        _statusLabel.Text = $"Company: {AppSession.ActiveCompanyName ?? "None"}  ·  {count} row(s)";
+        _statusLabel.Text = $"{count} row(s)";
 
-        _tabButtons[TabImportClean].Text = _draftBatches.Count > 0
-            ? $"{TabImportClean} ({_draftBatches.Count})"
-            : TabImportClean;
-        _tabButtons[TabSummary].Text = unconfirmed > 0
-            ? $"{TabSummary} ({unconfirmed}!)"
-            : TabSummary;
+        SetTabLabel(TabImportClean, _draftBatches.Count > 0 ? $"{TabImportClean} ({_draftBatches.Count})" : TabImportClean);
+        SetTabLabel(TabSummary, unconfirmed > 0 ? $"{TabSummary} ({unconfirmed}!)" : TabSummary);
+    }
+
+    private void SetTabLabel(string tabKey, string text)
+    {
+        if (_tabButtons.TryGetValue(tabKey, out AppButton? btn))
+        {
+            btn.Text = text;
+            btn.Width = Math.Max(164, TextRenderer.MeasureText(text, btn.Font).Width + 36);
+        }
     }
 
     // =========================================================================
@@ -615,7 +615,20 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
             }
         };
 
-        var empty = new EmptyState { Title = "No attendance records", Description = "Upload a biometric Excel or CSV file, or adjust filters.", Visible = false };
+        var empty = new EmptyState
+        {
+            Title = "No attendance records",
+            Description = "Upload a biometric Excel or CSV file, or adjust filters.",
+            ActionText = string.Empty,
+            Visible = false
+        };
+        empty.ActionClicked += (_, _) =>
+        {
+            search.Clear();
+            statusFilter.SelectedItem = "All";
+            _dailyPage = 1;
+            BindDailyGrid();
+        };
         gridHost.Controls.Add(grid);
         gridHost.Controls.Add(empty);
 
@@ -667,7 +680,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         var duplicateBanner = new RoundedPanel
         {
             Dock = DockStyle.Top,
-            Height = 38,
+            Height = 42,
             BackColor = Color.FromArgb(255, 247, 237),
             BorderColor = Color.FromArgb(245, 158, 11),
             BorderThickness = 1f,
@@ -678,14 +691,14 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         };
         var duplicateLabel = UiKit.Text(
             "Duplicate Override Active: this file matches a previously uploaded attendance batch.",
-            AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+            AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
             Color.FromArgb(180, 83, 9));
         duplicateBanner.Controls.Add(duplicateLabel);
 
         var skippedBanner = new RoundedPanel
         {
             Dock = DockStyle.Top,
-            Height = 36,
+            Height = 40,
             BackColor = AppTheme.Colors.SurfaceInput,
             BorderColor = AppTheme.Colors.PrimarySolid,
             BorderThickness = 1f,
@@ -696,15 +709,15 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         };
         var skippedLabel = UiKit.Text(
             string.Empty,
-            AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+            AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
             AppTheme.Colors.PrimaryDeep);
         skippedBanner.Controls.Add(skippedLabel);
 
         var statsLabel = new Label
         {
             Dock = DockStyle.Top,
-            Height = 26,
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
+            Height = 30,
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true
@@ -746,7 +759,8 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         var empty = new EmptyState
         {
             Title = "No draft imports pending",
-            Description = "Click 'Import Excel / CSV' in the top bar to upload and stage biometric or CSV attendance files.",
+            Description = "Click 'Import Attendance' in the top bar to upload and stage biometric or CSV attendance files.",
+            ActionText = string.Empty,
             Visible = true
         };
         gridHost.Controls.Add(grid);
@@ -773,7 +787,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         var banner = new RoundedPanel
         {
             Dock = DockStyle.Top,
-            Height = 42,
+            Height = 44,
             BackColor = Color.FromArgb(255, 247, 237),
             BorderColor = Color.FromArgb(245, 158, 11),
             BorderThickness = 1f,
@@ -781,7 +795,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
             Padding = new Padding(14, 8, 14, 8),
             Visible = false
         };
-        var bannerLabel = UiKit.Text(string.Empty, AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold), Color.FromArgb(180, 83, 9));
+        var bannerLabel = UiKit.Text(string.Empty, AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold), Color.FromArgb(180, 83, 9));
         banner.Controls.Add(bannerLabel);
 
         var searchHost = new Panel { Dock = DockStyle.Top, Height = 50, Padding = new Padding(0, 4, 0, 6), BackColor = AppTheme.Colors.SurfaceWhite };
@@ -810,7 +824,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
             new AntdUI.Column("Overtime", "OT (HR)", AntdUI.ColumnAlign.Center) { Width = "9%" },
             new AntdUI.Column("Unconfirmed", "UNCONFIRMED", AntdUI.ColumnAlign.Center) { Width = "11%" }
         ];
-        var empty = new EmptyState { Title = "No employee summary available", Description = "Active employees for this company will appear here.", Visible = false };
+        var empty = new EmptyState { Title = "No employee summary available", Description = "Active employees for this company will appear here.", ActionText = string.Empty, Visible = false };
         gridHost.Controls.Add(grid);
         gridHost.Controls.Add(empty);
 
@@ -840,7 +854,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         var filesCard = new SectionCard
         {
             Title = "Uploaded Attendance Files",
-            Subtitle = "Retained originals stored with adaptive GZip compression for audit retrieval.",
+            Subtitle = "Uploaded biometric and CSV files kept for audit retrieval.",
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, 0, 10)
         };
@@ -863,7 +877,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
                 await DownloadRetainedFileAsync(row.Source);
             }
         };
-        var filesEmpty = new EmptyState { Title = "No uploaded files yet", Description = "Uploaded biometric or CSV attendance files will appear here.", Visible = false };
+        var filesEmpty = new EmptyState { Title = "No uploaded files yet", Description = "Uploaded biometric or CSV attendance files will appear here.", ActionText = string.Empty, Visible = false };
         filesCard.BodyHost.Controls.Add(filesGrid);
         filesCard.BodyHost.Controls.Add(filesEmpty);
 
@@ -871,7 +885,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         var adjCard = new SectionCard
         {
             Title = "Post-Distribution Attendance Adjustments",
-            Subtitle = "Corrections for locked Distributed cutoffs recorded in payroll_adjustments for the next open payroll.",
+            Subtitle = "Corrections for released cutoffs carried forward to the next open payroll.",
             Dock = DockStyle.Fill,
             Margin = new Padding(0)
         };
@@ -896,7 +910,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
                 await VoidAdjustmentAsync(row.Source);
             }
         };
-        var adjEmpty = new EmptyState { Title = "No post-distribution adjustments", Description = "Use '+ New Adjustment' to record pay deltas for Distributed payroll cutoffs.", Visible = false };
+        var adjEmpty = new EmptyState { Title = "No post-distribution adjustments", Description = "Use '+ New Adjustment' to record pay deltas for Distributed payroll cutoffs.", ActionText = string.Empty, Visible = false };
         adjCard.BodyHost.Controls.Add(adjGrid);
         adjCard.BodyHost.Controls.Add(adjEmpty);
 
@@ -911,7 +925,21 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
     // Actions
     // =========================================================================
 
-    private async Task UploadAttendanceFileAsync()
+    private void ShowImportMenu(Control anchor)
+    {
+        PopupMenuHelper.Show(
+            anchor,
+            new Point(0, anchor.Height + 4),
+            ("Import Excel (.xls, .xlsx)", () => _ = UploadAttendanceFileAsync(
+                "Excel Files (*.xls;*.xlsx)|*.xls;*.xlsx|All Attendance Files (*.xls;*.xlsx;*.csv)|*.xls;*.xlsx;*.csv",
+                "Upload Biometric Excel Attendance File")),
+            ("Import CSV (.csv)", () => _ = UploadAttendanceFileAsync(
+                "CSV Files (*.csv)|*.csv|All Attendance Files (*.xls;*.xlsx;*.csv)|*.xls;*.xlsx;*.csv",
+                "Upload CSV Attendance File")),
+            ("Download CSV Template", DownloadCsvTemplate));
+    }
+
+    private async Task UploadAttendanceFileAsync(string? fileFilter = null, string? dialogTitle = null)
     {
         if (!AppSession.ActiveCompanyId.HasValue || _selectedPeriod is null)
         {
@@ -921,8 +949,8 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
 
         using var ofd = new OpenFileDialog
         {
-            Title = "Upload Biometric Excel or CSV Attendance File",
-            Filter = "Attendance Files (*.xls;*.xlsx;*.csv)|*.xls;*.xlsx;*.csv|Excel Files (*.xls;*.xlsx)|*.xls;*.xlsx|CSV Files (*.csv)|*.csv"
+            Title = dialogTitle ?? "Upload Biometric Excel or CSV Attendance File",
+            Filter = fileFilter ?? "Attendance Files (*.xls;*.xlsx;*.csv)|*.xls;*.xlsx;*.csv|Excel Files (*.xls;*.xlsx)|*.xls;*.xlsx|CSV Files (*.csv)|*.csv"
         };
         if (ofd.ShowDialog(FindForm()) != DialogResult.OK)
         {
@@ -1193,6 +1221,7 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
             _dailyEmpty.Visible = true;
             _dailyEmpty.Title = ScreenLoader.LoadingText;
             _dailyEmpty.Description = string.Empty;
+            _dailyEmpty.ActionText = string.Empty;
             _dailyPagination.SetPageInfo(0, 0, 1, 1);
             return;
         }
@@ -1250,12 +1279,14 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         if (_dailyRecords.Count == 0)
         {
             _dailyEmpty.Title = "No attendance records yet";
-            _dailyEmpty.Description = "Import an Excel or CSV file, or click Record Attendance to save a daily entry for this cutoff.";
+            _dailyEmpty.Description = "Click 'Import Attendance' or 'Record Attendance' to add entries for this cutoff.";
+            _dailyEmpty.ActionText = string.Empty;
         }
         else
         {
             _dailyEmpty.Title = "No matching attendance records";
             _dailyEmpty.Description = "Adjust your search text or status filter to view saved attendance records.";
+            _dailyEmpty.ActionText = "Reset filters";
         }
         _dailyPagination.SetPageInfo(page.Count, filtered.Count, _dailyPage, totalPages);
     }

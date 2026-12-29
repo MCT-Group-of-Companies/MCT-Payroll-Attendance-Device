@@ -91,9 +91,9 @@ public class PayslipManagementControl : UserControl, IRefreshablePage
         _selectAll = new AntdUI.Checkbox
         {
             Text = "Select all",
-            Size = new Size(108, 36),
+            Size = new Size(116, 36),
             Margin = new Padding(0, 0, 6, 0),
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
             ForeColor = AppTheme.Colors.TextDark,
             AccessibleName = "Select all search results"
         };

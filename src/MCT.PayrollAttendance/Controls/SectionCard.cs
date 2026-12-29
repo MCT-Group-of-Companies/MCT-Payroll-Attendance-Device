@@ -137,10 +137,12 @@ public class SectionCard : AntdUI.Panel
         _headerRight.Controls.Clear();
         actionControl.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _headerRight.Controls.Add(actionControl);
-        actionControl.Location = new Point(Math.Max(0, _headerRight.Width - actionControl.Width), 4);
+        int top = Math.Max(0, Math.Min(4, _headerRight.Height - actionControl.Height));
+        actionControl.Location = new Point(Math.Max(0, _headerRight.Width - actionControl.Width), top);
         _headerRight.Resize += (_, _) =>
         {
-            actionControl.Location = new Point(Math.Max(0, _headerRight.Width - actionControl.Width), 4);
+            int resizedTop = Math.Max(0, Math.Min(4, _headerRight.Height - actionControl.Height));
+            actionControl.Location = new Point(Math.Max(0, _headerRight.Width - actionControl.Width), resizedTop);
         };
     }
 }

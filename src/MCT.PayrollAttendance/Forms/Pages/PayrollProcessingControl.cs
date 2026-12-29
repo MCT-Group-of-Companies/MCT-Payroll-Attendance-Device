@@ -58,17 +58,21 @@ public class PayrollProcessingControl : UserControl, IRefreshablePage
         });
 
         AppButton btnExport = null!;
-        btnExport = UiKit.Button("Export", AppButtonVariant.SecondaryOutline, () => PopupMenuHelper.Show(
+        btnExport = UiKit.Button("Export Payroll", AppButtonVariant.SecondaryOutline, () => PopupMenuHelper.Show(
             btnExport,
             new Point(0, btnExport.Height + 4),
             ("Export as CSV (.csv)", ExportCsv),
             ("Export as PDF (.pdf)", ExportPdf)));
-        AppButton btnThirteenth = UiKit.Button("13th Month", AppButtonVariant.SecondaryOutline, () =>
+        btnExport.LeadingIcon = AppButtonIcon.Export;
+        btnExport.ShowDropdownChevron = true;
+        btnExport.Width = Math.Max(182, TextRenderer.MeasureText(btnExport.Text, btnExport.Font).Width + 68);
+
+        AppButton btnThirteenth = UiKit.Button("13th Month Pay", AppButtonVariant.SecondaryOutline, () =>
         {
             using var modal = new ThirteenthMonthModal();
             modal.ShowDialog(FindForm());
         });
-        _btnReopen = UiKit.Button("Reopen", AppButtonVariant.SecondaryOutline, ReopenAsync);
+        _btnReopen = UiKit.Button("Reopen Payroll", AppButtonVariant.SecondaryOutline, ReopenAsync);
         _btnApprove = UiKit.Button("Approve Payroll", AppButtonVariant.CompactAction, ApproveAsync);
 
         Panel actionBar = UiKit.ActionBar(

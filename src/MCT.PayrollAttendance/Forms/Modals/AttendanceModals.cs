@@ -22,6 +22,7 @@ public sealed class StagedRowEditorModal : SaveModal
     {
         Size = new Size(640, 720);
         MinimumSize = new Size(600, 680);
+        ApplyModalSize(ModalSize.Large);
 
         var empItems = new List<string> { "(Unassigned)" };
         empItems.AddRange(availableEmployees.Select(e => $"{e.EmployeeName} ({e.EmployeeCode})"));
@@ -36,7 +37,7 @@ public sealed class StagedRowEditorModal : SaveModal
         }
 
         FilterDropdown ddEmployee = UiKit.Dropdown(empItems, selectedEmpLabel);
-        DateTimePicker dtDate = UiKit.DatePicker(row.AttendanceDate ?? DateOnly.FromDateTime(DateTime.Today));
+        AntdUI.DatePicker dtDate = UiKit.DatePicker(row.AttendanceDate ?? DateOnly.FromDateTime(DateTime.Today));
 
         AppTextBox firstIn = TimeField("1st Timezone In", row.AmIn);
         AppTextBox firstOut = TimeField("1st Timezone Out", row.AmOut);
@@ -170,8 +171,8 @@ public sealed class ProjectedAttendanceModal : BaseModalForm
     private readonly PayrollPeriod _period;
     private readonly IReadOnlyList<StagedEmployeeOption> _employees;
     private readonly CheckedListBox _empList;
-    private readonly DateTimePicker _dtFrom;
-    private readonly DateTimePicker _dtTo;
+    private readonly AntdUI.DatePicker _dtFrom;
+    private readonly AntdUI.DatePicker _dtTo;
     private readonly FilterDropdown _ddStatus;
     private readonly AppTextBox _txtRemarks;
 
@@ -189,6 +190,7 @@ public sealed class ProjectedAttendanceModal : BaseModalForm
         Text = "Projected Attendance";
         Size = new Size(620, 640);
         MinimumSize = new Size(580, 600);
+        ApplyModalSize(ModalSize.Large);
 
         DateOnly today = DateOnly.FromDateTime(DateTime.Today);
         DateOnly defaultDate = preselectedDate.HasValue && preselectedDate.Value >= today
@@ -203,13 +205,10 @@ public sealed class ProjectedAttendanceModal : BaseModalForm
 
         _empList = new CheckedListBox
         {
-            Dock = DockStyle.Fill,
             CheckOnClick = true,
-            BorderStyle = BorderStyle.FixedSingle,
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular),
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            Height = 170
+            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular)
         };
+        var empListCard = UiKit.RoundedListCard(_empList, DockStyle.Fill);
         foreach (StagedEmployeeOption emp in employees)
         {
             int idx = _empList.Items.Add($"{emp.EmployeeName} ({emp.EmployeeCode})");
@@ -235,7 +234,7 @@ public sealed class ProjectedAttendanceModal : BaseModalForm
         empHeader.Controls.Add(empBtns);
 
         var empBox = new Panel { Dock = DockStyle.Top, Height = 210, Padding = new Padding(6, 4, 6, 4), BackColor = Color.Transparent };
-        empBox.Controls.Add(_empList);
+        empBox.Controls.Add(empListCard);
         empBox.Controls.Add(empHeader);
 
         Label hint = UiKit.Text(
@@ -390,6 +389,7 @@ public sealed class PostDistributionAdjustmentModal : SaveModal
     {
         Size = new Size(640, 720);
         MinimumSize = new Size(600, 680);
+        ApplyModalSize(ModalSize.Large);
 
         PayrollPeriod initialPeriod = periods.FirstOrDefault(p => defaultPeriodStart.HasValue && p.Start == defaultPeriodStart.Value)
             ?? periods.First();
@@ -401,7 +401,7 @@ public sealed class PostDistributionAdjustmentModal : SaveModal
             employees.Select(e => $"{e.EmployeeName} ({e.EmployeeCode})"),
             initialEmp is null ? null : $"{initialEmp.EmployeeName} ({initialEmp.EmployeeCode})");
 
-        DateTimePicker dtDate = UiKit.DatePicker(defaultDate ?? initialPeriod.Start);
+        AntdUI.DatePicker dtDate = UiKit.DatePicker(defaultDate ?? initialPeriod.Start);
 
         AppTextBox txtDays = UiKit.Field("Corrected Days Worked (0 - 1)", "1.00", "e.g. 1.00 or 0.50");
         AppTextBox txtOt = UiKit.Field("Corrected Overtime (hrs)", "0.00", "e.g. 2.00");
@@ -542,6 +542,7 @@ public sealed class VoidAdjustmentReasonModal : SaveModal
     {
         Size = new Size(520, 320);
         MinimumSize = new Size(480, 300);
+        ApplyModalSize(ModalSize.Small);
 
         Label info = UiKit.Text(
             $"Void pending adjustment for {adjustment.EmployeeName} ({adjustment.EmployeeCode}) on {UiKit.Date(adjustment.AttendanceDate)} ({UiKit.Peso(adjustment.Amount)})?",

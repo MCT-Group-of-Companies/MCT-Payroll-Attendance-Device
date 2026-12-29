@@ -52,10 +52,10 @@ public class EmployeeProfileHostControl : UserControl
             RowCount = 3,
             BackColor = AppTheme.Colors.SurfaceWhite
         };
-        topContainer.RowStyles.Add(new RowStyle(SizeType.Absolute, 42f));
+        topContainer.RowStyles.Add(new RowStyle(SizeType.Absolute, 44f));
         topContainer.RowStyles.Add(new RowStyle(SizeType.Absolute, 76f));
         topContainer.RowStyles.Add(new RowStyle(SizeType.Absolute, 48f));
-        topContainer.Height = 166;
+        topContainer.Height = 168;
 
         // Row 0: Back to Employees
         var backRow = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
@@ -63,8 +63,8 @@ public class EmployeeProfileHostControl : UserControl
         {
             Variant = AppButtonVariant.SecondaryOutline,
             Text = "← Back to Employees",
-            Size = new Size(196, 34),
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+            Size = new Size(204, 38),
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
             Location = new Point(0, 2)
         };
         btnBack.Click += (_, _) => BackRequested?.Invoke(this, EventArgs.Empty);
@@ -350,14 +350,15 @@ public class EmployeeProfileHostControl : UserControl
             RowCount = 1,
             BackColor = Color.Transparent
         };
-        weeklyPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65f));
-        weeklyPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35f));
+        weeklyPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        weeklyPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
         var strip = new WorkingDaysStrip
         {
             DisplayMode = WorkingDaysDisplayMode.ExpandedChips,
             WorkingDays = _employee.WorkingDays,
-            Margin = new Padding(0, 12, 0, 0)
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 6, 16, 0)
         };
 
         List<AttendanceRecord> week = CurrentWeek();
@@ -367,6 +368,7 @@ public class EmployeeProfileHostControl : UserControl
             Font = AppTheme.Typography.Body(),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
+            AutoSize = true,
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleRight
         };

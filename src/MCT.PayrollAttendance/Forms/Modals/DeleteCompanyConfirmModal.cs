@@ -14,7 +14,7 @@ public sealed class DeleteCompanyConfirmModal : BaseModalForm
 {
     private readonly CompanyDto _company;
     private readonly Func<Task<ServiceResult<DeleteCompanyResult>>> _onConfirmDeleteAsync;
-    private readonly TextBox _txtConfirmName;
+    private readonly AppTextBox _txtConfirmName;
     private readonly Panel _errorBanner;
     private readonly Label _lblErrorBanner;
     private readonly AppButton _btnCancel;
@@ -30,8 +30,9 @@ public sealed class DeleteCompanyConfirmModal : BaseModalForm
         _company = company ?? throw new ArgumentNullException(nameof(company));
         _onConfirmDeleteAsync = onConfirmDeleteAsync ?? throw new ArgumentNullException(nameof(onConfirmDeleteAsync));
 
-        Size = new Size(510, 390);
-        MinimumSize = new Size(470, 360);
+        Size = new Size(640, 430);
+        MinimumSize = new Size(600, 400);
+        ApplyModalSize(ModalSize.Medium);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var header = BuildUnifiedHeader("Permanently Delete Company", asBadge: false);
@@ -69,7 +70,7 @@ public sealed class DeleteCompanyConfirmModal : BaseModalForm
         {
             Dock = DockStyle.Fill,
             BackColor = AppTheme.Colors.SurfaceModal,
-            Padding = new Padding(24, 16, 24, 12)
+            Padding = new Padding(32, 22, 32, 12)
         };
 
         var stack = new TableLayoutPanel
@@ -96,8 +97,8 @@ public sealed class DeleteCompanyConfirmModal : BaseModalForm
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
-            MaximumSize = new Size(436, 0),
-            Font = AppTheme.Typography.CreateFont(9.2f, FontStyle.Regular),
+            MaximumSize = new Size(556, 0),
+            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.ErrorText,
             UseCompatibleTextRendering = true,
             UseMnemonic = false
@@ -107,11 +108,11 @@ public sealed class DeleteCompanyConfirmModal : BaseModalForm
         var lblWarning = new Label
         {
             AutoSize = true,
-            MaximumSize = new Size(456, 0),
+            MaximumSize = new Size(570, 0),
             Text = $"Permanently delete '{company.CompanyName}'? All payroll and attendance records for this company will be permanently deleted, employees will be marked INACTIVE, and supervisors with no remaining active companies will be inactivated and logged out.",
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular),
+            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextPrimary,
-            Margin = new Padding(0, 0, 0, 14),
+            Margin = new Padding(0, 0, 0, 20),
             UseCompatibleTextRendering = true,
             UseMnemonic = false
         };
@@ -119,19 +120,25 @@ public sealed class DeleteCompanyConfirmModal : BaseModalForm
         var lblPrompt = new Label
         {
             AutoSize = true,
-            MaximumSize = new Size(456, 0),
+            MaximumSize = new Size(570, 0),
             Text = $"Type '{company.CompanyName}' to confirm permanent deletion:",
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
             ForeColor = AppTheme.Colors.TextDark,
-            Margin = new Padding(0, 0, 0, 6),
+            Margin = new Padding(0, 0, 0, 8),
             UseCompatibleTextRendering = true,
             UseMnemonic = false
         };
 
-        _txtConfirmName = new TextBox
+        _txtConfirmName = new AppTextBox
         {
+            ShowLabel = false,
+            PlaceholderText = company.CompanyName,
+            BoxFillColor = AppTheme.Colors.SurfaceWhite,
+            DefaultBorderColor = AppTheme.Colors.BorderInput,
+            CornerRadius = AppTheme.Radii.InputLarge,
             Dock = DockStyle.Top,
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular)
+            Height = 46,
+            Margin = new Padding(0, 0, 0, 8)
         };
         _txtConfirmName.TextChanged += (_, _) =>
         {

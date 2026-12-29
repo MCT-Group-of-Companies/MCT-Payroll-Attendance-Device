@@ -25,9 +25,9 @@ public class AppHeader : UserControl
     {
         DoubleBuffered = true;
         Dock = DockStyle.Top;
-        Height = 140;
+        Height = 156;
         BackColor = AppTheme.Colors.SurfaceWhite;
-        Padding = new Padding(AppTheme.Spacing.PagePadding, 14, AppTheme.Spacing.PagePadding, 8);
+        Padding = new Padding(AppTheme.Spacing.PagePadding, 12, AppTheme.Spacing.PagePadding, 10);
 
         _layout = new TableLayoutPanel
         {
@@ -37,7 +37,7 @@ public class AppHeader : UserControl
             BackColor = AppTheme.Colors.SurfaceWhite
         };
         _layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        _layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 290f));
+        _layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 348f));
         _layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         var leftPanel = new TableLayoutPanel
@@ -90,9 +90,9 @@ public class AppHeader : UserControl
             Margin = new Padding(0)
         };
         rightPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        rightPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 44f));
-        rightPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 22f));
-        rightPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 22f));
+        rightPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 42f));
+        rightPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 23f));
+        rightPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 25f));
         rightPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         _lblClock = new Label
@@ -102,29 +102,32 @@ public class AppHeader : UserControl
             ForeColor = AppTheme.Colors.Primary,
             UseCompatibleTextRendering = true,
             Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.MiddleRight
+            TextAlign = ContentAlignment.MiddleRight,
+            Margin = new Padding(0)
         };
 
         _lblDate = new Label
         {
             Text = DateTime.Now.ToString("dddd, MMMM d, yyyy"),
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
+            Font = AppTheme.Typography.CreateFont(11.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
             Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.MiddleRight
+            TextAlign = ContentAlignment.MiddleRight,
+            Margin = new Padding(0)
         };
 
         _lblSystem = new Label
         {
             Text = "MCT Payroll Management System",
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
-            ForeColor = AppTheme.Colors.TextSecondary,
+            Font = AppTheme.Typography.CreateFont(11.5f, FontStyle.Bold),
+            ForeColor = AppTheme.Colors.TextPrimary,
             UseCompatibleTextRendering = true,
             AutoSize = false,
             AutoEllipsis = true,
             Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.MiddleRight
+            TextAlign = ContentAlignment.MiddleRight,
+            Margin = new Padding(0)
         };
 
         rightPanel.Controls.Add(_lblClock, 0, 0);
@@ -134,20 +137,22 @@ public class AppHeader : UserControl
         _btnRefresh = new AppButton
         {
             Variant = AppButtonVariant.SecondaryOutline,
+            LeadingIcon = AppButtonIcon.Refresh,
             Text = "Refresh",
-            Size = new Size(84, 28),
-            Font = AppTheme.Typography.CreateFont(9f, FontStyle.Bold),
-            Margin = new Padding(8, 0, 0, 0),
+            Size = new Size(108, 32),
+            CornerRadius = AppTheme.Radii.Input,
+            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold),
+            Margin = new Padding(10, 2, 2, 2),
             Visible = false
         };
         _btnRefresh.Click += (_, _) => RefreshRequested?.Invoke(this, EventArgs.Empty);
         _lblUpdated = new Label
         {
             AutoSize = true,
-            Font = AppTheme.Typography.CreateFont(9f, FontStyle.Regular),
-            ForeColor = AppTheme.Colors.TextMuted,
+            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular),
+            ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
-            Margin = new Padding(0, 6, 0, 0)
+            Margin = new Padding(0, 9, 0, 0)
         };
         var refreshRow = new FlowLayoutPanel
         {
@@ -155,6 +160,7 @@ public class AppHeader : UserControl
             FlowDirection = FlowDirection.RightToLeft,
             WrapContents = false,
             BackColor = AppTheme.Colors.SurfaceWhite,
+            Padding = new Padding(0, 2, 2, 2),
             Margin = new Padding(0)
         };
         refreshRow.Controls.Add(_btnRefresh);

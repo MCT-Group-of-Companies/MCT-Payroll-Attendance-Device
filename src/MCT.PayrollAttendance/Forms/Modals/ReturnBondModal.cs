@@ -10,9 +10,10 @@ public sealed class ReturnBondModal : SaveModal
 {
     public ReturnBondModal(LoanDto bond)
     {
-        Size = new Size(520, 440);
+        Size = new Size(640, 405);
+        ApplyModalSize(ModalSize.Medium);
         DateOnly today = DateOnly.FromDateTime(DateTime.Today);
-        DateTimePicker date = UiKit.DatePicker(today);
+        AntdUI.DatePicker date = UiKit.DatePicker(today);
         date.AccessibleName = "Date returned";
         date.MaxDate = DateTime.Today;
         AppTextBox note = UiKit.Field("Note (optional)", placeholder: "e.g. Paid in cash on the last day");

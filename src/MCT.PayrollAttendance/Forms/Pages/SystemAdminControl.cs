@@ -39,13 +39,18 @@ public class SystemAdminControl : UserControl, IRefreshablePage
 
     private sealed class AuditRow
     {
-        public required string Timestamp { get; init; }
+        public required string TimestampLocal { get; init; }
+        public required string TimestampUtc { get; init; }
         public required string Actor { get; init; }
         public required string Company { get; init; }
         public required string Module { get; init; }
-        public required string Action { get; init; }
+        public required string ActionName { get; init; }
+        public required AntdUI.CellTag Action { get; init; }
         public required string Target { get; init; }
         public required string Details { get; init; }
+        public required string PreviousValues { get; init; }
+        public required string NewValues { get; init; }
+        public required AntdUI.CellButton View { get; init; }
     }
 
     private readonly StatCard _cardCompanies;
@@ -59,11 +64,11 @@ public class SystemAdminControl : UserControl, IRefreshablePage
     private readonly AntdUI.Table _auditGrid;
     private readonly PaginationBar _auditPagination;
 
-    private readonly ComboBox _cboAuditModule;
-    private readonly ComboBox _cboAuditAction;
-    private readonly ComboBox _cboAuditCompany;
-    private readonly DateTimePicker _dtAuditFrom;
-    private readonly DateTimePicker _dtAuditTo;
+    private readonly FilterDropdown _cboAuditModule;
+    private readonly FilterDropdown _cboAuditAction;
+    private readonly FilterDropdown _cboAuditCompany;
+    private readonly AntdUI.DatePickerRange _dtAuditRange;
+    private bool _suppressAuditFilterReload;
 
     private IReadOnlyList<CompanyDto> _companies = [];
     private IReadOnlyList<UserAccountDto> _users = [];
@@ -93,11 +98,10 @@ public class SystemAdminControl : UserControl, IRefreshablePage
             _usersGrid = MctTableHelper.CreateTable();
             _auditGrid = MctTableHelper.CreateTable();
             _auditPagination = new PaginationBar();
-            _cboAuditModule = new ComboBox();
-            _cboAuditAction = new ComboBox();
-            _cboAuditCompany = new ComboBox();
-            _dtAuditFrom = new DateTimePicker();
-            _dtAuditTo = new DateTimePicker();
+            _cboAuditModule = new FilterDropdown();
+            _cboAuditAction = new FilterDropdown();
+            _cboAuditCompany = new FilterDropdown();
+            _dtAuditRange = new AntdUI.DatePickerRange();
             return;
         }
 
@@ -105,7 +109,7 @@ public class SystemAdminControl : UserControl, IRefreshablePage
         var actionBar = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 46,
+            Height = 50,
             BackColor = AppTheme.Colors.SurfaceWhite
         };
 
@@ -122,8 +126,8 @@ public class SystemAdminControl : UserControl, IRefreshablePage
         {
             Variant = AppButtonVariant.SecondaryOutline,
             Text = "+ Create Company",
-            Size = new Size(164, 36),
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold),
+            Size = new Size(180, 40),
+            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold),
             Margin = new Padding(0, 0, 10, 0)
         };
         btnCreateCompany.Click += async (_, _) => await CreateCompanyAsync();
@@ -133,8 +137,8 @@ public class SystemAdminControl : UserControl, IRefreshablePage
             Variant = AppButtonVariant.CompactAction,
             CornerRadius = AppTheme.Radii.Button,
             Text = "+ Create User Account",
-            Size = new Size(192, 36),
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold)
+            Size = new Size(210, 40),
+            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold)
         };
         btnCreateUser.Click += async (_, _) => await CreateUserAsync();
 
@@ -172,7 +176,8 @@ public class SystemAdminControl : UserControl, IRefreshablePage
         _tabs = new TabControl
         {
             Dock = DockStyle.Fill,
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold)
+            Font = AppTheme.Typography.CreateFont(12f, FontStyle.Bold),
+            Padding = new Point(18, 8)
         };
 
         var tabCompanies = new TabPage("Companies") { BackColor = AppTheme.Colors.SurfaceWhite, Padding = new Padding(0, 8, 0, 0) };
@@ -277,38 +282,98 @@ public class SystemAdminControl : UserControl, IRefreshablePage
         var auditFilterPanel = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 44,
+            Height = 48,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             BackColor = AppTheme.Colors.SurfaceWhite,
             Padding = new Padding(0, 4, 0, 4)
         };
 
-        _cboAuditModule = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 135, Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular) };
-        _cboAuditModule.Items.AddRange(["All Modules", "AUTH", "AUTHZ", "COMPANY", "USER", "EMPLOYEE", "ATTENDANCE", "DEDUCTION", "PAYROLL", "PAYROLL_CONFIG", "PAYSLIP"]);
-        _cboAuditModule.SelectedIndex = 0;
-
-        _cboAuditAction = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 155, Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular) };
-        _cboAuditAction.Items.AddRange(["All Actions", "CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "REASSIGN", "DELETE", "RESET", "IMPORT", "GENERATE_PAYROLL", "DOWNLOAD_PAYSLIP", "DOWNLOAD_PAYSLIP_FAILED", "PRINT_PAYSLIP", "PRINT_PAYSLIP_FAILED", "ACCESS_DENIED", "LOGIN_SUCCESS", "LOGIN_FAILED"]);
-        _cboAuditAction.SelectedIndex = 0;
-
-        _cboAuditCompany = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160, Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular) };
-        _cboAuditCompany.Items.Add("All Companies");
-        _cboAuditCompany.SelectedIndex = 0;
-
-        _dtAuditFrom = new DateTimePicker { Format = DateTimePickerFormat.Short, Width = 112, ShowCheckBox = true, Checked = false };
-        _dtAuditTo = new DateTimePicker { Format = DateTimePickerFormat.Short, Width = 112, ShowCheckBox = true, Checked = false };
-
-        var btnFilterAudit = new AppButton
+        _cboAuditModule = new FilterDropdown { Size = new Size(170, 38), Margin = new Padding(0, 0, 8, 0) };
+        _cboAuditModule.SetFontSize(10.5f);
+        _cboAuditModule.SetItems(["All Modules", "AUTH", "AUTHZ", "COMPANY", "USER", "EMPLOYEE", "ATTENDANCE", "DEDUCTION", "PAYROLL", "PAYROLL_CONFIG", "PAYSLIP"], "All Modules");
+        _cboAuditModule.SetAccessibleName("Filter by module");
+        _cboAuditModule.SelectedItemChanged += async (_, _) =>
         {
-            Variant = AppButtonVariant.CompactAction,
-            Text = "Filter",
-            Size = new Size(88, 30),
-            CornerRadius = 6,
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold)
+            if (_suppressAuditFilterReload) return;
+            _auditPage = 1;
+            await LoadAuditLogsAsync();
         };
-        btnFilterAudit.Click += async (_, _) =>
+
+        _cboAuditAction = new FilterDropdown { Size = new Size(205, 38), Margin = new Padding(0, 0, 8, 0) };
+        _cboAuditAction.SetFontSize(10.5f);
+        _cboAuditAction.SetItems(["All Actions", "CREATE", "UPDATE", "DEACTIVATE", "REACTIVATE", "REASSIGN", "DELETE", "RESET", "IMPORT", "GENERATE_PAYROLL", "DOWNLOAD_PAYSLIP", "DOWNLOAD_PAYSLIP_FAILED", "PRINT_PAYSLIP", "PRINT_PAYSLIP_FAILED", "ACCESS_DENIED", "LOGIN_SUCCESS", "LOGIN_FAILED"], "All Actions");
+        _cboAuditAction.SetAccessibleName("Filter by action");
+        _cboAuditAction.SelectedItemChanged += async (_, _) =>
         {
+            if (_suppressAuditFilterReload) return;
+            _auditPage = 1;
+            await LoadAuditLogsAsync();
+        };
+
+        _cboAuditCompany = new FilterDropdown { Size = new Size(220, 38), Margin = new Padding(0, 0, 8, 0) };
+        _cboAuditCompany.SetFontSize(10.5f);
+        _cboAuditCompany.SetItems(["All Companies"], "All Companies");
+        _cboAuditCompany.SetAccessibleName("Filter by company");
+        _cboAuditCompany.SelectedItemChanged += async (_, _) =>
+        {
+            if (_suppressAuditFilterReload) return;
+            _auditPage = 1;
+            await LoadAuditLogsAsync();
+        };
+
+        _dtAuditRange = new AntdUI.DatePickerRange
+        {
+            Size = new Size(300, 38),
+            Margin = new Padding(0, 0, 8, 0),
+            Padding = new Padding(0, 0, 4, 0),
+            PlaceholderStart = "From date",
+            PlaceholderEnd = "To date",
+            Format = "MM/dd/yyyy",
+            AllowClear = true,
+            Radius = AppTheme.Radii.InputLarge,
+            BorderWidth = 1f,
+            BorderColor = AppTheme.Colors.BorderInput,
+            BorderHover = AppTheme.Colors.PrimarySolid,
+            BorderActive = AppTheme.Colors.PrimaryFocus,
+            BackColor = AppTheme.Colors.SurfaceWhite,
+            ForeColor = AppTheme.Colors.TextDark,
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
+            WaveSize = 0,
+            AccessibleName = "Filter by date range"
+        };
+        _dtAuditRange.ValueChanged += async (_, _) =>
+        {
+            if (_suppressAuditFilterReload) return;
+            _auditPage = 1;
+            await LoadAuditLogsAsync();
+        };
+        _dtAuditRange.ClearClick += async (_, _) =>
+        {
+            if (_suppressAuditFilterReload) return;
+            _dtAuditRange.Value = null;
+            _auditPage = 1;
+            await LoadAuditLogsAsync();
+        };
+
+        var btnClearAuditFilters = new AppButton
+        {
+            Variant = AppButtonVariant.SecondaryOutline,
+            Text = "Clear",
+            Size = new Size(84, 38),
+            CornerRadius = AppTheme.Radii.InputLarge,
+            Margin = new Padding(0),
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold)
+        };
+        btnClearAuditFilters.Click += async (_, _) =>
+        {
+            _suppressAuditFilterReload = true;
+            _cboAuditModule.SelectedItem = "All Modules";
+            _cboAuditAction.SelectedItem = "All Actions";
+            _cboAuditCompany.SelectedItem = "All Companies";
+            _dtAuditRange.Value = null;
+            _suppressAuditFilterReload = false;
+
             _auditPage = 1;
             await LoadAuditLogsAsync();
         };
@@ -316,36 +381,36 @@ public class SystemAdminControl : UserControl, IRefreshablePage
         auditFilterPanel.Controls.Add(_cboAuditModule);
         auditFilterPanel.Controls.Add(_cboAuditAction);
         auditFilterPanel.Controls.Add(_cboAuditCompany);
-        auditFilterPanel.Controls.Add(_dtAuditFrom);
-        auditFilterPanel.Controls.Add(_dtAuditTo);
-        auditFilterPanel.Controls.Add(btnFilterAudit);
+        auditFilterPanel.Controls.Add(_dtAuditRange);
+        auditFilterPanel.Controls.Add(btnClearAuditFilters);
 
-        _auditGrid = MctTableHelper.CreateTable(rowHeight: 38, headerHeight: 36);
+        _auditGrid = MctTableHelper.CreateTable(rowHeight: 40, headerHeight: 36);
         _auditGrid.Columns =
         [
-            new AntdUI.Column("Timestamp", "TIMESTAMP (UTC)", AntdUI.ColumnAlign.Left) { Width = "16%" },
+            new AntdUI.Column("TimestampLocal", "TIMESTAMP", AntdUI.ColumnAlign.Left) { Width = "16%", Ellipsis = true },
             new AntdUI.Column("Actor", "ACTOR", AntdUI.ColumnAlign.Left) { Width = "14%", Ellipsis = true },
-            new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "13%", Ellipsis = true },
-            new AntdUI.Column("Module", "MODULE", AntdUI.ColumnAlign.Center) { Width = "10%" },
-            new AntdUI.Column("Action", "ACTION", AntdUI.ColumnAlign.Center) { Width = "13%" },
-            new AntdUI.Column("Target", "TARGET", AntdUI.ColumnAlign.Left) { Width = "14%", Ellipsis = true },
-            new AntdUI.Column("Details", "DETAILS", AntdUI.ColumnAlign.Left) { Ellipsis = true }
+            new AntdUI.Column("Company", "COMPANY", AntdUI.ColumnAlign.Left) { Width = "15%", Ellipsis = true },
+            new AntdUI.Column("Module", "MODULE", AntdUI.ColumnAlign.Center) { Width = "10%", Ellipsis = true },
+            new AntdUI.Column("Action", "ACTION", AntdUI.ColumnAlign.Center)
+            {
+                Width = "15%",
+                Style = new AntdUI.Table.CellStyleInfo { Font = AppTheme.Typography.CreateFont(8.5f, FontStyle.Bold) }
+            },
+            new AntdUI.Column("Target", "TARGET", AntdUI.ColumnAlign.Left) { Width = "15%", Ellipsis = true },
+            new AntdUI.Column("View", "DETAILS", AntdUI.ColumnAlign.Center) { Width = "8%" }
         ];
+        _auditGrid.CellButtonClick += (_, e) =>
+        {
+            if (e.Record is AuditRow row)
+            {
+                OpenAuditEntryModal(row);
+            }
+        };
         _auditGrid.CellDoubleClick += (_, e) =>
         {
             if (e.Record is AuditRow row)
             {
-                RowSummaryModal.Show(
-                    FindForm(),
-                    "Audit Log Entry",
-                    $"{row.Module} · {row.Action}",
-                    ("Timestamp (UTC)", row.Timestamp),
-                    ("Actor", row.Actor),
-                    ("Company", row.Company),
-                    ("Module", row.Module),
-                    ("Action", row.Action),
-                    ("Target", row.Target),
-                    ("Details", row.Details));
+                OpenAuditEntryModal(row);
             }
         };
 
@@ -404,16 +469,13 @@ public class SystemAdminControl : UserControl, IRefreshablePage
             }).ToList();
 
             // Refresh audit company filter dropdown
-            object? previousSelection = _cboAuditCompany.SelectedItem;
-            _cboAuditCompany.Items.Clear();
-            _cboAuditCompany.Items.Add("All Companies");
-            foreach (var c in _companies)
-            {
-                _cboAuditCompany.Items.Add(c.CompanyName);
-            }
-            _cboAuditCompany.SelectedItem = previousSelection is not null && _cboAuditCompany.Items.Contains(previousSelection)
+            string previousSelection = _cboAuditCompany.SelectedItem;
+            var companyOptions = new List<string> { "All Companies" };
+            companyOptions.AddRange(_companies.Select(c => c.CompanyName));
+            string nextSelection = companyOptions.Contains(previousSelection)
                 ? previousSelection
                 : "All Companies";
+            _cboAuditCompany.SetItems(companyOptions, nextSelection);
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException or DbUpdateException)
         {
@@ -470,20 +532,20 @@ public class SystemAdminControl : UserControl, IRefreshablePage
     {
         try
         {
-            string? mod = _cboAuditModule.SelectedIndex > 0 ? _cboAuditModule.SelectedItem?.ToString() : null;
-            string? act = _cboAuditAction.SelectedIndex > 0 ? _cboAuditAction.SelectedItem?.ToString() : null;
+            string? mod = _cboAuditModule.SelectedItem != "All Modules" ? _cboAuditModule.SelectedItem : null;
+            string? act = _cboAuditAction.SelectedItem != "All Actions" ? _cboAuditAction.SelectedItem : null;
             long? companyId = null;
-            if (_cboAuditCompany.SelectedIndex > 0)
+            if (_cboAuditCompany.SelectedItem != "All Companies")
             {
-                string? selectedName = _cboAuditCompany.SelectedItem?.ToString();
+                string selectedName = _cboAuditCompany.SelectedItem;
                 companyId = _companies.FirstOrDefault(c => c.CompanyName == selectedName)?.CompanyId;
             }
 
-            DateTimeOffset? fromUtc = _dtAuditFrom.Checked
-                ? new DateTimeOffset(_dtAuditFrom.Value.Date, TimeSpan.Zero)
+            DateTimeOffset? fromUtc = _dtAuditRange.Value is { Length: >= 1 } rangeStart
+                ? new DateTimeOffset(rangeStart[0].Date, TimeSpan.Zero)
                 : null;
-            DateTimeOffset? toUtc = _dtAuditTo.Checked
-                ? new DateTimeOffset(_dtAuditTo.Value.Date.AddDays(1).AddTicks(-1), TimeSpan.Zero)
+            DateTimeOffset? toUtc = _dtAuditRange.Value is { Length: >= 2 } rangeEnd
+                ? new DateTimeOffset(rangeEnd[1].Date.AddDays(1).AddTicks(-1), TimeSpan.Zero)
                 : null;
 
             var result = await AppServices.AuditLogs.QueryAsync(
@@ -497,18 +559,30 @@ public class SystemAdminControl : UserControl, IRefreshablePage
 
             _cardAuditEvents.Value = result.Data.TotalCount.ToString("N0");
 
+            const string eyeSvg = "<svg viewBox=\"0 0 24 24\"><path d=\"M12 5C7 5 2.73 8.11 1 12.5 2.73 16.89 7 20 12 20s9.27-3.11 11-7.5C21.27 8.11 17 5 12 5zm0 12.5A5 5 0 1 1 12 7.5a5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z\"/></svg>";
+
             _auditGrid.DataSource = result.Data.Items.Select(a => new AuditRow
             {
-                Timestamp = a.CreatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss"),
+                TimestampLocal = a.CreatedAt.LocalDateTime.ToString("MMM dd, yyyy hh:mm tt"),
+                TimestampUtc = a.CreatedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss"),
                 Actor = a.ActorName,
-                Company = a.CompanyName,
+                Company = string.Equals(a.CompanyName, "(Global / Deleted)", StringComparison.OrdinalIgnoreCase) ? "Global" : a.CompanyName,
                 Module = a.Module,
-                Action = a.Action,
+                ActionName = a.Action,
+                Action = CreateAuditActionTag(a.Action),
                 Target = a.RecordId.HasValue ? $"{a.TableName} #{a.RecordId}" : a.TableName,
-                Details = a.NewValues ?? a.OldValues ?? "-"
+                Details = FormatAuditDetails(a.NewValues ?? a.OldValues),
+                PreviousValues = FormatAuditDetails(a.OldValues),
+                NewValues = FormatAuditDetails(a.NewValues),
+                View = new AntdUI.CellButton("view", string.Empty, AntdUI.TTypeMini.Default)
+                {
+                    IconSvg = eyeSvg,
+                    Ghost = true,
+                    BorderWidth = 0f
+                }
             }).ToList();
 
-            _auditPagination.SetPageInfo(result.Data.Items.Count, result.Data.TotalCount, result.Data.Page, result.Data.TotalPages);
+            _auditPagination.SetPageInfo(result.Data.Items.Count, result.Data.TotalCount, result.Data.Page, result.Data.TotalPages, "audit events");
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException or DbUpdateException)
         {
@@ -784,6 +858,75 @@ public class SystemAdminControl : UserControl, IRefreshablePage
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
             await RefreshAllAsync();
+        }
+    }
+
+    private void OpenAuditEntryModal(AuditRow row)
+    {
+        RowSummaryModal.Show(
+            FindForm(),
+            "Audit Log Entry",
+            $"{row.Module} • {row.ActionName}",
+            ("Timestamp (Local)", row.TimestampLocal),
+            ("Timestamp (UTC)", row.TimestampUtc),
+            ("Actor", row.Actor),
+            ("Company", row.Company),
+            ("Module", row.Module),
+            ("Action", row.ActionName),
+            ("Target", row.Target),
+            ("Previous Values", row.PreviousValues),
+            ("New Values", row.NewValues));
+    }
+
+    private static AntdUI.CellTag CreateAuditActionTag(string action)
+    {
+        var normalized = (action ?? string.Empty).Trim().ToUpperInvariant();
+        var type = normalized switch
+        {
+            "LOGIN_SUCCESS" or "CREATE" or "REACTIVATE" => AntdUI.TTypeMini.Success,
+            "UPDATE" or "REASSIGN" or "IMPORT" or "GENERATE_PAYROLL" or "DOWNLOAD_PAYSLIP" => AntdUI.TTypeMini.Primary,
+            "DEACTIVATE" or "RESET" => AntdUI.TTypeMini.Warn,
+            "DELETE" or "LOGIN_FAILED" or "ACCESS_DENIED" => AntdUI.TTypeMini.Error,
+            _ => AntdUI.TTypeMini.Default
+        };
+
+        return new AntdUI.CellTag(string.IsNullOrWhiteSpace(action) ? "-" : action, type);
+    }
+
+    private static string FormatAuditDetails(string? rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+        {
+            return "-";
+        }
+
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(rawJson);
+            if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object)
+            {
+                var lines = new List<string>();
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    var valText = prop.Value.ValueKind switch
+                    {
+                        System.Text.Json.JsonValueKind.String => prop.Value.GetString() ?? "",
+                        System.Text.Json.JsonValueKind.Null => "null",
+                        _ => prop.Value.ToString()
+                    };
+                    lines.Add($"{prop.Name}: {valText}");
+                }
+
+                return lines.Count > 0 ? string.Join(Environment.NewLine, lines) : "-";
+            }
+
+            return System.Text.Json.JsonSerializer.Serialize(
+                doc.RootElement,
+                new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return rawJson.Trim();
         }
     }
 }

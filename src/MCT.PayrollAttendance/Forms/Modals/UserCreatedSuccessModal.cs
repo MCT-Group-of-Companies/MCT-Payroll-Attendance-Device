@@ -42,8 +42,7 @@ public sealed class UserCreatedSuccessModal : BaseModalForm
 
         CornerRadius = AppTheme.Radii.Modal;
         BackColor = AppTheme.Colors.SurfaceModal;
-        Size = new Size(520, 500);
-        MinimumSize = new Size(480, 470);
+        Width = 580;
 
         var header = BuildUnifiedHeader("User Account Created", asBadge: false);
 
@@ -71,18 +70,26 @@ public sealed class UserCreatedSuccessModal : BaseModalForm
         };
 
         // Top hero row with status badge
-        var heroPanel = new Panel
+        var heroPanel = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 64,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
             BackColor = AppTheme.Colors.SurfaceModal,
-            Margin = new Padding(0, 0, 0, 12)
+            Padding = new Padding(0, 0, 0, 14),
+            Margin = new Padding(0)
         };
+        heroPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 58f));
+        heroPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        heroPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var iconBadge = new Panel
         {
             Size = new Size(44, 44),
-            Location = new Point(0, 6),
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0),
             BackColor = isActive ? AppTheme.Colors.StatusActiveBg : AppTheme.Colors.SurfaceMuted
         };
         iconBadge.Paint += (_, e) =>
@@ -105,13 +112,31 @@ public sealed class UserCreatedSuccessModal : BaseModalForm
             e.Graphics.DrawLines(checkPen, [new Point(13, 22), new Point(19, 28), new Point(31, 16)]);
         };
 
+        var heroTextStack = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Anchor = AnchorStyles.Left | AnchorStyles.Right,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = AppTheme.Colors.SurfaceModal,
+            Margin = new Padding(0),
+            Padding = new Padding(0)
+        };
+        heroTextStack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        heroTextStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        heroTextStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
         var lblHeadline = new Label
         {
             Text = isActive ? "Account created and credentials emailed" : "Inactive account saved",
             Font = AppTheme.Typography.Heading(),
             ForeColor = AppTheme.Colors.TextPrimary,
             AutoSize = true,
-            Location = new Point(56, 6),
+            MaximumSize = new Size(534, 0),
+            Dock = DockStyle.Top,
+            Margin = new Padding(0, 0, 0, 2),
             UseCompatibleTextRendering = true
         };
 
@@ -121,13 +146,17 @@ public sealed class UserCreatedSuccessModal : BaseModalForm
             Font = AppTheme.Typography.Body(),
             ForeColor = AppTheme.Colors.TextSecondary,
             AutoSize = true,
-            Location = new Point(56, 30),
+            MaximumSize = new Size(534, 0),
+            Dock = DockStyle.Top,
+            Margin = new Padding(0),
             UseCompatibleTextRendering = true
         };
 
-        heroPanel.Controls.Add(iconBadge);
-        heroPanel.Controls.Add(lblHeadline);
-        heroPanel.Controls.Add(lblSubheadline);
+        heroTextStack.Controls.Add(lblHeadline, 0, 0);
+        heroTextStack.Controls.Add(lblSubheadline, 0, 1);
+
+        heroPanel.Controls.Add(iconBadge, 0, 0);
+        heroPanel.Controls.Add(heroTextStack, 1, 0);
 
         // Summary details card
         var summaryCard = CreateRoundedCard(AppTheme.Colors.SurfaceWhite, AppTheme.Colors.BorderModal, 192);
@@ -192,14 +221,17 @@ public sealed class UserCreatedSuccessModal : BaseModalForm
         var deliveryCard = CreateRoundedCard(
             isActive ? AppTheme.Colors.StatusActiveBg : AppTheme.Colors.SurfaceMuted,
             AppTheme.Colors.BorderModal,
-            86);
-        deliveryCard.Padding = new Padding(16, 12, 16, 12);
+            0);
+        deliveryCard.AutoSize = true;
+        deliveryCard.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        deliveryCard.Padding = new Padding(16, 12, 16, 14);
 
         var lblDeliveryTitle = new Label
         {
             Text = isActive ? "Temporary Password Delivery" : "Account Delivery Status",
             Dock = DockStyle.Top,
-            Height = 20,
+            AutoSize = true,
+            Padding = new Padding(0, 0, 0, 4),
             Font = AppTheme.Typography.Label(),
             ForeColor = isActive ? AppTheme.Colors.StatusActiveFg : AppTheme.Colors.TextPrimary,
             UseCompatibleTextRendering = true
@@ -208,8 +240,10 @@ public sealed class UserCreatedSuccessModal : BaseModalForm
         var lblDeliveryBody = new Label
         {
             Text = DeliverySummaryText,
-            Dock = DockStyle.Fill,
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            MaximumSize = new Size(556, 0),
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             UseCompatibleTextRendering = true,
             UseMnemonic = false
@@ -229,6 +263,16 @@ public sealed class UserCreatedSuccessModal : BaseModalForm
 
         AcceptButton = btnDone;
         CancelButton = btnDone;
+
+        PerformLayout();
+        int heroH = heroPanel.GetPreferredSize(new Size(592, 0)).Height;
+        int deliveryH = deliveryCard.GetPreferredSize(new Size(592, 0)).Height;
+        int targetHeight = Math.Max(
+            490,
+            header.Height + footer.Height + body.Padding.Vertical + heroH + summaryCard.Height + spacer.Height + deliveryH + 16);
+        Size = new Size(640, targetHeight);
+        MinimumSize = new Size(580, targetHeight);
+        ApplyModalSize(ModalSize.Medium);
     }
 
     private static Panel CreateRoundedCard(Color fillColor, Color borderColor, int height)

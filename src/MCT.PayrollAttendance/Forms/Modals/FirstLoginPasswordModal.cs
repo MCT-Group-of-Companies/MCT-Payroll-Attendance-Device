@@ -33,7 +33,8 @@ public sealed class FirstLoginPasswordModal : BaseModalForm
         _supabaseAccessToken = supabaseAccessToken ?? string.Empty;
         _currentTempPassword = currentTempPassword ?? string.Empty;
 
-        Size = new Size(540, 500);
+        Size = new Size(640, 444);
+        ApplyModalSize(ModalSize.Medium);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var header = BuildUnifiedHeader("Set Your New Password");
@@ -56,12 +57,13 @@ public sealed class FirstLoginPasswordModal : BaseModalForm
         var lblIntro = new Label
         {
             Text = "For your security, please replace your temporary password with a new password (8+ characters, including a letter, number, and special character).",
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
-            AutoSize = false,
-            Height = 44,
+            UseCompatibleTextRendering = true,
+            AutoSize = true,
+            MaximumSize = new Size(576, 0),
             Dock = DockStyle.Top,
-            Margin = new Padding(0, 0, 0, 12)
+            Margin = new Padding(0, 0, 0, 14)
         };
 
         _lblBanner = new Label
@@ -80,20 +82,24 @@ public sealed class FirstLoginPasswordModal : BaseModalForm
 
         _txtNewPassword = new AppTextBox
         {
+            LabelText = "New Password",
             PlaceholderText = "New Password",
             UseSystemPasswordChar = true,
+            ShowPasswordToggle = true,
             Dock = DockStyle.Top,
-            Height = 56,
+            Height = 64,
             Margin = new Padding(0, 0, 0, 12)
         };
         _txtNewPassword.TextChanged += (_, _) => _txtNewPassword.ErrorMessage = string.Empty;
 
         _txtConfirmPassword = new AppTextBox
         {
+            LabelText = "Confirm New Password",
             PlaceholderText = "Confirm New Password",
             UseSystemPasswordChar = true,
+            ShowPasswordToggle = true,
             Dock = DockStyle.Top,
-            Height = 56,
+            Height = 64,
             Margin = new Padding(0, 0, 0, 12)
         };
         _txtConfirmPassword.TextChanged += (_, _) => _txtConfirmPassword.ErrorMessage = string.Empty;
@@ -116,7 +122,7 @@ public sealed class FirstLoginPasswordModal : BaseModalForm
             Variant = AppButtonVariant.PrimaryStandard,
             Text = "Update Password & Sign In",
             Dock = DockStyle.Right,
-            Width = 220,
+            Width = 248,
             Height = 42
         };
         _btnSubmit.Click += async (_, _) => await HandleSubmitAsync();

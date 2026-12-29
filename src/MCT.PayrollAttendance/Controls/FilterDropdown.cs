@@ -80,7 +80,7 @@ public class FilterDropdown : UserControl
             BorderActive = AppTheme.Colors.PrimaryFocus,
             BackColor = AppTheme.Colors.SurfaceWhite,
             ForeColor = AppTheme.Colors.TextDark,
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold),
             WaveSize = 0,
             ListAutoWidth = true,
             DropDownRadius = 10
@@ -117,6 +117,12 @@ public class FilterDropdown : UserControl
         }
     }
 
+    /// <summary>Overrides the dropdown text size for filter bars that need larger, more readable labels.</summary>
+    public void SetFontSize(float size)
+    {
+        _select.Font = AppTheme.Typography.CreateFont(size, FontStyle.Bold);
+    }
+
     /// <summary>What a screen reader says for this dropdown. The inner control is the one that gets the focus.</summary>
     public void SetAccessibleName(string name)
     {
@@ -147,7 +153,7 @@ public class FilterDropdown : UserControl
     /// Creates a Supervisor Active Company dropdown sized to fit the longest assigned company name without clipping.
     /// Returns null for non-supervisors or when no companies are assigned.
     /// </summary>
-    public static FilterDropdown? CreateSupervisorCompanyFilter(Control ownerControl, int height = 36)
+    public static FilterDropdown? CreateSupervisorCompanyFilter(Control ownerControl, int height = 40)
     {
         if (!AppSession.IsSupervisor || AppSession.AssignedCompanies.Count == 0)
         {
@@ -159,7 +165,7 @@ public class FilterDropdown : UserControl
             .OrderBy(c => c.CompanyName, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold);
+        var font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold);
         int maxTextWidth = companies
             .Select(c => TextRenderer.MeasureText(c.CompanyName, font).Width)
             .DefaultIfEmpty(160)
@@ -174,6 +180,7 @@ public class FilterDropdown : UserControl
             Size = new Size(width, height),
             Margin = new Padding(0, 0, 10, 0)
         };
+        dropdown.SetFontSize(10.5f);
         dropdown.SetItems(companies.Select(c => c.CompanyName).ToArray(), activeName);
         dropdown.SelectedItemChanged += (_, selectedName) =>
         {

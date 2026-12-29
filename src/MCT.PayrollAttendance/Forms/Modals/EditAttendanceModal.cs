@@ -1,4 +1,4 @@
-using MCT.PayrollAttendance.Configuration;
+﻿using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
@@ -17,6 +17,7 @@ public sealed class EditAttendanceModal : SaveModal
     {
         Size = new Size(600, 660);
         MinimumSize = new Size(560, 620);
+        ApplyModalSize(ModalSize.Large);
 
         AppTextBox firstIn = TimeField("1st Timezone In", record.AmIn, "e.g. 08:00");
         AppTextBox firstOut = TimeField("1st Timezone Out", record.AmOut, "e.g. 12:00");

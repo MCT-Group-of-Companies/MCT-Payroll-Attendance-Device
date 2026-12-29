@@ -11,19 +11,22 @@ public sealed class EmployeePayrollFieldsControl : UserControl
 {
     private readonly AppTextBox _txtSalary;
     private readonly FilterDropdown _cmbShift;
-    private readonly DateTimePicker _dtpDateHired;
+    private readonly AntdUI.DatePicker _dtpDateHired;
     private readonly Label _lblDateHiredError;
     private readonly Label _lblWorkingDaysError;
     private readonly Label _deductionsNote;
     private readonly bool[] _workingDays = [false, true, true, true, true, true, false];
     private readonly List<Panel> _dayButtons = new(7);
+    private readonly ToolTip _dayToolTip = new() { InitialDelay = 250, ReshowDelay = 100 };
+    private static readonly string[] DayShortNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    private static readonly string[] DayFullNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
     private bool _isBusy;
 
     public event EventHandler? FieldsChanged;
 
     public string BasicSalaryText => _txtSalary.Text;
     public string SelectedShift => _cmbShift.SelectedItem;
-    public DateOnly DateHired => DateOnly.FromDateTime(_dtpDateHired.Value.Date);
+    public DateOnly DateHired => UiKit.ValueOf(_dtpDateHired);
     public bool[] WorkingDays => (bool[])_workingDays.Clone();
 
     /// <summary>Off for admin and supervisor accounts, which are not paid here and have no Payroll &amp; Deductions tab.</summary>
@@ -57,37 +60,8 @@ public sealed class EmployeePayrollFieldsControl : UserControl
         _cmbShift = CreateDropdown(["Morning", "Night"]);
         _cmbShift.SelectedItemChanged += (_, _) => FieldsChanged?.Invoke(this, EventArgs.Empty);
 
-        _dtpDateHired = new DateTimePicker
-        {
-            Format = DateTimePickerFormat.Short,
-            Font = AppTheme.Typography.Body(),
-            Value = DateTime.Today
-        };
+        _dtpDateHired = UiKit.DatePicker(DateOnly.FromDateTime(DateTime.Today));
         _dtpDateHired.ValueChanged += (_, _) => FieldsChanged?.Invoke(this, EventArgs.Empty);
-
-        var dateClipHost = new Panel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = AppTheme.Colors.SurfaceModal
-        };
-        dateClipHost.Layout += (_, _) =>
-        {
-            _dtpDateHired.Location = new Point(-2, -2);
-            _dtpDateHired.Size = new Size(dateClipHost.Width + 4, dateClipHost.Height + 4);
-        };
-        dateClipHost.Controls.Add(_dtpDateHired);
-
-        var dateWrap = new RoundedPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 40,
-            CornerRadius = AppTheme.Radii.InputLarge,
-            BackColor = AppTheme.Colors.SurfaceModal,
-            BorderColor = AppTheme.Colors.BorderModal,
-            BorderThickness = 1f,
-            Padding = new Padding(10, 6, 10, 6)
-        };
-        dateWrap.Controls.Add(dateClipHost);
 
         _lblDateHiredError = CreateInlineErrorLabel();
         _lblWorkingDaysError = CreateInlineErrorLabel();
@@ -95,14 +69,14 @@ public sealed class EmployeePayrollFieldsControl : UserControl
         var dateHiredPanel = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            Height = 92,
+            Height = 88,
             ColumnCount = 1,
             RowCount = 3,
             Margin = new Padding(6, 4, 6, 4),
             BackColor = Color.Transparent
         };
         dateHiredPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 20f));
-        dateHiredPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 44f));
+        dateHiredPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 42f));
         dateHiredPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 20f));
         dateHiredPanel.Controls.Add(new Label
         {
@@ -112,7 +86,7 @@ public sealed class EmployeePayrollFieldsControl : UserControl
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.BottomLeft
         }, 0, 0);
-        dateHiredPanel.Controls.Add(dateWrap, 0, 1);
+        dateHiredPanel.Controls.Add(_dtpDateHired, 0, 1);
         dateHiredPanel.Controls.Add(_lblDateHiredError, 0, 2);
 
         grid.Controls.Add(_txtSalary, 0, 0);
@@ -197,10 +171,18 @@ public sealed class EmployeePayrollFieldsControl : UserControl
             Array.Copy(new[] { false, true, true, true, true, true, false }, _workingDays, 7);
         }
 
-        foreach (var btn in _dayButtons)
+        for (int i = 0; i < _dayButtons.Count; i++)
         {
-            btn.Invalidate();
+            UpdateDayToolTip(i);
+            _dayButtons[i].Invalidate();
         }
+    }
+
+    private void UpdateDayToolTip(int dayIndex)
+    {
+        if (dayIndex < 0 || dayIndex >= _dayButtons.Count) return;
+        string state = _workingDays[dayIndex] ? "Working day (click to set off)" : "Off day (click to set working)";
+        _dayToolTip.SetToolTip(_dayButtons[dayIndex], $"{DayFullNames[dayIndex]} — {state}");
     }
 
     private Control BuildWorkingDaysSection()
@@ -236,41 +218,43 @@ public sealed class EmployeePayrollFieldsControl : UserControl
             BackColor = Color.Transparent
         };
 
-        string[] dayLetters = ["S", "M", "T", "W", "T", "F", "S"];
         for (int i = 0; i < 7; i++)
         {
             int dayIndex = i;
-            var circleBtn = new Panel
+            var dayBtn = new Panel
             {
-                Size = new Size(38, 38),
+                Size = new Size(64, 38),
                 BackColor = AppTheme.Colors.SurfaceModal,
                 Cursor = Cursors.Hand,
-                Margin = new Padding(0, 0, i == 6 ? 0 : 12, 0)
+                Margin = new Padding(0, 0, i == 6 ? 0 : 10, 0)
             };
 
-            circleBtn.Paint += (_, e) =>
+            dayBtn.Paint += (_, e) =>
             {
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 bool active = _workingDays[dayIndex];
-                var rect = new Rectangle(1, 1, circleBtn.Width - 3, circleBtn.Height - 3);
+                var rect = new Rectangle(1, 1, dayBtn.Width - 3, dayBtn.Height - 3);
+                using var path = AppTheme.CreateRoundedRectPath(rect, AppTheme.Radii.InputLarge);
                 using var bgBrush = new SolidBrush(active ? AppTheme.Colors.Primary : AppTheme.Colors.SurfaceOffDay);
-                using var fgBrush = new SolidBrush(active ? AppTheme.Colors.AccentChipText : AppTheme.Colors.TextMuted);
-                using var font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold);
+                using var fgBrush = new SolidBrush(active ? Color.White : AppTheme.Colors.TextSecondary);
+                using var font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold);
                 using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                e.Graphics.FillEllipse(bgBrush, rect);
-                e.Graphics.DrawString(dayLetters[dayIndex], font, fgBrush, rect, sf);
+                e.Graphics.FillPath(bgBrush, path);
+                e.Graphics.DrawString(DayShortNames[dayIndex], font, fgBrush, rect, sf);
             };
-            circleBtn.Click += (_, _) =>
+            dayBtn.Click += (_, _) =>
             {
                 if (_isBusy) return;
                 _workingDays[dayIndex] = !_workingDays[dayIndex];
-                circleBtn.Invalidate();
+                UpdateDayToolTip(dayIndex);
+                dayBtn.Invalidate();
                 ShowInlineError(_lblWorkingDaysError, null);
                 FieldsChanged?.Invoke(this, EventArgs.Empty);
             };
 
-            _dayButtons.Add(circleBtn);
-            row.Controls.Add(circleBtn);
+            _dayButtons.Add(dayBtn);
+            UpdateDayToolTip(dayIndex);
+            row.Controls.Add(dayBtn);
         }
 
         panel.Controls.Add(row, 0, 1);
@@ -282,8 +266,8 @@ public sealed class EmployeePayrollFieldsControl : UserControl
     {
         LabelText = label,
         PlaceholderText = placeholder,
-        BoxFillColor = AppTheme.Colors.SurfaceModal,
-        DefaultBorderColor = AppTheme.Colors.BorderModal,
+        BoxFillColor = AppTheme.Colors.SurfaceWhite,
+        DefaultBorderColor = AppTheme.Colors.BorderInput,
         CornerRadius = AppTheme.Radii.InputLarge,
         Dock = DockStyle.Fill,
         Height = 76,

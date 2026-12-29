@@ -67,7 +67,7 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
         var actionBar = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 44,
+            Height = 48,
             BackColor = AppTheme.Colors.SurfaceWhite
         };
 
@@ -75,9 +75,9 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
         {
             Variant = AppButtonVariant.CompactAction,
             Text = "+ Add Employee",
-            Size = new Size(168, 36),
+            Size = new Size(180, 40),
             CornerRadius = AppTheme.Radii.Button,
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
+            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold),
             Anchor = AnchorStyles.Top | AnchorStyles.Right
         };
         btnAdd.Click += async (_, _) => await OpenAddEmployeeModalAsync();
@@ -88,13 +88,13 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
             Text = "Export Employees",
             LeadingIcon = AppButtonIcon.Export,
             ShowDropdownChevron = true,
-            Size = new Size(198, 36),
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold),
+            Size = new Size(214, 40),
+            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold),
             Anchor = AnchorStyles.Top | AnchorStyles.Right
         };
         btnExport.Click += (_, _) => ShowExportMenu(btnExport);
 
-        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36);
+        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 40);
 
         actionBar.Resize += (_, _) =>
         {

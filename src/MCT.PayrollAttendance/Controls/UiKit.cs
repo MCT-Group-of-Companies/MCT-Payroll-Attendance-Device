@@ -34,15 +34,16 @@ public static class UiKit
         TimeOnly.TryParseExact(text?.Trim(), TimeFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out time);
 
     /// <summary>Button for a screen that turns it on and off by itself.</summary>
-    public static AppButton PlainButton(string text, AppButtonVariant variant, int height = 36)
+    public static AppButton PlainButton(string text, AppButtonVariant variant, int height = 40)
     {
-        var font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold);
+        float fontSize = height <= 34 ? 10f : 11f;
+        var font = AppTheme.Typography.CreateFont(fontSize, FontStyle.Bold);
         return new AppButton
         {
             Variant = variant,
             Text = text,
             Font = font,
-            Size = new Size(TextRenderer.MeasureText(text, font).Width + 34, height),
+            Size = new Size(TextRenderer.MeasureText(text, font).Width + 38, height),
             Margin = new Padding(0, 0, 10, 0)
         };
     }
@@ -53,12 +54,12 @@ public static class UiKit
         if (button.Text != text)
         {
             button.Text = text;
-            button.Width = TextRenderer.MeasureText(text, button.Font).Width + 34;
+            button.Width = TextRenderer.MeasureText(text, button.Font).Width + 38;
         }
     }
 
     /// <summary>Button that ignores further clicks until its work is done.</summary>
-    public static AppButton Button(string text, AppButtonVariant variant, Func<Task> onClick, int height = 36)
+    public static AppButton Button(string text, AppButtonVariant variant, Func<Task> onClick, int height = 40)
     {
         AppButton button = PlainButton(text, variant, height);
         button.Click += async (_, _) =>
@@ -79,7 +80,7 @@ public static class UiKit
         return button;
     }
 
-    public static AppButton Button(string text, AppButtonVariant variant, Action onClick, int height = 36) =>
+    public static AppButton Button(string text, AppButtonVariant variant, Action onClick, int height = 40) =>
         Button(text, variant, () =>
         {
             onClick();
@@ -106,7 +107,7 @@ public static class UiKit
         var bar = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 50,
+            Height = 52,
             BackColor = AppTheme.Colors.SurfaceWhite,
             Padding = new Padding(AppTheme.Spacing.PagePadding, 0, AppTheme.Spacing.PagePadding, 8)
         };
@@ -127,7 +128,7 @@ public static class UiKit
         Text = value,
         PlaceholderText = placeholder,
         BoxFillColor = AppTheme.Colors.SurfaceWhite,
-        DefaultBorderColor = AppTheme.Colors.BorderModal,
+        DefaultBorderColor = AppTheme.Colors.BorderInput,
         CornerRadius = AppTheme.Radii.InputLarge,
         Dock = DockStyle.Fill,
         Height = 76,
@@ -141,17 +142,29 @@ public static class UiKit
         return dropdown;
     }
 
-    public static DateTimePicker DatePicker(DateOnly value) => new()
+    public static AntdUI.DatePicker DatePicker(DateOnly? value, bool allowClear = false, string placeholder = "Select date") => new()
     {
-        Format = DateTimePickerFormat.Custom,
-        CustomFormat = "MMM d, yyyy",
+        Format = "MMM d, yyyy",
+        Value = value?.ToDateTime(TimeOnly.MinValue),
+        AllowClear = allowClear,
+        PlaceholderText = placeholder,
+        Radius = AppTheme.Radii.InputLarge,
+        BorderWidth = 1f,
+        BorderColor = AppTheme.Colors.BorderInput,
+        BorderHover = AppTheme.Colors.PrimarySolid,
+        BorderActive = AppTheme.Colors.PrimaryFocus,
+        BackColor = AppTheme.Colors.SurfaceWhite,
+        ForeColor = AppTheme.Colors.TextDark,
         Font = AppTheme.Typography.CreateFont(11f, FontStyle.Regular),
-        Value = value.ToDateTime(TimeOnly.MinValue),
+        WaveSize = 0,
         Dock = DockStyle.Top,
-        Width = 160
+        Height = 40
     };
 
-    public static DateOnly ValueOf(DateTimePicker picker) => DateOnly.FromDateTime(picker.Value);
+    public static DateOnly ValueOf(AntdUI.DatePicker picker, DateOnly? fallback = null) =>
+        picker.Value.HasValue
+            ? DateOnly.FromDateTime(picker.Value.Value.Date)
+            : (fallback ?? DateOnly.FromDateTime(DateTime.Today));
 
     public static TableLayoutPanel Labeled(string label, Control input)
     {
@@ -170,6 +183,30 @@ public static class UiKit
         panel.Controls.Add(Text(label, AppTheme.Typography.Label(), AppTheme.Colors.TextPrimary), 0, 0);
         panel.Controls.Add(input, 0, 1);
         return panel;
+    }
+
+    public static RoundedPanel RoundedListCard(ListBox listBox, DockStyle dock = DockStyle.Fill, int height = 0)
+    {
+        listBox.BorderStyle = BorderStyle.None;
+        listBox.IntegralHeight = false;
+        listBox.BackColor = AppTheme.Colors.SurfaceWhite;
+        listBox.Dock = DockStyle.Fill;
+
+        var card = new RoundedPanel
+        {
+            Dock = dock,
+            CornerRadius = AppTheme.Radii.InputLarge,
+            BackColor = AppTheme.Colors.SurfaceWhite,
+            BorderColor = AppTheme.Colors.BorderInput,
+            BorderThickness = 1f,
+            Padding = new Padding(12, 8, 12, 8)
+        };
+        if (height > 0)
+        {
+            card.Height = height;
+        }
+        card.Controls.Add(listBox);
+        return card;
     }
 
     public static Label Text(string text, Font font, Color color, ContentAlignment align = ContentAlignment.MiddleLeft) => new()

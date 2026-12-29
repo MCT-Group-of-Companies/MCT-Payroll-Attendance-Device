@@ -24,7 +24,7 @@ public static class MctTableHelper
             RowSelectedFore = AppTheme.Colors.TextDark,
             EmptyHeader = true,
             EmptyText = "No data",
-            Font = AppTheme.Typography.CreateFont(9f, FontStyle.Regular)
+            Font = AppTheme.Typography.Body()
         };
 
         void FitRows()

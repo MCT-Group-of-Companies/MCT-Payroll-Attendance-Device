@@ -14,11 +14,10 @@ namespace MCT.PayrollAttendance.Forms.Modals;
 public sealed class CompanyEditorModal : BaseModalForm
 {
     private readonly Func<string, bool, Task<ServiceResult<CompanyDto>>>? _onSubmitAsync;
-    private readonly TextBox _txtName;
+    private readonly AppTextBox _txtName;
     private readonly CheckBox _chkActive;
     private readonly Panel _errorBanner;
     private readonly Label _lblErrorBanner;
-    private readonly Label _lblFieldError;
     private readonly AppButton _btnCancel;
     private readonly AppButton _btnPrimary;
     private readonly string _primaryText;
@@ -36,8 +35,9 @@ public sealed class CompanyEditorModal : BaseModalForm
         bool isEdit = existing is not null;
         _primaryText = isEdit ? "Save Changes" : "Create Company";
 
-        Size = new Size(490, isEdit ? 330 : 364);
+        Size = new Size(640, isEdit ? 324 : 360);
         MinimumSize = new Size(460, isEdit ? 310 : 340);
+        ApplyModalSize(ModalSize.Medium);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var header = BuildUnifiedHeader(isEdit ? "Edit Company" : "Create Company", asBadge: false);
@@ -82,7 +82,7 @@ public sealed class CompanyEditorModal : BaseModalForm
             Dock = DockStyle.Top,
             AutoSize = true,
             ColumnCount = 1,
-            RowCount = 5,
+            RowCount = 3,
             BackColor = AppTheme.Colors.SurfaceModal
         };
         stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
@@ -101,7 +101,7 @@ public sealed class CompanyEditorModal : BaseModalForm
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
-            MaximumSize = new Size(416, 0),
+            MaximumSize = new Size(568, 0),
             Font = AppTheme.Typography.CreateFont(9.2f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.ErrorText,
             UseCompatibleTextRendering = true,
@@ -109,34 +109,19 @@ public sealed class CompanyEditorModal : BaseModalForm
         };
         _errorBanner.Controls.Add(_lblErrorBanner);
 
-        var lblName = new Label
+        _txtName = new AppTextBox
         {
-            Text = "Company Name *",
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.TextDark,
-            AutoSize = true,
-            Margin = new Padding(0, 2, 0, 6)
-        };
-
-        _txtName = new TextBox
-        {
+            LabelText = "Company Name *",
+            PlaceholderText = "e.g. MCT Trading Corporation",
+            Text = existing?.CompanyName ?? string.Empty,
+            BoxFillColor = AppTheme.Colors.SurfaceWhite,
+            DefaultBorderColor = AppTheme.Colors.BorderInput,
+            CornerRadius = AppTheme.Radii.InputLarge,
             Dock = DockStyle.Top,
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
-            Text = existing?.CompanyName ?? string.Empty
+            Height = 76,
+            Margin = new Padding(0)
         };
         _txtName.TextChanged += (_, _) => ClearErrors();
-
-        _lblFieldError = new Label
-        {
-            AutoSize = true,
-            MaximumSize = new Size(430, 0),
-            Font = AppTheme.Typography.CreateFont(8.5f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.ErrorText,
-            Margin = new Padding(0, 4, 0, 0),
-            Visible = false,
-            UseCompatibleTextRendering = true,
-            UseMnemonic = false
-        };
 
         _chkActive = new CheckBox
         {
@@ -150,10 +135,8 @@ public sealed class CompanyEditorModal : BaseModalForm
         };
 
         stack.Controls.Add(_errorBanner, 0, 0);
-        stack.Controls.Add(lblName, 0, 1);
-        stack.Controls.Add(_txtName, 0, 2);
-        stack.Controls.Add(_lblFieldError, 0, 3);
-        stack.Controls.Add(_chkActive, 0, 4);
+        stack.Controls.Add(_txtName, 0, 1);
+        stack.Controls.Add(_chkActive, 0, 2);
 
         body.Controls.Add(stack);
 
@@ -241,8 +224,7 @@ public sealed class CompanyEditorModal : BaseModalForm
 
     private void ShowFieldError(string message)
     {
-        _lblFieldError.Text = message;
-        _lblFieldError.Visible = true;
+        _txtName.ErrorMessage = message;
     }
 
     private void ShowBannerError(string message)
@@ -253,8 +235,7 @@ public sealed class CompanyEditorModal : BaseModalForm
 
     private void ClearErrors()
     {
-        _lblFieldError.Visible = false;
-        _lblFieldError.Text = string.Empty;
+        _txtName.ErrorMessage = string.Empty;
         _errorBanner.Visible = false;
         _lblErrorBanner.Text = string.Empty;
     }

@@ -74,10 +74,10 @@ public sealed class UserAccountEditorModal : BaseModalForm
     private readonly bool _isEdit;
     private readonly string _primaryText;
     private readonly string _busyText;
-    private readonly TextBox _txtCode;
-    private readonly TextBox _txtName;
-    private readonly TextBox _txtEmail;
-    private readonly ComboBox _cboRole;
+    private readonly AppTextBox _txtCode;
+    private readonly AppTextBox _txtName;
+    private readonly AppTextBox _txtEmail;
+    private readonly FilterDropdown _cboRole;
     private readonly CheckedListBox _chkCompanies;
     private readonly CheckBox _chkActive;
     private readonly EmployeePayrollFieldsControl _payrollFields;
@@ -91,7 +91,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
     public string? EmployeeCodeValue => string.IsNullOrWhiteSpace(_txtCode.Text) ? null : _txtCode.Text.Trim();
     public string FullNameValue => _txtName.Text.Trim();
     public string EmailValue => _txtEmail.Text.Trim();
-    public string RoleValue => _cboRole.SelectedItem?.ToString() ?? AuthRepository.RoleSupervisor;
+    public string RoleValue => _cboRole.SelectedItem;
     public bool IsActiveValue => _chkActive.Checked;
     public ServiceResult<UserAccountDto>? LastResult { get; private set; }
     public UserAccountDto? SavedUser { get; private set; }
@@ -127,6 +127,7 @@ public sealed class UserAccountEditorModal : BaseModalForm
 
         Size = new Size(780, 920);
         MinimumSize = new Size(660, 680);
+        ApplyModalSize(ModalSize.Large);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var header = BuildUnifiedHeader(_isEdit ? "Edit User Account" : "Create User Account");
@@ -201,40 +202,22 @@ public sealed class UserAccountEditorModal : BaseModalForm
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
 
-        _txtCode = new TextBox
-        {
-            Dock = DockStyle.Fill,
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular),
-            PlaceholderText = _isEdit ? "e.g. ADM-001 / SUP-001" : "Leave blank to auto-generate",
-            Text = existing?.EmployeeCode ?? string.Empty
-        };
+        _txtCode = UiKit.Field(
+            _isEdit ? "Employee Code *" : "Employee Code (Optional)",
+            existing?.EmployeeCode ?? string.Empty,
+            _isEdit ? "e.g. ADM-001 / SUP-001" : "Leave blank to auto-generate");
         _txtCode.TextChanged += (_, _) => ClearError();
 
-        _txtName = new TextBox
-        {
-            Dock = DockStyle.Fill,
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular),
-            Text = existing?.FullName ?? string.Empty
-        };
+        _txtName = UiKit.Field("Full Name *", existing?.FullName ?? string.Empty, "e.g. Mika Gomez");
         _txtName.TextChanged += (_, _) => ClearError();
 
-        _txtEmail = new TextBox
-        {
-            Dock = DockStyle.Fill,
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular),
-            Text = existing?.Email ?? string.Empty
-        };
+        _txtEmail = UiKit.Field("Email Address *", existing?.Email ?? string.Empty, "e.g. user@company.com");
         _txtEmail.TextChanged += (_, _) => ClearError();
 
-        _cboRole = new ComboBox
-        {
-            Dock = DockStyle.Fill,
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular)
-        };
-        _cboRole.Items.AddRange([AuthRepository.RoleSupervisor, AuthRepository.RoleAdmin]);
-        _cboRole.SelectedItem = existing?.Role ?? AuthRepository.RoleSupervisor;
-        _cboRole.SelectedIndexChanged += (_, _) => ClearError();
+        _cboRole = UiKit.Dropdown(
+            [AuthRepository.RoleSupervisor, AuthRepository.RoleAdmin],
+            existing?.Role ?? AuthRepository.RoleSupervisor);
+        _cboRole.SelectedItemChanged += (_, _) => ClearError();
 
         _chkActive = new CheckBox
         {
@@ -251,10 +234,22 @@ public sealed class UserAccountEditorModal : BaseModalForm
         {
             Dock = DockStyle.Fill,
             CheckOnClick = true,
-            Height = 110,
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
-            BorderStyle = BorderStyle.FixedSingle
+            IntegralHeight = false,
+            BackColor = AppTheme.Colors.SurfaceWhite,
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
+            BorderStyle = BorderStyle.None
         };
+
+        var companiesCard = new RoundedPanel
+        {
+            Dock = DockStyle.Fill,
+            CornerRadius = AppTheme.Radii.InputLarge,
+            BackColor = AppTheme.Colors.SurfaceWhite,
+            BorderColor = AppTheme.Colors.BorderInput,
+            BorderThickness = 1f,
+            Padding = new Padding(12, 8, 12, 8)
+        };
+        companiesCard.Controls.Add(_chkCompanies);
         _chkCompanies.ItemCheck += (_, _) => ClearError();
 
         var existingSet = existing?.AssignedCompanies.Select(c => c.CompanyId).ToHashSet() ?? [];
@@ -263,22 +258,23 @@ public sealed class UserAccountEditorModal : BaseModalForm
             _chkCompanies.Items.Add(_companies[i].CompanyName, existingSet.Contains(_companies[i].CompanyId));
         }
 
-        grid.Controls.Add(MakeField(_isEdit ? "Employee Code *" : "Employee Code (Optional)", _txtCode), 0, 0);
-        grid.Controls.Add(MakeField("Role *", _cboRole), 1, 0);
-        grid.Controls.Add(MakeField("Full Name *", _txtName), 0, 1);
-        grid.Controls.Add(MakeField("Email Address *", _txtEmail), 1, 1);
+        grid.Controls.Add(_txtCode, 0, 0);
+        grid.Controls.Add(UiKit.Labeled("Role *", _cboRole), 1, 0);
+        grid.Controls.Add(_txtName, 0, 1);
+        grid.Controls.Add(_txtEmail, 1, 1);
 
         if (!_isEdit)
         {
             var notice = new Label
             {
                 Text = "A strong 72-hour temporary password will be generated and emailed to the user when the account is active.",
-                Font = AppTheme.Typography.CreateFont(9f, FontStyle.Regular),
+                Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
                 ForeColor = AppTheme.Colors.TextSecondary,
                 BackColor = AppTheme.Colors.SurfaceMuted,
                 Padding = new Padding(10, 8, 10, 8),
-                AutoSize = false,
-                Height = 46,
+                AutoSize = true,
+                MaximumSize = new Size(680, 0),
+                UseCompatibleTextRendering = true,
                 Dock = DockStyle.Fill,
                 Margin = new Padding(4, 4, 4, 6)
             };
@@ -291,9 +287,46 @@ public sealed class UserAccountEditorModal : BaseModalForm
             grid.Controls.Add(_chkActive, 0, 2);
         }
 
-        var companiesField = MakeField("Assigned Companies *", _chkCompanies);
-        grid.SetColumnSpan(companiesField, 2);
-        grid.Controls.Add(companiesField, 0, _isEdit ? 3 : 4);
+        var companiesPanel = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(4, 4, 4, 8),
+            Height = 186
+        };
+        var companiesHeader = new Panel { Dock = DockStyle.Top, Height = 24 };
+        var lblCompanies = new Label
+        {
+            Text = "Assigned Companies *",
+            Dock = DockStyle.Left,
+            AutoSize = true,
+            Font = AppTheme.Typography.Label(),
+            ForeColor = AppTheme.Colors.TextDark,
+            UseCompatibleTextRendering = true
+        };
+        var lblCompanyCount = new Label
+        {
+            Text = $"{existingSet.Count} of {_companies.Count} selected",
+            Dock = DockStyle.Right,
+            AutoSize = true,
+            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
+            ForeColor = AppTheme.Colors.TextSecondary,
+            UseCompatibleTextRendering = true
+        };
+        _chkCompanies.ItemCheck += (_, e) =>
+        {
+            BeginInvoke(() => lblCompanyCount.Text = $"{_chkCompanies.CheckedIndices.Count} of {_companies.Count} selected");
+        };
+        companiesHeader.Controls.Add(lblCompanyCount);
+        companiesHeader.Controls.Add(lblCompanies);
+        companiesPanel.Controls.Add(companiesCard);
+        companiesPanel.Controls.Add(companiesHeader);
+
+        grid.SetColumnSpan(companiesPanel, 2);
+        grid.Controls.Add(companiesPanel, 0, _isEdit ? 3 : 4);
+
+        var tip = new ToolTip { InitialDelay = 250 };
+        tip.SetToolTip(_cboRole, "ADMIN has full access across assigned companies; SUPERVISOR manages assigned companies only.");
+        tip.SetToolTip(_chkCompanies, "Select one or more companies this user can access.");
 
         _payrollFields = new EmployeePayrollFieldsControl { ShowsDeductionsNote = false };
         _payrollFields.FieldsChanged += (_, _) => ClearError();
@@ -495,22 +528,6 @@ public sealed class UserAccountEditorModal : BaseModalForm
         _errorBanner.Visible = false;
         _lblErrorBanner.Text = string.Empty;
     }
-
-    private static Panel MakeField(string label, Control input)
-    {
-        var panel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(4, 2, 4, 6), Height = input is CheckedListBox ? 142 : 62 };
-        var lbl = new Label
-        {
-            Text = label,
-            Dock = DockStyle.Top,
-            Height = 20,
-            Font = AppTheme.Typography.CreateFont(9f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.TextDark
-        };
-        panel.Controls.Add(input);
-        panel.Controls.Add(lbl);
-        return panel;
-    }
 }
 
 /// <summary>
@@ -575,6 +592,7 @@ public sealed class ReassignEmployeeCompanyModal : BaseModalForm
     {
         _companies = activeCompanies;
         Size = new Size(520, 410);
+        ApplyModalSize(ModalSize.Medium);
 
         var header = BuildUnifiedHeader("Reassign Employee Company");
 
@@ -591,10 +609,10 @@ public sealed class ReassignEmployeeCompanyModal : BaseModalForm
         var lblInfo = new Label
         {
             Text = $"{employeeName} ({employeeCode}) · Current: {currentCompaniesText}",
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             AutoSize = true,
-            MaximumSize = new Size(460, 0),
+            MaximumSize = new Size(580, 0),
             Margin = new Padding(0, 0, 0, 10)
         };
 
@@ -609,12 +627,10 @@ public sealed class ReassignEmployeeCompanyModal : BaseModalForm
 
         _chkCompanies = new CheckedListBox
         {
-            Dock = DockStyle.Top,
             CheckOnClick = true,
-            Height = 150,
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular),
-            BorderStyle = BorderStyle.FixedSingle
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular)
         };
+        var companiesCard = UiKit.RoundedListCard(_chkCompanies, DockStyle.Top, height: 156);
 
         for (int i = 0; i < _companies.Count; i++)
         {
@@ -637,7 +653,7 @@ public sealed class ReassignEmployeeCompanyModal : BaseModalForm
 
         body.Controls.Add(lblInfo, 0, 0);
         body.Controls.Add(lbl, 0, 1);
-        body.Controls.Add(_chkCompanies, 0, 2);
+        body.Controls.Add(companiesCard, 0, 2);
         body.Controls.Add(_chkKeepInactive, 0, 3);
 
         var footer = AdminModalLayoutHelper.BuildFooterBar(this, "Reassign Company", () =>

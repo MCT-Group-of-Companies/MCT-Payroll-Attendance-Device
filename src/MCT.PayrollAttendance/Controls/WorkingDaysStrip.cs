@@ -37,7 +37,7 @@ public class WorkingDaysStrip : Control
         set
         {
             _displayMode = value;
-            Size = _displayMode == WorkingDaysDisplayMode.CompactCircles ? new Size(266, 36) : new Size(540, 44);
+            UpdateDefaultSize();
             Invalidate();
         }
     }
@@ -52,6 +52,7 @@ public class WorkingDaysStrip : Control
             if (value is { Length: 7 })
             {
                 _workingDays = (bool[])value.Clone();
+                UpdateDefaultSize();
                 Invalidate();
             }
         }
@@ -60,7 +61,21 @@ public class WorkingDaysStrip : Control
     public void SetWorkingDays(bool sun, bool mon, bool tue, bool wed, bool thu, bool fri, bool sat)
     {
         _workingDays = [sun, mon, tue, wed, thu, fri, sat];
+        UpdateDefaultSize();
         Invalidate();
+    }
+
+    private void UpdateDefaultSize()
+    {
+        if (_displayMode == WorkingDaysDisplayMode.CompactCircles)
+        {
+            Size = new Size(266, 36);
+            return;
+        }
+
+        int activeCount = Math.Max(1, _workingDays.Count(d => d));
+        int desiredWidth = Math.Max(540, activeCount * 99 + (activeCount - 1) * 8);
+        Size = new Size(desiredWidth, 44);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -121,9 +136,17 @@ public class WorkingDaysStrip : Control
 
     private void PaintExpandedChips(Graphics g)
     {
-        const int chipWidth = 99;
+        int activeCount = _workingDays.Count(d => d);
+        if (activeCount == 0)
+        {
+            return;
+        }
+
+        const int maxChipWidth = 99;
         const int chipHeight = 42;
         const int gap = 8;
+        int availableWidth = Math.Max(1, Width);
+        int chipWidth = Math.Min(maxChipWidth, Math.Max(42, (availableWidth - gap * (activeCount - 1)) / activeCount));
         int x = 0;
 
         for (int i = 0; i < 7; i++)

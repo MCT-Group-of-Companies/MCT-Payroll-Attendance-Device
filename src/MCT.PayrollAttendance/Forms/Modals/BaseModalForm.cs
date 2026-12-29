@@ -6,6 +6,17 @@ using MCT.PayrollAttendance.Controls;
 
 namespace MCT.PayrollAttendance.Forms.Modals;
 
+/// <summary>Standard modal sizes so dialogs across the app feel uniform and stay easy to read.</summary>
+public enum ModalSize
+{
+    /// <summary>Confirmations and short prompts (520 x 340).</summary>
+    Small,
+    /// <summary>Short forms and status messages (640 x 560).</summary>
+    Medium,
+    /// <summary>Detail views and full forms, matching Employee Details (800 x 820).</summary>
+    Large
+}
+
 /// <summary>
 /// Unified borderless modal dialog providing a consistent header, body host, footer, blurred backdrop, Esc-to-close, and 1px border.
 /// </summary>
@@ -40,6 +51,25 @@ public class BaseModalForm : Form
             UpdateModalRegion();
             Invalidate(true);
         }
+    }
+
+    public static Size GetStandardSize(ModalSize size) => size switch
+    {
+        ModalSize.Small => new Size(520, 340),
+        ModalSize.Medium => new Size(640, 560),
+        _ => new Size(800, 820)
+    };
+
+    /// <summary>
+    /// Snaps the dialog to a standard width so dialogs line up across the app. Height follows the
+    /// dialog's own content (capped at the standard height unless the content needs more), so short
+    /// dialogs don't end up with large empty areas. Wide tables keep their larger width.
+    /// </summary>
+    protected void ApplyModalSize(ModalSize size)
+    {
+        Size standard = GetStandardSize(size);
+        Size = new Size(Math.Max(standard.Width, Width), Height);
+        MinimumSize = Size;
     }
 
     protected override void OnSizeChanged(EventArgs e)

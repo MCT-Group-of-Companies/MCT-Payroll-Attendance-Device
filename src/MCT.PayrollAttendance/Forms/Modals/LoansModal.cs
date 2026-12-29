@@ -1,4 +1,4 @@
-using MCT.PayrollAttendance.Configuration;
+﻿using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Pages;
 
@@ -13,6 +13,7 @@ public sealed class LoansModal : BaseModalForm
     public LoansModal()
     {
         Size = new Size(1080, 620);
+        ApplyModalSize(ModalSize.Large);
         var loans = new LoanListControl { BackColor = AppTheme.Colors.SurfaceModal };
         loans.Changed += (_, _) => HasChanges = true;
 
@@ -20,7 +21,6 @@ public sealed class LoansModal : BaseModalForm
         body.Controls.Add(loans);
         Controls.Add(body);
         Controls.Add(BuildUnifiedFooter(
-            UiKit.Button("Close", AppButtonVariant.SecondaryOutline, Close, 42),
             UiKit.Button("+ Add Loan or Bond", AppButtonVariant.PrimaryStandard, loans.AddAsync, 42)));
         Controls.Add(BuildUnifiedHeader("Loans, Advances, and Cash Bonds"));
     }

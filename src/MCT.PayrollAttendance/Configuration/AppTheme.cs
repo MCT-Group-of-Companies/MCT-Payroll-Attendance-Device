@@ -76,18 +76,18 @@ public static class AppTheme
         public const string FallbackFontFamily = "Segoe UI";
 
         private static readonly PrivateFontCollection FontCollection = new();
-        private static readonly FontFamily? AfacadFamily = LoadEmbeddedAfacad();
+        private static readonly FontFamily? AfacadFamily = LoadEmbeddedFont("Afacad.ttf");
 
         [DllImport("gdi32.dll")]
         private static extern IntPtr AddFontMemResourceEx(IntPtr pbFont, uint cbFont, IntPtr pdv, [In] ref uint pcFonts);
 
-        private static FontFamily? LoadEmbeddedAfacad()
+        private static FontFamily? LoadEmbeddedFont(string fileName)
         {
             try
             {
                 var asm = Assembly.GetExecutingAssembly();
                 string? resourceName = asm.GetManifestResourceNames()
-                    .FirstOrDefault(n => n.EndsWith("Afacad.ttf", StringComparison.OrdinalIgnoreCase));
+                    .FirstOrDefault(n => n.EndsWith(fileName, StringComparison.OrdinalIgnoreCase));
                 if (resourceName is null)
                 {
                     return null;
@@ -143,13 +143,15 @@ public static class AppTheme
         public static Font PageTitle() => CreateFont(32f, FontStyle.Bold);
         public static Font ClockDisplay() => CreateFont(26f, FontStyle.Bold);
         public static Font ModalTitle() => CreateFont(18f, FontStyle.Bold);
-        public static Font Heading() => CreateFont(14f, FontStyle.Bold);
-        public static Font SubHeading() => CreateFont(12f, FontStyle.Bold);
-        public static Font Body() => CreateFont(10.5f, FontStyle.Regular);
-        public static Font BodyMedium() => CreateFont(10.5f, FontStyle.Bold);
-        public static Font Label() => CreateFont(9f, FontStyle.Bold);
-        public static Font Overline() => CreateFont(8.5f, FontStyle.Bold);
-        public static Font Validation() => CreateFont(8f, FontStyle.Bold);
+        public static Font Heading() => CreateFont(15f, FontStyle.Bold);
+        public static Font SubHeading() => CreateFont(13f, FontStyle.Bold);
+        public static Font Body() => CreateFont(11.5f, FontStyle.Regular);
+        public static Font BodyMedium() => CreateFont(11.5f, FontStyle.Regular);
+        public static Font Button() => CreateFont(11f, FontStyle.Regular);
+        public static Font NavItem() => CreateFont(11f, FontStyle.Regular);
+        public static Font Label() => CreateFont(10f, FontStyle.Regular);
+        public static Font Overline() => CreateFont(9.5f, FontStyle.Bold);
+        public static Font Validation() => CreateFont(9f, FontStyle.Regular);
     }
 
     public static class Radii

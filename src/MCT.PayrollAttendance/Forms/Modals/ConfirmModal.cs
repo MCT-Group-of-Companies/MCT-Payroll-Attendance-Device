@@ -16,11 +16,14 @@ public class ConfirmModal : BaseModalForm
         bool isDestructive = false)
     {
         // Long messages, such as a list of people, get a wider and taller window, and scroll when even that is not enough.
-        Font messageFont = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular);
-        int width = message.Length > 260 ? 600 : 460;
-        int textHeight = TextRenderer.MeasureText(message, messageFont, new Size(width - 48 - 54 - 34, 0), TextFormatFlags.WordBreak).Height + 16;
-        Size = new Size(width, Math.Clamp(textHeight + 168, 268, 620));
+        Font messageFont = AppTheme.Typography.CreateFont(11f, FontStyle.Regular);
+        int width = message.Length > 260 ? 640 : 560;
+        int textMaxWidth = width - 56 - 56 - 16;
+        int rawTextHeight = TextRenderer.MeasureText(message, messageFont, new Size(textMaxWidth, 0), TextFormatFlags.WordBreak).Height;
+        int textHeight = rawTextHeight + 16;
+        Size = new Size(width, Math.Clamp(textHeight + 188, 256, 560));
         MinimumSize = new Size(420, 240);
+        ApplyModalSize(ModalSize.Small);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var header = BuildUnifiedHeader(title, asBadge: false);
@@ -60,20 +63,24 @@ public class ConfirmModal : BaseModalForm
         var body = new Panel
         {
             Dock = DockStyle.Fill,
+            AutoScroll = rawTextHeight > 260,
             BackColor = AppTheme.Colors.SurfaceModal,
-            Padding = new Padding(24, 18, 24, 12)
+            Padding = new Padding(28, 18, 28, 18)
         };
 
         var row = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 2,
             RowCount = 1,
-            BackColor = AppTheme.Colors.SurfaceModal
+            BackColor = AppTheme.Colors.SurfaceModal,
+            Margin = new Padding(0)
         };
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 54f));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 56f));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        row.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         Color accent = isDestructive ? AppTheme.Colors.ErrorBorder : AppTheme.Colors.PrimarySolid;
         string iconSvg = isDestructive
@@ -94,27 +101,47 @@ public class ConfirmModal : BaseModalForm
             ForeColor = accent,
             BorderWidth = 0f,
             Cursor = Cursors.Default,
-            Margin = new Padding(0, 4, 0, 0)
+            Anchor = rawTextHeight <= 260 ? AnchorStyles.Left : AnchorStyles.Top | AnchorStyles.Left,
+            Margin = rawTextHeight <= 260 ? new Padding(0) : new Padding(0, 2, 0, 0)
         };
 
         var lblMessage = new Label
         {
-            Dock = DockStyle.Top,
             Text = message,
-            Height = Math.Max(textHeight, 96),
+            AutoSize = true,
+            MaximumSize = new Size(textMaxWidth, 0),
             Font = messageFont,
             ForeColor = AppTheme.Colors.TextPrimary,
-            TextAlign = ContentAlignment.MiddleLeft,
             UseCompatibleTextRendering = true,
             UseMnemonic = false,
-            Padding = new Padding(8, 0, 0, 0)
+            Anchor = AnchorStyles.Left,
+            Padding = new Padding(4, 0, 0, 0),
+            Margin = new Padding(0)
         };
 
         row.Controls.Add(iconBadge, 0, 0);
-        var messageHost = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = AppTheme.Colors.SurfaceModal, Margin = new Padding(0) };
-        messageHost.Controls.Add(lblMessage);
-        row.Controls.Add(messageHost, 1, 0);
-        body.Controls.Add(row);
+        row.Controls.Add(lblMessage, 1, 0);
+        if (rawTextHeight <= 260)
+        {
+            var centerHost = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 3,
+                BackColor = AppTheme.Colors.SurfaceModal,
+                Margin = new Padding(0)
+            };
+            centerHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            centerHost.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+            centerHost.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            centerHost.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+            centerHost.Controls.Add(row, 0, 1);
+            body.Controls.Add(centerHost);
+        }
+        else
+        {
+            body.Controls.Add(row);
+        }
 
         Controls.Add(body);
         Controls.Add(footer);

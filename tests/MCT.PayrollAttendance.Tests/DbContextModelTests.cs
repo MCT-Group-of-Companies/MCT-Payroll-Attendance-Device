@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore.Migrations.Operations;
 using MCT.PayrollAttendance.Data;
 using MCT.PayrollAttendance.Data.Entities;
 using MCT.PayrollAttendance.Data.Repositories;
@@ -343,5 +345,62 @@ public class DbContextModelTests
         Assert.NotEmpty(migrations);
         Assert.Contains(migrations, m => m.EndsWith("_InitialCreate", StringComparison.Ordinal));
         Assert.False(db.Database.HasPendingModelChanges());
+    }
+
+    /// <summary>A migration made after a branch merge can repeat earlier ones, and then a new database cannot be built.</summary>
+    [Fact]
+    public void Migrations_NeverCreateWhatExists_OrDropWhatIsGone()
+    {
+        using var db = CreateDesignTimeContext();
+        var assembly = db.GetService<IMigrationsAssembly>();
+        var existing = new HashSet<string>();
+        var problems = new List<string>();
+        foreach (var (id, type) in assembly.Migrations.OrderBy(m => m.Key, StringComparer.Ordinal))
+        {
+            void Create(string item)
+            {
+                if (!existing.Add(item))
+                {
+                    problems.Add($"{id} creates {item} again");
+                }
+            }
+            void Drop(string item)
+            {
+                if (!existing.Remove(item))
+                {
+                    problems.Add($"{id} drops {item}, which is not there");
+                }
+            }
+
+            foreach (MigrationOperation operation in assembly.CreateMigration(type, db.Database.ProviderName!).UpOperations)
+            {
+                switch (operation)
+                {
+                    case CreateTableOperation table:
+                        Create($"table {table.Name}");
+                        table.Columns.ForEach(c => Create($"column {table.Name}.{c.Name}"));
+                        break;
+                    case DropTableOperation table:
+                        Drop($"table {table.Name}");
+                        existing.RemoveWhere(i => i.StartsWith($"column {table.Name}.", StringComparison.Ordinal));
+                        break;
+                    case AddColumnOperation column:
+                        Create($"column {column.Table}.{column.Name}");
+                        break;
+                    case DropColumnOperation column:
+                        Drop($"column {column.Table}.{column.Name}");
+                        break;
+                    case CreateIndexOperation index:
+                        Create($"index {index.Name}");
+                        break;
+                    case DropIndexOperation index:
+                        Drop($"index {index.Name}");
+                        break;
+                }
+            }
+        }
+
+        Assert.NotEmpty(existing);
+        Assert.Empty(problems);
     }
 }

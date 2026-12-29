@@ -10,7 +10,9 @@ BEGIN READ ONLY;
 SELECT c.company_name, e.employee_code, e.employee_name, e.status, s.basic_salary AS will_be_paid_per_day
 FROM employee_salaries s
 JOIN employees e ON e.employee_id = s.employee_id
-LEFT JOIN companies c ON c.company_id = e.company_id
+-- Older databases keep one company on the employee, newer ones a list.
+LEFT JOIN companies c ON c.company_id = CASE WHEN to_jsonb(e) ? 'company_id' THEN (to_jsonb(e) ->> 'company_id')::bigint
+    ELSE (SELECT min(ec.company_id) FROM employee_companies ec WHERE ec.employee_id = e.employee_id) END
 WHERE s.salary_type = 'MONTHLY'
 ORDER BY s.basic_salary DESC, c.company_name, e.employee_name;
 
@@ -72,7 +74,8 @@ FROM payroll_item_rules r
 JOIN companies c ON c.company_id = r.company_id
 JOIN payroll_item_types t ON t.item_type_id = r.item_type_id
 LEFT JOIN (employees e LEFT JOIN employee_salaries s ON s.employee_id = e.employee_id)
-       ON e.company_id = r.company_id AND e.role = 'EMPLOYEE' AND COALESCE(s.salary_type, 'MONTHLY') = r.eligibility
+       ON e.role = 'EMPLOYEE' AND (CASE WHEN to_jsonb(e) ? 'company_id' THEN (to_jsonb(e) ->> 'company_id')::bigint = r.company_id
+           ELSE EXISTS (SELECT 1 FROM employee_companies ec WHERE ec.employee_id = e.employee_id AND ec.company_id = r.company_id) END) AND COALESCE(s.salary_type, 'MONTHLY') = r.eligibility
 WHERE r.eligibility IN ('MONTHLY','DAILY')
 GROUP BY c.company_name, t.item_name, r.eligibility, r.effective_from, r.rule_id
 ORDER BY 1, 2, r.effective_from;

@@ -416,4 +416,152 @@ public sealed class PayslipManagementTests : PayrollTestBase
         Ok(await _employees.DeleteAsync(w.Admin, w.EmployeeB));
         Ok(await _companies.DeleteAsync(w.Admin, w.CompanyB));
     }
+
+    // ---- Breakdown ----
+
+    [Fact]
+    public async Task Breakdown_ShowsEveryKindOfDeduction_OnScreenAndInBothFiles_ButNotTheEmployerShare()
+    {
+        World w = await SeedAsync();
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, CutoffStart, 3);
+        Ok(await _config.SaveItemAsync(w.SupA, w.CompanyA, new SaveItemRequest(
+            null, "Uniform", false, "EVERY_PERIOD", "FIXED", 150m, "ALL", true, null, [])));
+        Ok(await _config.SaveContributionAsync(w.SupA, w.CompanyA, new SaveContributionRequest(
+            null, "HMO", "ALL", false, [], "EVERY_PERIOD", new ContributionRateInput(0m, "FIXED", 300m, 500m))));
+        foreach ((string code, string name, decimal amount) in new[]
+        {
+            (PayrollItemCodes.Loan, "Salary loan", 400m), (PayrollItemCodes.CashAdvance, "Holiday advance", 300m), (PayrollItemCodes.OtherDeduction, "Broken phone", 100m)
+        })
+        {
+            Ok(await _loans.CreateAsync(w.SupA, w.CompanyA, new CreateLoanRequest(w.EmployeeA, code, name, 1000m, amount, false)));
+        }
+        Ok(await _deductions.SaveAsync(w.SupA, w.CompanyA, w.EmployeeA, (await _deductions.GetAsync(w.SupA, w.CompanyA, w.EmployeeA)).Data!
+            .Select(s => s.Type == DeductionTypes.Tax
+                ? new DeductionSettingInput(s.Type, DeductionModes.Custom, 200m, s.UpdatedAt)
+                : new DeductionSettingInput(s.Type, s.Mode, s.CustomAmount, s.UpdatedAt)).ToList()));
+        Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
+
+        long id = Assert.Single(await SlipsAsync(w.SupA, w.CompanyA)).DetailId;
+        Payslip slip = (await _payslips.GetAsync(w.SupA, w.CompanyA, id)).Data!;
+        Dictionary<string, decimal> deductions = slip.Pay.Lines.Where(l => l.Kind == PayLineKind.Deduction).ToDictionary(l => l.Label, l => l.Amount);
+        Assert.Equal(new Dictionary<string, decimal>
+        {
+            ["SSS"] = 550m, ["PhilHealth"] = 275m, ["Pag-IBIG"] = 100m, ["HMO"] = 150m, ["Withholding Tax"] = 100m, ["Uniform"] = 150m,
+            ["Salary loan"] = 400m, ["Holiday advance"] = 300m, ["Broken phone"] = 100m
+        }, deductions);
+        Assert.Equal((3000m, 2125m, 875m), (slip.Pay.GrossPay, slip.Pay.TotalDeductions, slip.Pay.NetPay));
+        Assert.Equal(1100m + 275m + 100m + 250m, slip.Pay.EmployerContributions);
+
+        string pdf = Assert.Single(await PdfTextsAsync(slip));
+        string csv = PayslipDocumentService.BuildPayslipCsv(slip);
+        Assert.All(deductions, d =>
+        {
+            Assert.Contains(d.Key, pdf);
+            Assert.Contains($"\"{d.Key}\",-{d.Value:0.00}", csv);
+        });
+        Assert.All(new[] { "₱3,000.00", "₱2,125.00", "₱875.00" }, total => Assert.Contains(total, pdf));
+        Assert.All(new[] { pdf, csv }, text => Assert.DoesNotContain("employer", text, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Approval_GivesEveryEmployeeOnePayslip_InNameOrder()
+    {
+        World w = await SeedAsync();
+        long aaron = (await _employees.CreateAsync(w.Admin, new CreateEmployeeRequest(w.CompanyA, "EMP-Z", "aaron", null, 1000m))).Data!.EmployeeId;
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, CutoffStart, 3);
+        await AddDaysAsync(w.CompanyA, aaron, CutoffStart, 2);
+        Assert.Empty((await _payslips.SearchAsync(w.SupA, w.CompanyA)).Data!.Page.Items);
+        Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
+
+        string[] expected = ["PS-2026-12B-EMP-Z", "PS-2026-12B-EMP-A"];
+        Assert.Equal(expected, (await SlipsAsync(w.SupA, w.CompanyA)).Select(s => s.Id));
+        Assert.Equal(expected, (await _payslips.SearchAsync(w.SupA, w.CompanyA)).Data!.Page.Items.Select(r => r.Id));
+    }
+
+    // ---- Refused and failed output ----
+
+    [Fact]
+    public async Task Batch_RefusesNothingSelectedAndMixedCutoffs_AndCountsARepeatedPayslipOnce()
+    {
+        World w = await SeedAsync();
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, new DateOnly(2026, 12, 1), 3);
+        Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, new DateOnly(2026, 12, 1)));
+        await ApproveCurrentCutoffAsync(w.SupA, w.CompanyA, w.EmployeeA);
+        Payslip second = Assert.Single(await SlipsAsync(w.SupA, w.CompanyA));
+        Payslip first = Assert.Single(Payslip.AllOf((await _runs.GetAsync(w.SupA, w.CompanyA, new DateOnly(2026, 12, 1))).Data));
+
+        var none = await _payslips.BeginOutputAsync(w.SupA, w.CompanyA, [], null, PayslipOutputKind.Print, PayslipFormats.Printer);
+        var mixed = await BeginAsync(w.SupA, w.CompanyA, second, first);
+        Assert.Equal((ServiceErrorCode.ValidationError, ServiceErrorCode.ValidationError), (none.ErrorCode, mixed.ErrorCode));
+        Assert.Contains("one cutoff only", mixed.Message);
+        Assert.Empty(await AuditsAsync());
+
+        Assert.Single((await BeginAsync(w.SupA, w.CompanyA, second, second)).Data!.Slips);
+        Assert.Contains("\"count\":1", Assert.Single(await AuditsAsync()).NewValues);
+    }
+
+    [Fact]
+    public async Task CancelledPrint_IsRecorded_AndOnlyADownloadOrPrintCanBeMarkedFailed()
+    {
+        World w = await SeedAsync();
+        await ApproveCurrentCutoffAsync(w.SupA, w.CompanyA, w.EmployeeA);
+        List<Payslip> slips = await SlipsAsync(w.SupA, w.CompanyA);
+        var cancelled = await PayslipDocumentService.ProduceAsync(_payslips, w.SupA, w.CompanyA, slips,
+            PayslipOutputKind.Print, PayslipFormats.Printer, _ => throw new OperationCanceledException());
+        Assert.Equal("The print job was cancelled.", cancelled.Message);
+        List<AuditLogEntity> audits = await AuditsAsync();
+        Assert.Equal(["PRINT_PAYSLIP", "PRINT_PAYSLIP_FAILED"], audits.Select(a => a.Action));
+
+        // A failure entry cannot itself fail.
+        Assert.Equal(ServiceErrorCode.NotFound, (await _payslips.RecordOutputFailedAsync(w.SupA, w.CompanyA, audits[1].AuditId, "x")).ErrorCode);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SaveThatStopsHalfway_LeavesNoPartialFile_AndKeepsTheOldOne(bool exists)
+    {
+        string path = PathOf("payslip.pdf");
+        if (exists)
+        {
+            File.WriteAllText(path, "old");
+        }
+        Assert.Throws<IOException>(() => PayslipDocumentService.WriteFile(path, stream =>
+        {
+            stream.Write([1, 2, 3]);
+            throw new IOException("disk full");
+        }));
+
+        Assert.Equal(exists ? [path] : [], Directory.GetFiles(_folder));
+        if (exists)
+        {
+            Assert.Equal("old", File.ReadAllText(path));
+        }
+    }
+
+    [Fact]
+    public async Task SummaryCsv_HasOneLinePerPayslip_AndIsSafeToOpenInExcel()
+    {
+        string path = PathOf("summary.csv");
+        await PayslipDocumentService.SaveTextAsync(PayslipDocumentService.BuildSummaryCsv([Slip(name: "Peña, \"Jun\""), Slip(name: "=1+1")]), path);
+
+        // Excel needs these three bytes to read accents.
+        Assert.Equal([0xEF, 0xBB, 0xBF], (await File.ReadAllBytesAsync(path)).Take(3));
+        string[] lines = await File.ReadAllLinesAsync(path);
+        Assert.Equal(3, lines.Length);
+        Assert.StartsWith("\"PS-2026-12B-EMP-1\",\"EMP-1\",\"Peña, \"\"Jun\"\"\",\"MCT Hotel\"", lines[1]);
+        Assert.EndsWith(",15000.00,15000.00,0.00,15000.00,\"Released\"", lines[1]);
+        Assert.Contains("\"'=1+1\"", lines[2]); // read as text, not as a formula
+    }
+
+    [Theory]
+    [InlineData(0, 0, 1, 1)]
+    [InlineData(-3, 500, 1, 31)]
+    [InlineData(5, 10, 5, 0)] // past the last page
+    public async Task HistoryPages_StayWithinTheirLimits(int page, int size, int shownPage, int rows)
+    {
+        World w = await SeedHistoryAsync();
+        PagedResult<PayslipRow> found = (await _payslips.SearchAsync(w.SupA, w.CompanyA, page: page, pageSize: size)).Data!.Page;
+        Assert.Equal((shownPage, rows, 31), (found.Page, found.Items.Count, found.TotalCount));
+    }
 }

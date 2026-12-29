@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MCT.PayrollAttendance.Data.Entities;
+using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Attendance;
 using MCT.PayrollAttendance.Services.Employees;
@@ -537,5 +538,243 @@ public sealed class EmployeeDeductionTests : PayrollTestBase
         Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart, true));
         await using var check = NewDb();
         Assert.Contains("UNCOLLECTED_TAX", (await check.AuditLogs.OrderByDescending(a => a.AuditId).FirstAsync(a => a.Action == "APPROVE")).NewValues);
+    }
+
+    // ---- Rates, tax table, and schedules ----
+
+    [Theory]
+    [InlineData(0, 0, 0)]              // no salary
+    [InlineData(4999.99, 0, 0)]        // below the first row
+    [InlineData(5000, 250, 500)]       // a row starts at its own salary
+    [InlineData(21999.99, 250, 500)]
+    [InlineData(22000, 1100, 2200)]    // 5% and 10%
+    [InlineData(22000.10, 1100.01, 2200.01)] // 1,100.005 rounds up
+    public void ContributionRow_IsTheHighestOneTheSalaryReaches(decimal salary, decimal employee, decimal employer)
+    {
+        ContributionRateEntity[] rates =
+        [
+            new() { ContributionType = "SSS", RateType = "PERCENT", SalaryFrom = 22000m, EmployeeShare = 0.05m, EmployerShare = 0.10m },
+            new() { ContributionType = "SSS", RateType = "FIXED", SalaryFrom = 5000m, EmployeeShare = 250m, EmployerShare = 500m },
+            new() { ContributionType = "PAGIBIG", RateType = "FIXED", SalaryFrom = 0m, EmployeeShare = 9999m, EmployerShare = 9999m }
+        ];
+        Assert.Equal((employee, employer), PayrollCalculator.MonthlyContribution(DeductionTypes.Sss, salary, rates));
+    }
+
+    [Fact]
+    public void CompanyRate_SplitsBothSharesSoTheMonthIsExact()
+    {
+        // 1,000.37 a day is 22,008.14 a month, which gives shares with an odd centavo.
+        PayrollResult a = PayrollCalculator.Compute(Employee(1000.37m), [Day(1)], Rules() with { Period = FirstHalf });
+        PayrollResult b = PayrollCalculator.Compute(Employee(1000.37m), [Day(16)], Rules());
+        decimal Month(string code) => a.Lines.Concat(b.Lines).Where(l => l.Code == code).Sum(l => l.Amount);
+
+        Assert.Equal((550.21m, 550.20m), (a.Sss, b.Sss));
+        Assert.Equal((1100.41m, 2200.81m), (Month(PayrollItemCodes.SssEmployee), Month(PayrollItemCodes.SssEmployer)));
+        Assert.Equal((550.20m, 550.20m), (Month(PayrollItemCodes.PhilHealthEmployee), Month(PayrollItemCodes.PhilHealthEmployer)));
+        Assert.Equal((200m, 200m), (Month(PayrollItemCodes.PagIbigEmployee), Month(PayrollItemCodes.PagIbigEmployer)));
+    }
+
+    [Theory]
+    [InlineData(PayrollItemCodes.SssEmployee, PayrollItemCodes.SssEmployer, 1100, 2200)]
+    [InlineData(PayrollItemCodes.PhilHealthEmployee, PayrollItemCodes.PhilHealthEmployer, 550, 550)]
+    [InlineData(PayrollItemCodes.PagIbigEmployee, PayrollItemCodes.PagIbigEmployer, 200, 200)]
+    public void ContributionOnTheSecondCutoff_TakesTheWholeMonthThere_AndNothingInTheFirst(
+        string code, string employerCode, decimal employee, decimal employer)
+    {
+        PayrollRules second = Rules() with { ContributionFrequencies = new Dictionary<string, string> { [code] = "SECOND_CUTOFF" } };
+        PayrollResult a = PayrollCalculator.Compute(Employee(1000m), [Day(1)], second with { Period = FirstHalf });
+        PayrollResult b = PayrollCalculator.Compute(Employee(1000m), [Day(16)], second);
+
+        Assert.DoesNotContain(a.Lines, l => l.Code == code || l.Code == employerCode);
+        Assert.Equal((employee, employer), (b.Lines.Single(l => l.Code == code).Amount, b.Lines.Single(l => l.Code == employerCode).Amount));
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(10416.99, 0)]
+    [InlineData(10417, 0)]
+    [InlineData(10417.10, 0.02)] // 0.015 rounds up
+    [InlineData(16666.99, 937.50)]
+    [InlineData(16667, 937.50)]
+    [InlineData(20000, 1604.10)] // 937.50 + 20% of 3,333
+    public void TaxTable_UsesTheRowTheTaxablePayReaches(decimal taxable, decimal expected) =>
+        Assert.Equal(expected, PayrollCalculator.ComputeTax(taxable, Brackets()));
+
+    [Fact]
+    public void CustomTaxOnTheSecondCutoff_IsTheWholeAmountOnce()
+    {
+        PayrollRules rules = Rules() with
+        {
+            ContributionFrequencies = new Dictionary<string, string> { [PayrollItemCodes.Tax] = "SECOND_CUTOFF" },
+            DeductionSettings = Settings((DeductionTypes.Tax, new(Custom, 900m)))
+        };
+        Assert.Equal(0m, PayrollCalculator.Compute(Employee(1000m), [Day(1)], rules with { Period = FirstHalf }).Tax);
+        Assert.Equal(900m, PayrollCalculator.Compute(Employee(1000m), [Day(16)], rules).Tax);
+    }
+
+    [Fact]
+    public void ContributionsAbovePay_LeaveNothingToTax()
+    {
+        PayrollResult pay = PayrollCalculator.Compute(Employee(1000m), [Day(16, worked: 0.5m)], Rules());
+        Assert.Equal((0m, 0m, 500m - 925m), (pay.TaxableIncome, pay.Tax, pay.NetPay));
+    }
+
+    // ---- Company deductions ----
+
+    [Fact]
+    public void PercentDeduction_FollowsBasicPay_AndIsTakenAfterTax()
+    {
+        CompanyItemRule meals = new("C1", "Meals", false, "EVERY_PERIOD", "PERCENT_BASIC", 0.02m, "ALL", true, new HashSet<long>());
+        // The overtime shows that only basic pay counts.
+        AttendanceRecord[] days = [Day(16), Day(17, overtime: 120), Day(18, worked: 0.5m)];
+        PayrollResult without = PayrollCalculator.Compute(Employee(1000m), days, Rules());
+        PayrollResult with = PayrollCalculator.Compute(Employee(1000m), days, Rules(meals));
+
+        Assert.Equal((50m, without.NetPay - 50m), (with.CompanyDeductions, with.NetPay));
+        Assert.Equal((without.TaxableIncome, without.Tax), (with.TaxableIncome, with.Tax));
+    }
+
+    [Theory]
+    [InlineData("EVERY_PERIOD", "ALL", 0, 150, 150)]
+    [InlineData("FIRST_CUTOFF", "ALL", 0, 150, 0)]
+    [InlineData("SECOND_CUTOFF", "ALL", 0, 0, 150)]
+    [InlineData("EVERY_PERIOD", "SELECTED", 1, 150, 150)]
+    [InlineData("EVERY_PERIOD", "SELECTED", 2, 0, 0)] // someone else was chosen
+    public void FixedDeduction_IsTakenOnlyOnItsScheduleAndFromTheChosenPeople(
+        string frequency, string eligibility, long chosen, decimal first, decimal second)
+    {
+        PayrollRules rules = Rules(new CompanyItemRule("C1", "Uniform", false, frequency, "FIXED", 150m, eligibility, true, new HashSet<long> { chosen }));
+        Assert.Equal((first, second), (
+            PayrollCalculator.Compute(Employee(1000m), [Day(1)], rules with { Period = FirstHalf }).CompanyDeductions,
+            PayrollCalculator.Compute(Employee(1000m), [Day(16)], rules).CompanyDeductions));
+    }
+
+    // ---- Loans, cash advances, and other deductions ----
+
+    private async Task<LoanDto> AddLoanAsync(World w, string code, string description, decimal total, decimal installment, bool nextCutoff = false)
+    {
+        Ok(await _loans.CreateAsync(w.SupA, w.CompanyA, new CreateLoanRequest(w.EmployeeA, code, description, total, installment, nextCutoff)));
+        return (await _loans.ListAsync(w.SupA, w.CompanyA)).Data![0];
+    }
+
+    private async Task<PayrollResult> PayAsync(World w, DateOnly? start = null) =>
+        Assert.Single((await SheetAsync(w.SupA, w.CompanyA, start)).Rows).Pay;
+
+    [Theory]
+    [InlineData(PayrollItemCodes.Loan)]
+    [InlineData(PayrollItemCodes.CashAdvance)]
+    [InlineData(PayrollItemCodes.OtherDeduction)]
+    public async Task EachKind_IsCollectedUnderItsOwnTotalAndName_AndDoesNotLowerTax(string code)
+    {
+        World w = await SeedAsync();
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, CutoffStart, 3);
+        PayrollResult before = await PayAsync(w);
+        LoanDto added = await AddLoanAsync(w, code, "  Broken phone ", 500m, 200m);
+        Assert.Equal(("Broken phone", 500m, 200m, CutoffStart, "ACTIVE", code),
+            (added.Description, added.Balance, added.Installment, added.StartsOn, added.Status, added.ItemCode));
+
+        PayrollResult pay = await PayAsync(w);
+        decimal Expected(string kind) => kind == code ? 200m : 0m;
+        Assert.Equal((Expected(PayrollItemCodes.Loan), Expected(PayrollItemCodes.CashAdvance), Expected(PayrollItemCodes.OtherDeduction)),
+            (pay.Loans, pay.CashAdvances, pay.OtherLoans));
+        Assert.Equal("Broken phone", pay.Lines.Single(l => l.DeductionId == added.DeductionId).Label);
+        Assert.Equal((before.TaxableIncome, before.NetPay - 200m), (pay.TaxableIncome, pay.NetPay));
+
+        await FillRemainingCutoffDaysAbsentAsync(w.CompanyA, w.EmployeeA, CutoffStart);
+        Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
+        Ok(await _runs.ReleaseAsync(w.SupA, w.CompanyA, CutoffStart));
+        LoanDto left = Assert.Single((await _loans.ListAsync(w.SupA, w.CompanyA)).Data!);
+        Assert.Equal((300m, 200m, "ACTIVE"), (left.Balance, left.Held, left.Status));
+    }
+
+    [Fact]
+    public async Task PausedLoan_IsSkippedUntilResumed_AndCancelledOneCannotComeBack()
+    {
+        World w = await SeedAsync();
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, CutoffStart, 3);
+        await AddLoanAsync(w, PayrollItemCodes.CashAdvance, "Advance", 300m, 300m);
+        long id = (await AddLoanAsync(w, PayrollItemCodes.Loan, "Salary loan", 1000m, 400m)).DeductionId;
+
+        Ok(await _loans.SetStatusAsync(w.SupA, w.CompanyA, id, "SUSPENDED"));
+        PayrollResult paused = await PayAsync(w);
+        Assert.Equal((0m, 300m), (paused.Loans, paused.CashAdvances));
+        Ok(await _loans.SetStatusAsync(w.SupA, w.CompanyA, id, "ACTIVE"));
+        Assert.Equal(400m, (await PayAsync(w)).Loans);
+
+        Assert.Equal(ServiceErrorCode.ValidationError, (await _loans.SetStatusAsync(w.SupA, w.CompanyA, id, "PAID")).ErrorCode);
+        Ok(await _loans.SetStatusAsync(w.SupA, w.CompanyA, id, "CANCELLED"));
+        Assert.Equal(0m, (await PayAsync(w)).Loans);
+        Assert.Equal(ServiceErrorCode.ValidationError, (await _loans.SetStatusAsync(w.SupA, w.CompanyA, id, "ACTIVE")).ErrorCode);
+
+        await using var db = NewDb();
+        var audits = await db.AuditLogs.Where(a => a.TableName == "employee_deductions" && a.RecordId == id).OrderBy(a => a.AuditId).ToListAsync();
+        Assert.Equal(["CREATE", "UPDATE", "UPDATE", "UPDATE"], audits.Select(a => a.Action));
+        Assert.Contains("ACTIVE", audits[^1].OldValues);
+        Assert.Contains("CANCELLED", audits[^1].NewValues);
+    }
+
+    [Fact]
+    public async Task LoanStartingNextCutoff_LeavesThisOneAlone_AndCannotStartInAnApprovedOne()
+    {
+        World w = await SeedAsync();
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, CutoffStart, 3);
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, NextMonth, 3);
+        Assert.Equal(NextMonth, (await AddLoanAsync(w, PayrollItemCodes.Loan, "Salary loan", 1000m, 400m, nextCutoff: true)).StartsOn);
+        Assert.Equal(0m, (await PayAsync(w)).Loans);
+
+        Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
+        var late = await _loans.CreateAsync(w.SupA, w.CompanyA, new CreateLoanRequest(w.EmployeeA, PayrollItemCodes.Loan, "Late", 100m, 100m, false));
+        Assert.Equal(ServiceErrorCode.ValidationError, late.ErrorCode);
+        Assert.Contains("Start with the next cutoff", late.Message);
+
+        _clock.Now = new DateTimeOffset(2027, 1, 5, 4, 0, 0, TimeSpan.Zero);
+        string token = await LoginAsync("a@mct.local");
+        Assert.Equal(400m, Assert.Single((await SheetAsync(token, w.CompanyA)).Rows).Pay.Loans);
+    }
+
+    [Theory]
+    [InlineData(PayrollItemCodes.SssEmployee, 1000, 400, 5)] // not something collected over time
+    [InlineData(PayrollItemCodes.Loan, 0, 400, 5)]
+    [InlineData(PayrollItemCodes.CashAdvance, -1, -1, 5)]
+    [InlineData(PayrollItemCodes.CashAdvance, 1000, 0, 5)]
+    [InlineData(PayrollItemCodes.CashAdvance, 1000, 1000.01, 5)]
+    [InlineData(PayrollItemCodes.OtherDeduction, 10_000_000.01, 400, 5)]
+    [InlineData(PayrollItemCodes.OtherDeduction, 1000, 400, 251)]
+    public async Task InvalidLoan_IsRefusedAndNothingIsSaved(string code, decimal total, decimal installment, int descriptionLength)
+    {
+        World w = await SeedAsync();
+        var result = await _loans.CreateAsync(w.SupA, w.CompanyA,
+            new CreateLoanRequest(w.EmployeeA, code, new string('d', descriptionLength), total, installment, false));
+        Assert.Equal(ServiceErrorCode.ValidationError, result.ErrorCode);
+        Assert.Empty((await _loans.ListAsync(w.SupA, w.CompanyA)).Data!);
+    }
+
+    [Fact]
+    public async Task OnlyTheCompanysSupervisor_CanAddOrChangeLoans()
+    {
+        World w = await SeedAsync();
+        LoanDto loan = await AddLoanAsync(w, PayrollItemCodes.Loan, "Salary loan", 1000m, 400m);
+        foreach (string? token in new[] { w.Admin, w.SupB })
+        {
+            Assert.Equal(ServiceErrorCode.Forbidden, (await _loans.CreateAsync(
+                token, w.CompanyA, new CreateLoanRequest(w.EmployeeA, PayrollItemCodes.Loan, "x", 1m, 1m, false))).ErrorCode);
+            Assert.Equal(ServiceErrorCode.Forbidden, (await _loans.SetStatusAsync(token, w.CompanyA, loan.DeductionId, "CANCELLED")).ErrorCode);
+        }
+        Assert.False((await _loans.SetStatusAsync("not-a-session", w.CompanyA, loan.DeductionId, "CANCELLED")).IsSuccess);
+        Assert.Equal(loan, Assert.Single((await _loans.ListAsync(w.SupA, w.CompanyA)).Data!));
+    }
+
+    [Fact]
+    public async Task DeductionsAbovePay_StopApprovalUntilTheLoanIsPaused()
+    {
+        World w = await SeedAsync();
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, CutoffStart, 1);
+        long id = (await AddLoanAsync(w, PayrollItemCodes.Loan, "Salary loan", 1000m, 400m)).DeductionId;
+        Assert.Contains("₱325.00 more than pay", Assert.Single((await SheetAsync(w.SupA, w.CompanyA)).Rows).Problem); // 1,000 - 925 - 400
+        Assert.Equal(ServiceErrorCode.ValidationError, (await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart)).ErrorCode);
+
+        Ok(await _loans.SetStatusAsync(w.SupA, w.CompanyA, id, "SUSPENDED"));
+        Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
+        Assert.Equal(75m, (await PayAsync(w)).NetPay);
     }
 }

@@ -24,6 +24,13 @@ CREATE OR REPLACE FUNCTION pg_temp.v10_setting(for_company BIGINT, setting TEXT,
         LIMIT 1), fallback)
 $$ LANGUAGE sql STABLE;
 
+-- The company whose shift and audit entries an employee gets. Older databases keep one company on the employee. Newer ones keep
+-- a list of companies, and the first one is used. Reading the row as JSON works whether or not the old column is still there.
+CREATE OR REPLACE FUNCTION pg_temp.v10_company(e employees) RETURNS BIGINT AS $$
+    SELECT CASE WHEN to_jsonb(e) ? 'company_id' THEN (to_jsonb(e) ->> 'company_id')::bigint
+                ELSE (SELECT min(ec.company_id) FROM employee_companies ec WHERE ec.employee_id = e.employee_id) END
+$$ LANGUAGE sql STABLE;
+
 -- 1. Shifts.
 CREATE TABLE IF NOT EXISTS shifts (
     shift_id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -97,16 +104,28 @@ ALTER TABLE employees ADD COLUMN IF NOT EXISTS shift_id BIGINT;
 UPDATE employees e
 SET shift_id = s.shift_id
 FROM shifts s
-WHERE s.company_id = e.company_id AND s.is_default AND e.role = 'EMPLOYEE' AND e.shift_id IS NULL;
+WHERE s.company_id = pg_temp.v10_company(e) AND s.is_default AND e.role = 'EMPLOYEE' AND e.shift_id IS NULL;
 
 DO $$
+DECLARE
+    has_company BOOLEAN := EXISTS (SELECT 1 FROM information_schema.columns
+                                   WHERE table_schema = current_schema() AND table_name = 'employees' AND column_name = 'company_id');
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_employees_shift' AND conrelid = 'employees'::regclass) THEN
-        ALTER TABLE employees ADD CONSTRAINT fk_employees_shift
-            FOREIGN KEY (company_id, shift_id) REFERENCES shifts (company_id, shift_id);
+        IF has_company THEN
+            ALTER TABLE employees ADD CONSTRAINT fk_employees_shift
+                FOREIGN KEY (company_id, shift_id) REFERENCES shifts (company_id, shift_id);
+        ELSE
+            ALTER TABLE employees ADD CONSTRAINT fk_employees_shift
+                FOREIGN KEY (shift_id) REFERENCES shifts (shift_id) ON DELETE SET NULL;
+        END IF;
+    END IF;
+    IF has_company THEN
+        CREATE INDEX IF NOT EXISTS ix_employees_company_shift ON employees (company_id, shift_id);
+    ELSE
+        CREATE INDEX IF NOT EXISTS ix_employees_shift ON employees (shift_id);
     END IF;
 END $$;
-CREATE INDEX IF NOT EXISTS ix_employees_company_shift ON employees (company_id, shift_id);
 
 -- 4. Working minutes of each recorded day. Days already recorded keep the hours per day their cutoff was using
 --    (the value in effect on the cutoff's first day), so their hourly rate does not change.
@@ -137,7 +156,9 @@ END $$;
 INSERT INTO payroll_item_rule_employees (rule_id, employee_id)
 SELECT r.rule_id, e.employee_id
 FROM payroll_item_rules r
-JOIN employees e ON e.company_id = r.company_id AND e.role = 'EMPLOYEE'
+JOIN employees e ON e.role = 'EMPLOYEE' AND (pg_temp.v10_company(e) = r.company_id
+    OR (NOT to_jsonb(e) ? 'company_id' AND EXISTS (
+        SELECT 1 FROM employee_companies ec WHERE ec.employee_id = e.employee_id AND ec.company_id = r.company_id)))
 LEFT JOIN employee_salaries s ON s.employee_id = e.employee_id
 WHERE r.eligibility IN ('MONTHLY','DAILY') AND COALESCE(s.salary_type, 'MONTHLY') = r.eligibility
 ON CONFLICT DO NOTHING;
@@ -145,7 +166,7 @@ UPDATE payroll_item_rules SET eligibility = 'SELECTED' WHERE eligibility IN ('MO
 
 -- 6. Everyone is paid by daily rate. The saved number stays the same.
 INSERT INTO audit_logs (employee_id, company_id, module, action, table_name, record_id, old_values, new_values, created_at)
-SELECT NULL, e.company_id, 'EMPLOYEE', 'UPDATE', 'employee_salaries', e.employee_id,
+SELECT NULL, pg_temp.v10_company(e), 'EMPLOYEE', 'UPDATE', 'employee_salaries', e.employee_id,
        jsonb_build_object('salary_type', s.salary_type, 'basic_salary', s.basic_salary),
        jsonb_build_object('salary_type', 'DAILY', 'basic_salary', s.basic_salary, 'reason', 'Database update v10: all pay is daily'),
        now()

@@ -41,26 +41,32 @@ public static class AppServices
     public static event Action<string>? SessionInvalidated;
     public static event Action<ActorContext, string>? CompanyRevoked;
 
-    /// <summary>The factory and clock are only passed by tests.</summary>
-    public static void InitializeDefaults(Func<PayrollDbContext>? contextFactory = null, TimeProvider? timeProvider = null)
+    /// <summary>The factory, clock, and external clients are overridden by tests and local mock mode.</summary>
+    public static void InitializeDefaults(
+        Func<PayrollDbContext>? contextFactory = null,
+        TimeProvider? timeProvider = null,
+        ISupabaseAuthClient? supabaseAuthClient = null,
+        IEmailService? emailService = null,
+        ISupabaseStorageClient? storageClient = null)
     {
         var auditRepo = new AuditLogRepository(contextFactory);
         var companyRepo = new CompanyRepository(contextFactory);
         var employeeRepo = new EmployeeRepository(contextFactory);
+        ISupabaseAuthClient authClient = supabaseAuthClient ?? new SupabaseAuthClient();
         Authorization = new AuthorizationService(contextFactory, auditRepo, timeProvider);
-        Email = new SupabaseEmailService();
+        Email = emailService ?? new SupabaseEmailService();
         Companies = new CompanyService(Authorization, contextFactory, timeProvider, companyRepo);
-        Users = new UserAccountService(Authorization, contextFactory, timeProvider, emailService: Email);
+        Users = new UserAccountService(Authorization, contextFactory, timeProvider, supabaseAuthClient: authClient, emailService: Email);
         Employees = new EmployeeService(
             Authorization,
             contextFactory,
             auditRepo,
             timeProvider,
-            supabaseAuthClient: new SupabaseAuthClient(),
+            supabaseAuthClient: authClient,
             accessTokenProvider: () => AppSession.SupabaseAccessToken,
             employeeRepository: employeeRepo);
         AuditLogs = new AuditLogQueryService(Authorization, contextFactory);
-        Storage = new SupabaseStorageClient();
+        Storage = storageClient ?? new SupabaseStorageClient();
         Attendance = new AttendanceImportService(Authorization, contextFactory, timeProvider, Storage);
         Operations = new OperationalAuditService(Authorization, auditRepo, timeProvider);
         Configuration = new PayrollConfigurationService(Authorization, contextFactory, timeProvider);

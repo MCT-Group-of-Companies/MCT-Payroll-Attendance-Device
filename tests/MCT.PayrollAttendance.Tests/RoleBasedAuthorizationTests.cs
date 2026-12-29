@@ -388,8 +388,22 @@ public sealed class RoleBasedAuthorizationTests : IDisposable
         var supListRes = await _employeeService.ListAsync(supLogin.SessionToken!, compA.CompanyId, isActiveCompanyContext: true);
         Assert.True(supListRes.IsSuccess);
         Assert.DoesNotContain(supListRes.Data!, e => e.EmployeeId == admin.EmployeeId);
-        Assert.Contains(supListRes.Data!, e => e.EmployeeId == sup.EmployeeId);
+        Assert.DoesNotContain(supListRes.Data!, e => e.EmployeeId == sup.EmployeeId);
+        Assert.Single(supListRes.Data!);
+        Assert.All(supListRes.Data!, e => Assert.Equal(AuthRepository.RoleEmployee, e.Role));
         Assert.Contains(supListRes.Data!, e => e.EmployeeId == emp.EmployeeId);
+
+        var supViewSupProfile = await _employeeService.GetProfileAsync(supLogin.SessionToken!, sup.EmployeeId, compA.CompanyId);
+        Assert.False(supViewSupProfile.IsSuccess);
+        Assert.Equal(ServiceErrorCode.Forbidden, supViewSupProfile.ErrorCode);
+
+        var supViewAdminProfile = await _employeeService.GetProfileAsync(supLogin.SessionToken!, admin.EmployeeId, compA.CompanyId);
+        Assert.False(supViewAdminProfile.IsSuccess);
+        Assert.Equal(ServiceErrorCode.Forbidden, supViewAdminProfile.ErrorCode);
+
+        var supViewEmpProfile = await _employeeService.GetProfileAsync(supLogin.SessionToken!, emp.EmployeeId, compA.CompanyId);
+        Assert.True(supViewEmpProfile.IsSuccess);
+        Assert.Equal(emp.EmployeeId, supViewEmpProfile.Data!.Employee.EmployeeId);
 
         var supProfileRes = await _employeeService.GetProfileAsync(adminToken, sup.EmployeeId);
         Assert.True(supProfileRes.IsSuccess);

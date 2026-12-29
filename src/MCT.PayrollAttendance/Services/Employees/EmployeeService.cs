@@ -277,7 +277,7 @@ public sealed class EmployeeService : IEmployeeService
         {
             long scopedCompanyId = companyIdFilter!.Value;
             query = query.Where(e =>
-                e.Role != AuthRepository.RoleAdmin
+                e.Role == AuthRepository.RoleEmployee
                 && e.EmployeeCompanies.Any(ec => ec.CompanyId == scopedCompanyId));
         }
         else if (companyIdFilter.HasValue)
@@ -377,12 +377,22 @@ public sealed class EmployeeService : IEmployeeService
             return ServiceResult<EmployeeProfileDto>.Fail(ServiceErrorCode.NotFound, "Employee record not found.");
         }
 
-        if (auth.Actor.IsSupervisor
-            && !employeeEntity.EmployeeCompanies.Any(ec => ec.CompanyId == activeCompanyId))
+        if (auth.Actor.IsSupervisor)
         {
-            return ServiceResult<EmployeeProfileDto>.Fail(
-                ServiceErrorCode.Forbidden,
-                "You do not have permission to view an employee outside your active company.");
+            if (!string.Equals(employeeEntity.Role, AuthRepository.RoleEmployee, StringComparison.OrdinalIgnoreCase))
+            {
+                await WriteEscalationAuditAsync(auth.Actor, activeCompanyId, employeeId, "attempt_view_non_employee_account_as_supervisor", ct);
+                return ServiceResult<EmployeeProfileDto>.Fail(
+                    ServiceErrorCode.Forbidden,
+                    "Supervisors can only view regular employee profiles.");
+            }
+
+            if (!employeeEntity.EmployeeCompanies.Any(ec => ec.CompanyId == activeCompanyId))
+            {
+                return ServiceResult<EmployeeProfileDto>.Fail(
+                    ServiceErrorCode.Forbidden,
+                    "You do not have permission to view an employee outside your active company.");
+            }
         }
 
         IReadOnlyCollection<long>? visibleCompanyIds = auth.Actor.IsSupervisor

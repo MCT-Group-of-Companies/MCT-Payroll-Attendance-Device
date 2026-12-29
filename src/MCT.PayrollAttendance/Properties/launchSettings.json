@@ -1,0 +1,11 @@
+{
+  "profiles": {
+    "MCT.PayrollAttendance": {
+      "commandName": "Project"
+    },
+    "MCT.PayrollAttendance (Local Mock Supervisor)": {
+      "commandName": "Project",
+      "commandLineArgs": "--local-mock"
+    }
+  }
+}

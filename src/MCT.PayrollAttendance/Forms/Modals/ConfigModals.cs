@@ -89,6 +89,23 @@ public sealed class PayItemModal : SaveModal
         ("PERCENT_BASIC", "Percent of basic pay")
     ];
 
+    internal static CheckedListBox PeopleList(IReadOnlyList<EmployeeDto> employees, IReadOnlyList<long>? selected)
+    {
+        var people = new CheckedListBox
+        {
+            Dock = DockStyle.Top,
+            Height = 120,
+            CheckOnClick = true,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular)
+        };
+        foreach (EmployeeDto e in employees)
+        {
+            people.Items.Add($"{e.EmployeeName} ({e.EmployeeCode})", selected?.Contains(e.EmployeeId) == true);
+        }
+        return people;
+    }
+
     public static string LabelOf((string Code, string Label)[] options, string code) =>
         options.FirstOrDefault(o => o.Code == code).Label ?? code;
 
@@ -120,18 +137,7 @@ public sealed class PayItemModal : SaveModal
             AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular), AppTheme.Colors.TextSecondary);
         starts.Margin = new Padding(6, 4, 6, 4);
 
-        var people = new CheckedListBox
-        {
-            Dock = DockStyle.Top,
-            Height = 120,
-            CheckOnClick = true,
-            BorderStyle = BorderStyle.FixedSingle,
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular)
-        };
-        foreach (EmployeeDto e in employees)
-        {
-            people.Items.Add($"{e.EmployeeName} ({e.EmployeeCode})", item?.EmployeeIds.Contains(e.EmployeeId) == true);
-        }
+        CheckedListBox people = PeopleList(employees, item?.EmployeeIds);
         TableLayoutPanel peopleBox = UiKit.Labeled("Selected employees", people);
         peopleBox.Height = 150;
         void ShowPeople() => peopleBox.Visible = eligibility.SelectedItem == "Selected employees";
@@ -175,6 +181,90 @@ public sealed class PayItemModal : SaveModal
                 Saved = result.Data;
                 return !AppServices.HandleAuthorizationFailure(result, this) || result.ErrorCode == ServiceErrorCode.StartDateChanged;
             });
+    }
+}
+
+/// <summary>
+/// Adds a contribution besides SSS, PhilHealth, and Pag-IBIG, or changes who pays it. The rates of an existing one are
+/// changed in the table on the Contributions tab.
+/// </summary>
+public sealed class ContributionModal : SaveModal
+{
+    private const string Percent = "Percent of monthly salary";
+    private const string Fixed = "Fixed amount per month";
+
+    /// <summary>Null after OK means a payroll was approved in the meantime: nothing was saved and the start date moved.</summary>
+    public ItemSaved? Saved { get; private set; }
+
+    /// <param name="start">The day this change will start. The user sees it here and cannot choose it.</param>
+    public ContributionModal(CompanyContributionDto? contribution, DateOnly start, IReadOnlyList<EmployeeDto> employees)
+    {
+        bool isNew = contribution is null;
+        Size = new Size(640, isNew ? 640 : 480);
+        AppTextBox name = UiKit.Field("Name", contribution?.Name ?? string.Empty, "e.g. HMO, Provident Fund, Union Dues");
+        FilterDropdown method = UiKit.Dropdown([Percent, Fixed], Percent);
+        FilterDropdown frequency = UiKit.Dropdown(PayItemModal.Frequencies.Select(f => f.Label));
+        AppTextBox employeeShare = UiKit.Field("Employee share (% or ₱)", string.Empty, "e.g. 2");
+        AppTextBox employerShare = UiKit.Field("Employer share (% or ₱)", string.Empty, "0 if the company pays nothing");
+        FilterDropdown eligibility = UiKit.Dropdown(
+            PayItemModal.Eligibilities.Select(e => e.Label), PayItemModal.LabelOf(PayItemModal.Eligibilities, contribution?.Eligibility ?? "ALL"));
+        FilterDropdown beforeTax = UiKit.Dropdown(["No", "Yes"], contribution?.IsBeforeTax == true ? "Yes" : "No");
+        CheckedListBox people = PayItemModal.PeopleList(employees, contribution?.EmployeeIds);
+        TableLayoutPanel peopleBox = UiKit.Labeled("Selected employees", people);
+        peopleBox.Height = 150;
+        void ShowPeople() => peopleBox.Visible = eligibility.SelectedItem == "Selected employees";
+        eligibility.SelectedItemChanged += (_, _) => ShowPeople();
+        ShowPeople();
+        Label starts = UiKit.Text(
+            $"{(isNew ? "Starts" : "This change starts")} on {UiKit.Date(start)}. Approved payrolls stay the same.",
+            AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular), AppTheme.Colors.TextSecondary);
+        starts.Margin = new Padding(6, 4, 6, 4);
+
+        var rows = new List<(Control, Control?)> { (name, null) };
+        if (isNew)
+        {
+            rows.Add((UiKit.Labeled("Computed as", method), UiKit.Labeled("Deduct", frequency)));
+            rows.Add((employeeShare, employerShare));
+        }
+        rows.Add((UiKit.Labeled("Who", eligibility), UiKit.Labeled("Deduct before tax", beforeTax)));
+        rows.Add((peopleBox, null));
+        rows.Add((starts, null));
+
+        Build(isNew ? "Add Contribution" : "Edit " + contribution!.Name, "Save", UiKit.FormGrid([.. rows]), async () =>
+        {
+            ContributionRateInput? rate = null;
+            if (isNew)
+            {
+                bool okEmployee = TryRead(employeeShare, out decimal own);
+                bool okEmployer = TryRead(employerShare, out decimal employer);
+                if (!okEmployee || !okEmployer)
+                {
+                    return false;
+                }
+                bool percent = method.SelectedItem == Percent;
+                rate = new ContributionRateInput(
+                    0m, percent ? "PERCENT" : "FIXED", percent ? own / 100m : own, percent ? employer / 100m : employer);
+            }
+            var request = new SaveContributionRequest(
+                contribution?.ItemTypeId,
+                name.Text,
+                PayItemModal.CodeOf(PayItemModal.Eligibilities, eligibility.SelectedItem),
+                beforeTax.SelectedItem == "Yes",
+                people.CheckedIndices.Cast<int>().Select(i => employees[i].EmployeeId).ToList(),
+                PayItemModal.CodeOf(PayItemModal.Frequencies, frequency.SelectedItem),
+                rate);
+            var result = await AppServices.ForActiveCompanyAsync(
+                (token, company) => AppServices.Configuration.SaveContributionAsync(token, company, request, start));
+            Saved = result.Data;
+            return !AppServices.HandleAuthorizationFailure(result, this) || result.ErrorCode == ServiceErrorCode.StartDateChanged;
+        });
+    }
+
+    private static bool TryRead(AppTextBox box, out decimal value)
+    {
+        bool ok = UiKit.TryParseNumber(box.Text, out value);
+        box.ErrorMessage = ok ? string.Empty : "Enter a number.";
+        return ok;
     }
 }
 

@@ -231,6 +231,41 @@ public sealed class ScreenTests : PayrollTestBase
     }
 
     [Fact]
+    public async Task ContributionsTab_ListsTheCompanysOwnContributionAndOffersToAddOne()
+    {
+        World w = await SeedAsync();
+        Ok(await _config.SaveContributionAsync(w.SupA, w.CompanyA, new SaveContributionRequest(
+            null, "HMO", "ALL", false, [], "EVERY_PERIOD", new ContributionRateInput(0m, "FIXED", 300m, 500m))));
+        CompanyContributionDto own = (await _config.ListItemsAsync(w.SupA, w.CompanyA)).Data!.Contributions[0];
+        var employees = (await _employees.ListAsync(w.SupA, w.CompanyA)).Data!;
+        var login = await _auth.LoginAsync(new LoginRequest("a@mct.local", "Password123!"));
+        AppSession.SetSession(login.User!, login.SessionToken!);
+        UiThread.Run(() =>
+        {
+            using var form = new Form { ClientSize = new Size(900, 660) };
+            var config = new PayrollConfigControl();
+            form.Controls.Add(config);
+            config.SelectTab("Contributions");
+            using Bitmap first = UiThread.Paint(form);
+            WaitUntil(() => FindControls<FilterDropdown>(config).Any(d => d.SelectedItem == "SSS"));
+            FilterDropdown picker = FindControls<FilterDropdown>(config).Single(d => d.SelectedItem == "SSS");
+            Assert.Equal(["SSS", "PhilHealth", "Pag-IBIG", "HMO", "+ Add contribution..."],
+                FindControls<AntdUI.Select>(picker).Single().Items.Cast<object>().Select(i => i.ToString()));
+            Assert.DoesNotContain("Stop", FindControls<AppButton>(config).Select(b => b.Text));
+
+            Choose(picker, "HMO");
+            WaitUntil(() => FindControls<AppButton>(config).Any(b => b.Text == "Stop"));
+            Assert.All(FindControls<AppButton>(config).Where(b => b.Text is "Stop" or "Edit Details"),
+                b => Assert.True(b.Parent!.Parent!.ClientRectangle.Contains(b.Parent.Parent.RectangleToClient(b.RectangleToScreen(b.ClientRectangle))), b.Text));
+            DataGridViewRow row = FindControls<StyledDataGridView>(config).Single().Rows[0];
+            Assert.Equal(["0", "Fixed amount", "300", "500"], row.Cells.Cast<DataGridViewCell>().Select(c => c.Value?.ToString()));
+
+            ShowModal(new ContributionModal(null, CutoffStart, employees), "modal-contribution-add");
+            ShowModal(new ContributionModal(own, CutoffStart, employees), "modal-contribution-edit");
+        });
+    }
+
+    [Fact]
     public async Task Payslips_CanBeTickedAcrossPagesAndSearches_AndFoundInHistory()
     {
         World w = await SeedAsync();

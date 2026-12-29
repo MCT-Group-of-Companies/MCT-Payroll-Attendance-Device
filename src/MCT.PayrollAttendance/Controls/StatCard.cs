@@ -16,8 +16,38 @@ public enum StatCardIcon
 /// </summary>
 public class StatCard : AntdUI.Panel
 {
+    /// <summary>
+    /// A cut off amount or date looks like a real one, so the text is drawn smaller until all of it fits. The size is chosen
+    /// while drawing, because changing the Font property during a layout moves the other parts of the card.
+    /// </summary>
+    internal sealed class ValueLabel : Label
+    {
+        private static readonly Font[] Fonts =
+            [.. new[] { 24f, 22f, 20f, 18f, 16f, 14f, 12f, 11f, 10f, 9f }.Select(size => AppTheme.Typography.CreateFont(size, FontStyle.Bold))];
+
+        private static readonly StringFormat OneLine = new(StringFormatFlags.NoWrap)
+        {
+            LineAlignment = StringAlignment.Center,
+            Trimming = StringTrimming.EllipsisCharacter
+        };
+
+        public ValueLabel() => Font = Fonts[0];
+
+        internal static float WidthOf(Graphics graphics, string text, Font font) =>
+            graphics.MeasureString(text, font, PointF.Empty, OneLine).Width;
+
+        internal Font FittingFont(Graphics graphics) =>
+            Fonts.FirstOrDefault(font => WidthOf(graphics, Text, font) <= ClientSize.Width) ?? Fonts[^1];
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            using var brush = new SolidBrush(ForeColor);
+            e.Graphics.DrawString(Text, FittingFont(e.Graphics), brush, ClientRectangle, OneLine);
+        }
+    }
+
     private readonly Label _lblTitle;
-    private readonly Label _lblValue;
+    private readonly ValueLabel _lblValue;
     private readonly Label _lblSubtext;
     private readonly AntdUI.Button _iconBadge;
     private StatCardIcon _icon = StatCardIcon.Employees;
@@ -56,15 +86,12 @@ public class StatCard : AntdUI.Panel
             TextAlign = ContentAlignment.MiddleLeft
         };
 
-        _lblValue = new Label
+        _lblValue = new ValueLabel
         {
             Text = "0",
-            Font = AppTheme.Typography.CreateFont(24f, FontStyle.Bold),
             ForeColor = AppTheme.Colors.TextDark,
-            UseCompatibleTextRendering = true,
             UseMnemonic = false,
-            Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.MiddleLeft
+            Dock = DockStyle.Fill
         };
 
         _lblSubtext = new Label

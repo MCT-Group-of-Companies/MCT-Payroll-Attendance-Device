@@ -8,6 +8,7 @@ using MCT.PayrollAttendance.Forms.Pages;
 using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Attendance;
 using MCT.PayrollAttendance.Services.Auth;
+using MCT.PayrollAttendance.Services.Employees;
 using MCT.PayrollAttendance.Services.Operations;
 using MCT.PayrollAttendance.Services.Payroll;
 
@@ -137,7 +138,7 @@ public sealed class ScreenTests : PayrollTestBase
 
         Assert.True(_runs.ApproveAsync(token, w.CompanyA, CutoffStart).GetAwaiter().GetResult().IsSuccess);
         PageShows(new PayrollProcessingControl(), "payroll-approved", net, "Approved");
-        PageShows(new PayslipManagementControl(), "payslips-approved", net, "Pending");
+        PageShows(new PayslipManagementControl(), "payslips-approved", net, "Draft");
         const string later = "Changes start on Jan 1, 2027. Until then, the rules in use today apply.";
         ShowConfiguration("config-approved", ("Attendance", later), ("Premium Pay", later), ("Tax", later));
         ShowModal(new ThirteenthMonthModal(), "modal-13th");
@@ -227,6 +228,87 @@ public sealed class ScreenTests : PayrollTestBase
         await AddDaysAsync(w.CompanyA, w.EmployeeA, new DateOnly(2026, 12, 1), 5);
         UiThread.Run(() => PageShows(new DeductionsControl(), "deductions-pending"));
         UiThread.Run(() => PageShows(new PayrollProcessingControl(), "payroll-pending", "Needs Fix"));
+    }
+
+    [Fact]
+    public async Task Payslips_CanBeTickedAcrossPagesAndSearches_AndFoundInHistory()
+    {
+        World w = await SeedAsync();
+        for (int i = 1; i <= 6; i++)
+        {
+            Ok(await _employees.CreateAsync(w.Admin, new CreateEmployeeRequest(w.CompanyA, $"EMP-{i}", $"Worker {i}", null, 1000m)));
+        }
+        Ok(await _runs.ApproveAsync(w.SupA, w.CompanyA, CutoffStart));
+        var login = await _auth.LoginAsync(new LoginRequest("a@mct.local", "Password123!"));
+        AppSession.SetSession(login.User!, login.SessionToken!);
+
+        UiThread.Run(() =>
+        {
+            using var main = new MainForm(_auth, _authz) { Size = new Size(1120, 720) };
+            main.NavigateTo("Payslips");
+            using Bitmap first = UiThread.Paint(main);
+            var page = FindControls<PayslipManagementControl>(main).Single();
+            var history = FindControls<PayslipHistoryControl>(page).Single();
+            AntdUI.Table grid = FindControls<AntdUI.Table>(page).Single(t => !history.Contains(t));
+            var search = FindControls<SearchInput>(page).Single(s => !history.Contains(s));
+            var pages = FindControls<PaginationBar>(page).Single(p => !history.Contains(p));
+            var all = FindControls<AntdUI.Checkbox>(page).Single();
+            AppButton download = FindControls<AppButton>(page).Single(b => b.Text.StartsWith("Download Selected"));
+            AppButton print = FindControls<AppButton>(page).Single(b => b.Text.StartsWith("Print Selected"));
+            int rows = _runs.GetAsync(login.SessionToken!, w.CompanyA, CutoffStart).GetAwaiter().GetResult().Data!.Rows.Count;
+            Assert.True(rows > 5);
+            Assert.False(download.Enabled || print.Enabled);
+
+            ClickBox(grid, 0);
+            ClickBox(grid, 1);
+            Assert.Equal(("Download Selected (2)", "Print Selected (2)", true, true), (download.Text, print.Text, download.Enabled, print.Enabled));
+            ClickBox(grid, 1);
+            Assert.Equal("Download Selected (1)", download.Text);
+
+            FindControls<AppButton>(pages).Single(b => b.Text == ">").PerformClick();
+            Assert.Equal("Download Selected (1)", download.Text);
+            ClickBox(grid, 0);
+            Assert.Equal(("Download Selected (2)", false), (download.Text, all.Checked));
+
+            // Only what the search shows is ticked and unticked.
+            search.Text = "Worker 3";
+            UiThread.WaitForData();
+            Assert.Equal("Download Selected (2)", download.Text);
+            bool had = all.Checked;
+            all.Checked = !had;
+            Assert.Equal($"Download Selected ({(had ? 1 : 3)})", download.Text);
+            search.Text = string.Empty;
+            UiThread.WaitForData();
+            all.Checked = true;
+            Assert.Equal($"Download Selected ({rows})", download.Text);
+            all.Checked = false;
+            Assert.Equal(("Download Selected", false), (download.Text, download.Enabled));
+
+            page.SelectTab(PayslipManagementControl.HistoryTab);
+            UiThread.WaitForData();
+            Assert.True(history.Visible);
+            AntdUI.Table found = FindControls<AntdUI.Table>(history).Single();
+            Assert.False(found.ScrollBar.ShowX || found.ScrollBar.ShowY);
+            string text = string.Join("\n", Texts(history));
+            Assert.Contains($"of {rows} payslips", text);
+            Assert.Contains("Dec 16", text);
+            FindControls<SearchInput>(history).Single().Text = "nobody";
+            WaitUntil(() => FindControls<EmptyState>(history).Single().Title == "No payslips found");
+        });
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+    /// <summary>Clicks the box of a table row the way the mouse does.</summary>
+    private static void ClickBox(AntdUI.Table grid, int row)
+    {
+        int header = grid.RowHeightHeader ?? 0, height = grid.RowHeight ?? 0;
+        IntPtr at = (IntPtr)(((header + (row * height) + (height / 2)) << 16) | (int)(grid.Width * 0.04));
+        SendMessage(grid.Handle, 0x200, IntPtr.Zero, at);
+        SendMessage(grid.Handle, 0x201, 1, at);
+        SendMessage(grid.Handle, 0x202, IntPtr.Zero, at);
+        Application.DoEvents();
     }
 
     /// <summary>Picks an item the way a click does.</summary>
@@ -375,6 +457,43 @@ public sealed class ScreenTests : PayrollTestBase
                     Assert.False(table.ScrollBar.ShowY, $"{page} table ({table.Width}x{table.Height}) scrolls down");
                 }
             }
+        });
+    }
+
+    [Theory]
+    [InlineData(1120, 720)]
+    [InlineData(1440, 900)]
+    public async Task StatCards_NeverCutOffTheirValue(int width, int height)
+    {
+        await SeedAsync();
+        var login = await _auth.LoginAsync(new LoginRequest("a@mct.local", "Password123!"));
+        AppSession.SetSession(login.User!, login.SessionToken!);
+        UiThread.Run(() =>
+        {
+            using var main = new MainForm(_auth, _authz) { Size = new Size(width, height) };
+            int cards = 0;
+            foreach (string page in new[] { "Dashboard", "Employees", "Attendance", "Payroll", "Deductions", "Payslips" })
+            {
+                main.NavigateTo(page);
+                UiThread.Paint(main).Dispose();
+                foreach (StatCard card in FindControls<StatCard>(main).Where(c => c.Visible))
+                {
+                    cards++;
+                    StatCard.ValueLabel label = FindControls<StatCard.ValueLabel>(card).Single();
+                    using Graphics graphics = label.CreateGraphics();
+                    Rectangle place = label.Bounds;
+                    foreach (string value in new[] { card.Value, "₱1,234,567.89", "Released", "Not Ready", "Dec 31", "2" })
+                    {
+                        card.Value = value;
+                        float needed = StatCard.ValueLabel.WidthOf(graphics, value, label.FittingFont(graphics));
+                        Assert.True(needed <= label.Width, $"{page}: {value} needs {needed} of {label.Width}");
+                        Assert.Equal(place, label.Bounds);
+                    }
+                    // A short value goes back to the normal size.
+                    Assert.Equal(24f, label.FittingFont(graphics).Size);
+                }
+            }
+            Assert.True(cards >= 12, $"only {cards} cards were checked");
         });
     }
 

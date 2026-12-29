@@ -1400,6 +1400,11 @@ public sealed class EmployeeService : IEmployeeService
             }
         }
 
+        if (await ReleasedPay.IsPaidToAsync(db, employeeId, ct))
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorCode.Conflict, ReleasedPay.EmployeeMessage);
+        }
+
         List<long> companyIds = employee.EmployeeCompanies.Select(ec => ec.CompanyId).OrderBy(id => id).ToList();
         string oldSnapshot = JsonSerializer.Serialize(new
         {

@@ -117,6 +117,19 @@ public class PayrollDetailEntity
     [Column("manual_edits")]
     public string? ManualEdits { get; set; }
 
+    /// <summary>These four are what the payslip prints. Only approval writes them, so later edits to the records do not change it.</summary>
+    [Column("employee_code_snapshot")]
+    public string? EmployeeCodeSnapshot { get; set; }
+
+    [Column("employee_name_snapshot")]
+    public string? EmployeeNameSnapshot { get; set; }
+
+    [Column("company_name_snapshot")]
+    public string? CompanyNameSnapshot { get; set; }
+
+    [Column("shift_snapshot")]
+    public string? ShiftSnapshot { get; set; }
+
     [Column("created_at")]
     public DateTimeOffset CreatedAt { get; set; }
 

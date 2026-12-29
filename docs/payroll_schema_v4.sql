@@ -409,6 +409,11 @@ CREATE TABLE payroll_details (
     total_deductions   NUMERIC(15,2) NOT NULL DEFAULT 0,
     net_salary         NUMERIC(15,2) NOT NULL DEFAULT 0,
     daily_rate         NUMERIC(15,2),
+    -- What the payslip prints. Written at approval; guard_payroll checks them against the records then.
+    employee_code_snapshot TEXT,
+    employee_name_snapshot TEXT,
+    company_name_snapshot  TEXT,
+    shift_snapshot         TEXT,
     created_at         TIMESTAMPTZ   NOT NULL DEFAULT now(),
     updated_at         TIMESTAMPTZ   NOT NULL DEFAULT now(),
     UNIQUE (payroll_id, employee_id),
@@ -551,12 +556,14 @@ CREATE TRIGGER trg_audit_logs_immutable
 --   * a new payroll always starts as DRAFT
 --   * status moves only DRAFT -> FOR_REVIEW -> APPROVED -> DISTRIBUTED
 --     (APPROVED -> FOR_REVIEW is allowed: editing an approved payroll cancels approval)
---   * a DISTRIBUTED payroll, and everything inside it, can never change
+--   * approval needs payslip details that match the employee and company records
+--   * a DISTRIBUTED payroll, and everything inside it, can never change or be deleted
 -- WHO may press the button is an application permission, not a database rule.
 -- ---------------------------------------------------------------------
 CREATE FUNCTION guard_payroll() RETURNS trigger AS $$
 BEGIN
-    IF TG_OP = 'DELETE' AND current_setting('app.allow_cascade_delete', true) = 'on' THEN
+    -- Released pay is kept for good, even when a company or person is being deleted.
+    IF TG_OP = 'DELETE' AND OLD.status <> 'DISTRIBUTED' AND current_setting('app.allow_cascade_delete', true) = 'on' THEN
         RETURN OLD;
     END IF;
 
@@ -597,6 +604,21 @@ BEGIN
         NEW.approved_by := NULL;
         NEW.approved_at := NULL;
     END IF;
+
+    -- The payslip prints the details saved with the payroll, so they must match the records at approval.
+    IF NEW.status = 'APPROVED' AND OLD.status <> 'APPROVED' AND EXISTS (
+           SELECT 1
+           FROM payroll_details d
+           JOIN employees e ON e.employee_id = d.employee_id
+           JOIN companies c ON c.company_id  = NEW.company_id
+           WHERE d.payroll_id = NEW.payroll_id
+             AND (d.employee_code_snapshot IS DISTINCT FROM e.employee_code
+                  OR d.employee_name_snapshot IS DISTINCT FROM e.employee_name
+                  OR d.company_name_snapshot IS DISTINCT FROM c.company_name
+                  OR d.shift_snapshot IS DISTINCT FROM
+                     CASE WHEN upper(btrim(e.shift)) = 'NIGHT' THEN 'Night' ELSE 'Morning' END)) THEN
+        RAISE EXCEPTION 'Payroll % cannot be approved: its payslip details are missing or out of date', NEW.payroll_id;
+    END IF;
     RETURN NEW;
 END $$ LANGUAGE plpgsql;
 
@@ -611,6 +633,17 @@ DECLARE
 BEGIN
     IF current_setting('app.allow_cascade_delete', true) = 'on' THEN
         IF TG_OP = 'DELETE' THEN
+            -- Released pay is kept for good, even when a company or person is being deleted.
+            IF TG_TABLE_NAME = 'payroll_details' THEN
+                SELECT status INTO st FROM payrolls WHERE payroll_id = OLD.payroll_id;
+            ELSE
+                SELECT p.status INTO st
+                FROM payroll_details d JOIN payrolls p ON p.payroll_id = d.payroll_id
+                WHERE d.payroll_detail_id = OLD.payroll_detail_id;
+            END IF;
+            IF st = 'DISTRIBUTED' THEN
+                RAISE EXCEPTION 'Released pay cannot be deleted';
+            END IF;
             RETURN OLD;
         END IF;
         IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'payroll_items'

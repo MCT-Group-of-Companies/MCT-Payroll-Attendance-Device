@@ -10,6 +10,7 @@ using MCT.PayrollAttendance.Services.Auth;
 using MCT.PayrollAttendance.Services.Email;
 using MCT.PayrollAttendance.Services.Employees;
 using MCT.PayrollAttendance.Utils;
+using MCT.PayrollAttendance.Services.Payroll;
 
 namespace MCT.PayrollAttendance.Services.Admin;
 
@@ -928,6 +929,11 @@ public sealed class UserAccountService : IUserAccountService
             return ServiceResult<bool>.Fail(
                 ServiceErrorCode.ValidationError,
                 "Cannot delete the last remaining active System Administrator.");
+        }
+
+        if (await ReleasedPay.IsPaidToAsync(db, employeeId, ct))
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorCode.Conflict, ReleasedPay.UserMessage);
         }
 
         if (db.Database.IsNpgsql())

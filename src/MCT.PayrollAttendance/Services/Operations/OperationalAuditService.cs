@@ -14,14 +14,6 @@ public interface IOperationalAuditService
         long? activeCompanyId,
         CancellationToken ct = default);
 
-    Task<ServiceResult<bool>> RecordPayslipDownloadedAsync(
-        string? sessionToken,
-        long companyId,
-        string employeeCode,
-        string payslipId,
-        string format,
-        CancellationToken ct = default);
-
     Task<ServiceResult<bool>> RecordAttendanceUpdatedAsync(
         string? sessionToken,
         long companyId,
@@ -56,7 +48,7 @@ public interface IOperationalAuditService
 
 /// <summary>
 /// Enforces live Supervisor authorization and records mandatory audit_logs entries
-/// for Payslip downloads.
+/// for attendance, deduction, and payroll configuration changes.
 /// </summary>
 public sealed class OperationalAuditService : IOperationalAuditService
 {
@@ -93,46 +85,6 @@ public sealed class OperationalAuditService : IOperationalAuditService
         }
 
         return ServiceResult<ActorContext>.Ok(auth.Actor, auth);
-    }
-
-    public async Task<ServiceResult<bool>> RecordPayslipDownloadedAsync(
-        string? sessionToken,
-        long companyId,
-        string employeeCode,
-        string payslipId,
-        string format,
-        CancellationToken ct = default)
-    {
-        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
-            sessionToken,
-            Permission.ManagePayslips,
-            targetCompanyId: companyId,
-            ct: ct);
-
-        if (!auth.IsAllowed || auth.Actor is null)
-        {
-            return ServiceResult<bool>.FromAuthorizationFailure(auth);
-        }
-
-        await _auditLogRepository.WriteAsync(new AuditLogEntity
-        {
-            EmployeeId = auth.Actor.EmployeeId,
-            CompanyId = companyId,
-            Module = "PAYSLIP",
-            Action = "DOWNLOAD_PAYSLIP",
-            TableName = "payroll_details",
-            RecordId = null,
-            OldValues = null,
-            NewValues = JsonSerializer.Serialize(new
-            {
-                employee_code = employeeCode,
-                payslip_id = payslipId,
-                format
-            }),
-            CreatedAt = _timeProvider.GetUtcNow()
-        }, ct);
-
-        return ServiceResult<bool>.Ok(true, auth);
     }
 
     public async Task<ServiceResult<bool>> RecordAttendanceUpdatedAsync(

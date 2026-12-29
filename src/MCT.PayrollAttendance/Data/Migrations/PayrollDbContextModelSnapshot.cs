@@ -1433,6 +1433,10 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .HasColumnType("numeric(15,2)")
                         .HasColumnName("basic_salary");
 
+                    b.Property<string>("CompanyNameSnapshot")
+                        .HasColumnType("text")
+                        .HasColumnName("company_name_snapshot");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -1441,9 +1445,17 @@ namespace MCT.PayrollAttendance.Data.Migrations
                         .HasColumnType("numeric(15,2)")
                         .HasColumnName("daily_rate");
 
+                    b.Property<string>("EmployeeCodeSnapshot")
+                        .HasColumnType("text")
+                        .HasColumnName("employee_code_snapshot");
+
                     b.Property<long>("EmployeeId")
                         .HasColumnType("bigint")
                         .HasColumnName("employee_id");
+
+                    b.Property<string>("EmployeeNameSnapshot")
+                        .HasColumnType("text")
+                        .HasColumnName("employee_name_snapshot");
 
                     b.Property<decimal>("GrossSalary")
                         .HasColumnType("numeric(15,2)")
@@ -1460,6 +1472,10 @@ namespace MCT.PayrollAttendance.Data.Migrations
                     b.Property<long>("PayrollId")
                         .HasColumnType("bigint")
                         .HasColumnName("payroll_id");
+
+                    b.Property<string>("ShiftSnapshot")
+                        .HasColumnType("text")
+                        .HasColumnName("shift_snapshot");
 
                     b.Property<decimal?>("TaxableIncome")
                         .HasColumnType("numeric(15,2)")

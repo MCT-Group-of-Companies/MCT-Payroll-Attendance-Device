@@ -1,4 +1,3 @@
-using System.Text;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Forms.Modals;
@@ -8,25 +7,31 @@ using MCT.PayrollAttendance.Services.Payroll;
 namespace MCT.PayrollAttendance.Forms.Pages;
 
 /// <summary>
-/// Payslip Management page: payslips of an approved payroll, with preview, export, and release of the whole payroll.
+/// Payslip Management page. "This Cutoff" previews, downloads, prints, and releases one payroll; "History" searches all of them.
 /// </summary>
 public class PayslipManagementControl : UserControl, IRefreshablePage
 {
+    public const string CutoffTab = "This Cutoff";
+    public const string HistoryTab = "History";
     private const int PageSize = 5;
-
-    private sealed class PayslipItem
-    {
-        public required Payslip Slip { get; init; }
-        public bool IsSelected { get; set; }
-    }
 
     private sealed class PayslipTableRow
     {
-        public required PayslipItem Source { get; init; }
+        public required Payslip Source { get; init; }
+        public required HashSet<long> Ticked { get; init; }
+        public required Action TicksChanged { get; init; }
+
+        /// <summary>The table sets this when the row's box is clicked.</summary>
         public bool Select
         {
-            get => Source.IsSelected;
-            set => Source.IsSelected = value;
+            get => Ticked.Contains(Source.DetailId);
+            set
+            {
+                if (value ? Ticked.Add(Source.DetailId) : Ticked.Remove(Source.DetailId))
+                {
+                    TicksChanged();
+                }
+            }
         }
         public required string PayslipId { get; init; }
         public required string Employee { get; init; }
@@ -34,6 +39,9 @@ public class PayslipManagementControl : UserControl, IRefreshablePage
         public required AntdUI.CellTag Status { get; init; }
     }
 
+    private readonly PayslipActions _actions;
+    private readonly Dictionary<string, (AppButton Button, Control Page)> _tabs = [];
+    private readonly PayslipHistoryControl _history;
     private readonly PayrollPeriodLoader _payroll;
     private readonly SearchInput _searchInput;
     private readonly AntdUI.Table _grid;
@@ -43,15 +51,21 @@ public class PayslipManagementControl : UserControl, IRefreshablePage
     private readonly StatCard _cardNet;
     private readonly StatCard _cardStatus;
     private readonly StatCard _cardPayday;
-    private readonly SectionCard _previewCard;
-    private readonly Panel _previewBody;
+    private readonly PayslipPreview _preview;
     private readonly AppButton _btnRelease;
+    private readonly AppButton _btnExport;
+    private readonly AppButton _btnDownloadSelected;
+    private readonly AppButton _btnPrintSelected;
+    private readonly AntdUI.Checkbox _selectAll;
 
-    private List<PayslipItem> _items = [];
+    /// <summary>Ticked payslips by their database ID, so ticks survive paging, searching, and a refresh.</summary>
+    private readonly HashSet<long> _ticked = [];
+    private List<Payslip> _slips = [];
     private int _currentPage = 1;
-    private PayslipItem? _focusedItem;
+    private long? _focusedId;
+    private bool _updatingSelectAll;
 
-    public Task RefreshDataAsync() => _payroll.RefreshAsync();
+    public Task RefreshDataAsync() => Task.WhenAll(_payroll.RefreshAsync(), _history.RefreshAsync());
 
     public PayslipManagementControl()
     {
@@ -59,14 +73,37 @@ public class PayslipManagementControl : UserControl, IRefreshablePage
         BackColor = AppTheme.Colors.SurfaceWhite;
         Dock = DockStyle.Fill;
         Padding = new Padding(0, 8, 0, 12);
+        _actions = new PayslipActions(this);
+        _actions.BusyChanged += UpdateButtons;
 
         _payroll = new PayrollPeriodLoader(this, ShowSheet);
+        _payroll.Picker.Margin = new Padding(0);
         _btnRelease = UiKit.Button("Release Payslips", AppButtonVariant.CompactAction, ReleaseAsync);
-        Panel actionBar = UiKit.ActionBar(
-            _payroll.Picker,
-            FilterDropdown.CreateSupervisorCompanyFilter(this),
-            UiKit.Button("Export Summary", AppButtonVariant.SecondaryOutline, ExportBatchCsv),
-            _btnRelease);
+        _btnExport = UiKit.PlainButton("Export Summary", AppButtonVariant.SecondaryOutline);
+        _btnExport.Click += (_, _) => _ = _actions.ExportSummaryAsync(_ticked.Count > 0 ? TickedSlips() : GetFiltered());
+        _btnDownloadSelected = UiKit.PlainButton("Download Selected", AppButtonVariant.SecondaryOutline);
+        _btnDownloadSelected.Click += (_, _) => _ = _actions.DownloadAllAsync(TickedSlips());
+        _btnPrintSelected = UiKit.PlainButton("Print Selected", AppButtonVariant.SecondaryOutline);
+        _btnPrintSelected.Click += (_, _) => _ = _actions.PrintAsync(TickedSlips());
+        _btnPrintSelected.Margin = new Padding(0);
+
+        // Apart from the table, because the table's own header box also reacts when a single row is ticked.
+        _selectAll = new AntdUI.Checkbox
+        {
+            Text = "Select all",
+            Size = new Size(108, 36),
+            Margin = new Padding(0, 0, 6, 0),
+            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+            ForeColor = AppTheme.Colors.TextDark,
+            AccessibleName = "Select all search results"
+        };
+        _selectAll.CheckedChanged += (_, e) =>
+        {
+            if (!_updatingSelectAll)
+            {
+                TickSearchResults(e.Value);
+            }
+        };
 
         _cardTotal = new StatCard { Title = "Total Payslips", Icon = StatCardIcon.Payroll, AccentColor = AppTheme.Colors.PrimarySolid };
         _cardNet = new StatCard { Title = "Total Net Pay", Icon = StatCardIcon.Present, AccentColor = AppTheme.Colors.StatusActiveFg };
@@ -79,89 +116,140 @@ public class PayslipManagementControl : UserControl, IRefreshablePage
         _grid = MctTableHelper.CreateTable(rowHeight: 42, headerHeight: 38);
         _grid.Columns =
         [
-            new AntdUI.ColumnCheck("Select") { Width = "8%" },
+            new AntdUI.ColumnCheck("Select", string.Empty) { Width = "8%" },
             new AntdUI.Column("PayslipId", "ID", AntdUI.ColumnAlign.Left) { Width = "27%", Ellipsis = true },
-            new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Ellipsis = true },
+            new AntdUI.Column("Employee", "EMPLOYEE", AntdUI.ColumnAlign.Left) { Width = "31%", Ellipsis = true },
             new AntdUI.Column("NetPay", "NET PAY", AntdUI.ColumnAlign.Left) { Width = "18%", Ellipsis = true },
-            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "16%" }
+            new AntdUI.Column("Status", "STATUS", AntdUI.ColumnAlign.Center) { Width = "15%" }
         ];
-        _grid.CheckedOverallChanged += (_, e) =>
-        {
-            foreach (PayslipItem item in GetFiltered())
-            {
-                item.IsSelected = e.Value == CheckState.Checked;
-            }
-            BindRows();
-        };
         _grid.CellClick += (_, e) =>
         {
             if (e.Record is PayslipTableRow row)
             {
-                SetFocusedItem(row.Source);
+                Focus(row.Source);
             }
         };
         _grid.CellDoubleClick += (_, e) =>
         {
             if (e.Record is PayslipTableRow row)
             {
-                SetFocusedItem(row.Source);
-                var s = row.Source.Slip;
+                Payslip s = row.Source;
                 RowSummaryModal.Show(
                     FindForm(),
                     "Payslip Summary",
                     s.Period.Label,
                     ("Payslip ID", row.PayslipId),
                     ("Employee", row.Employee),
-                    ("Gross Pay", $"₱{s.Pay.GrossPay:N2}"),
-                    ("Total Deductions", $"₱{s.Pay.TotalDeductions:N2}"),
-                    ("Net Pay", row.NetPay?.Text ?? "—"),
-                    ("Status", row.Status?.Text ?? "—"));
+                    ("Gross Pay", UiKit.Peso(s.Pay.GrossPay)),
+                    ("Total Deductions", UiKit.Peso(s.Pay.TotalDeductions)),
+                    ("Net Pay", UiKit.Peso(s.Pay.NetPay)),
+                    ("Status", s.Status));
             }
         };
 
         _emptyState = new EmptyState { ActionText = string.Empty, Visible = false };
         _pagination = new PaginationBar
         {
-            Dock = DockStyle.Bottom,
-            Padding = new Padding(AppTheme.Spacing.PagePadding, 8, AppTheme.Spacing.PagePadding, 0)
+            Dock = DockStyle.Fill
         };
         _pagination.PageChanged += (_, page) => { _currentPage = page; BindRows(); };
+        _preview = new PayslipPreview(_actions);
 
-        _previewCard = new SectionCard { Dock = DockStyle.Fill, Margin = new Padding(12, 0, 0, 4), Title = "Payslip Preview", Subtitle = "-" };
-        _previewBody = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };
-        _previewCard.BodyHost.Controls.Add(_previewBody);
+        var cutoff = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };
+        Panel split = Split(_grid, _emptyState, _preview, tableShare: 62f);
+        PageLayout.Fill(
+            cutoff,
+            null,
+            [_cardTotal, _cardNet, _cardStatus, _cardPayday],
+            _searchInput,
+            _pagination,
+            split);
 
-        var gridHost = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite, Margin = new Padding(0) };
-        gridHost.Controls.Add(_grid);
-        gridHost.Controls.Add(_emptyState);
-        var split = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = AppTheme.Colors.SurfaceWhite };
-        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62f));
-        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
-        split.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        split.Controls.Add(gridHost, 0, 0);
-        split.Controls.Add(_previewCard, 1, 0);
+        // The search and page buttons sit above the table only, so the preview keeps the full height.
+        FlowLayoutPanel actions = UiKit.Row(_btnExport, _btnRelease);
+        actions.Dock = DockStyle.Right;
+        actions.Padding = new Padding(10, 2, 0, 0);
+        Control toolbar = _searchInput.Parent!;
+        toolbar.Padding = new Padding(0, 4, 0, 10);
+        toolbar.Controls.Add(actions);
+        _grid.Parent!.Controls.Add(toolbar);
 
-        PageLayout.Fill(this, actionBar, [_cardTotal, _cardNet, _cardStatus, _cardPayday], _searchInput, _pagination, split);
+        // The buttons stay when a search finds nothing, since they also act on ticked payslips it hides.
+        FlowLayoutPanel selection = UiKit.Row(_selectAll, _btnDownloadSelected, _btnPrintSelected);
+        selection.Dock = DockStyle.Left;
+        selection.Padding = new Padding(0, 4, 14, 0);
+        var footer = new Panel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 48,
+            BackColor = AppTheme.Colors.SurfaceWhite,
+            Padding = new Padding(AppTheme.Spacing.PagePadding, 4, AppTheme.Spacing.PagePadding, 0)
+        };
+        footer.Controls.Add(_pagination);
+        footer.Controls.Add(selection);
+        cutoff.Controls.Add(footer);
+
+        _history = new PayslipHistoryControl(_actions) { Visible = false };
+        AddTab(CutoffTab, cutoff);
+        AddTab(HistoryTab, _history);
+        Controls.Add(cutoff);
+        Controls.Add(_history);
+        Controls.Add(UiKit.ActionBar(
+            UiKit.Row(_tabs[CutoffTab].Button, _tabs[HistoryTab].Button, _payroll.Picker),
+            FilterDropdown.CreateSupervisorCompanyFilter(this)));
+        SelectTab(CutoffTab);
         ShowSheet();
         _payroll.Start();
+    }
+
+    private void AddTab(string label, Control page) =>
+        _tabs[label] = (UiKit.Button(label, AppButtonVariant.SecondaryOutline, () => SelectTab(label)), page);
+
+    public void SelectTab(string label)
+    {
+        foreach (var (key, (button, page)) in _tabs)
+        {
+            button.Variant = key == label ? AppButtonVariant.CompactAction : AppButtonVariant.SecondaryOutline;
+            button.Height = 36;
+            page.Visible = key == label;
+        }
+        _payroll.Picker.Visible = label == CutoffTab;
+        if (label == HistoryTab)
+        {
+            _ = _history.OpenAsync();
+        }
+    }
+
+    /// <summary>A table, or the reason it is empty, beside the payslip preview.</summary>
+    internal static Panel Split(AntdUI.Table grid, EmptyState emptyState, PayslipPreview preview, float tableShare)
+    {
+        var gridHost = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite, Margin = new Padding(0) };
+        gridHost.Controls.Add(grid);
+        gridHost.Controls.Add(emptyState);
+        var split = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = AppTheme.Colors.SurfaceWhite };
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, tableShare));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f - tableShare));
+        split.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        split.Controls.Add(gridHost, 0, 0);
+        split.Controls.Add(preview, 1, 0);
+        return split;
     }
 
     private void ShowSheet()
     {
         PayrollSheet? sheet = _payroll.Sheet;
-        _items = sheet is null || sheet.State == PayrollState.Open
-            ? []
-            : sheet.Rows.Select(r => new PayslipItem { Slip = Payslip.From(sheet, r) }).ToList();
+        _slips = Payslip.AllOf(sheet);
+        // Another cutoff has other payslips, so its ticks go away here.
+        _ticked.IntersectWith(_slips.Select(s => s.DetailId));
         _currentPage = 1;
-        _focusedItem = null;
 
-        _cardTotal.Value = _items.Count.ToString();
+        _cardTotal.Value = _slips.Count.ToString();
         _cardTotal.Subtext = sheet?.Period.Label ?? string.Empty;
-        _cardNet.Value = UiKit.Peso(_items.Sum(i => i.Slip.Pay.NetPay));
+        _cardNet.Value = UiKit.Peso(_slips.Sum(s => s.Pay.NetPay));
         _cardNet.Subtext = "For this cutoff";
         (_cardStatus.Value, _cardStatus.Subtext) = sheet?.State switch
         {
-            PayrollState.Approved => ("Pending", "Approved, not released yet"),
+            PayrollState.Approved => ("Draft", "Approved, not released yet"),
             PayrollState.Released => ("Released", "Can no longer change"),
             PayrollState.Open => ("Not Ready", "Approve the payroll first"),
             _ => ("-", string.Empty)
@@ -173,33 +261,54 @@ public class PayslipManagementControl : UserControl, IRefreshablePage
         BindRows();
     }
 
-    private List<PayslipItem> GetFiltered()
+    private List<Payslip> GetFiltered()
     {
         string q = _searchInput.Text.Trim();
-        return _items.Where(i =>
-            i.Slip.Employee.FullName.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || i.Slip.Employee.EmployeeId.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || i.Slip.Id.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        return _slips.Where(s =>
+            s.Details.EmployeeName.Contains(q, StringComparison.OrdinalIgnoreCase)
+            || s.Details.EmployeeCode.Contains(q, StringComparison.OrdinalIgnoreCase)
+            || s.Id.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
+    /// <summary>Includes ticked payslips that the search is hiding now.</summary>
+    private List<Payslip> TickedSlips() => _slips.Where(s => _ticked.Contains(s.DetailId)).ToList();
+
+    private void TickSearchResults(bool ticked)
+    {
+        foreach (Payslip slip in GetFiltered())
+        {
+            if (ticked)
+            {
+                _ticked.Add(slip.DetailId);
+            }
+            else
+            {
+                _ticked.Remove(slip.DetailId);
+            }
+        }
+        BindRows();
     }
 
     private void BindRows()
     {
-        List<PayslipItem> filtered = GetFiltered();
+        List<Payslip> filtered = GetFiltered();
         int totalPages = Math.Max(1, (int)Math.Ceiling(filtered.Count / (double)PageSize));
         _currentPage = Math.Clamp(_currentPage, 1, totalPages);
-        List<PayslipItem> pageRows = filtered.Skip((_currentPage - 1) * PageSize).Take(PageSize).ToList();
+        List<Payslip> pageRows = filtered.Skip((_currentPage - 1) * PageSize).Take(PageSize).ToList();
 
-        _grid.DataSource = pageRows.Select(item => new PayslipTableRow
+        _grid.DataSource = pageRows.Select(slip => new PayslipTableRow
         {
-            Source = item,
-            PayslipId = item.Slip.Id,
-            Employee = $"{item.Slip.Employee.FullName} ({item.Slip.Employee.EmployeeId})",
-            NetPay = new AntdUI.CellText(UiKit.Peso(item.Slip.Pay.NetPay))
+            Source = slip,
+            Ticked = _ticked,
+            TicksChanged = UpdateButtons,
+            PayslipId = slip.Id,
+            Employee = $"{slip.Details.EmployeeName} ({slip.Details.EmployeeCode})",
+            NetPay = new AntdUI.CellText(UiKit.Peso(slip.Pay.NetPay))
             {
                 Fore = AppTheme.Colors.TextDark,
                 Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold)
             },
-            Status = MctTableHelper.CreateStatusTag(item.Slip.Status)
+            Status = MctTableHelper.CreateStatusTag(slip.Status)
         }).ToList();
 
         _grid.Visible = pageRows.Count > 0;
@@ -208,179 +317,48 @@ public class PayslipManagementControl : UserControl, IRefreshablePage
             ? (ScreenLoader.LoadingText, string.Empty)
             : _payroll.Error is { } error
             ? ("Payslips are not available", error)
-            : _items.Count == 0
+            : _slips.Count == 0
                 ? ("No payslips yet", "Approve this cutoff in Payroll Processing to create its payslips.")
                 : ("No payslips found", "No payslip matches your search.");
         _pagination.SetPageInfo(pageRows.Count, filtered.Count, _currentPage, totalPages, "payslips");
-        SetFocusedItem(_focusedItem is not null && filtered.Contains(_focusedItem) ? _focusedItem : pageRows.FirstOrDefault());
+        UpdateButtons();
+        Focus(filtered.FirstOrDefault(s => s.DetailId == _focusedId) ?? pageRows.FirstOrDefault());
     }
 
-    private void SetFocusedItem(PayslipItem? item)
+    private void UpdateButtons()
     {
-        _focusedItem = item;
-        Control[] old = _previewBody.Controls.Cast<Control>().ToArray();
-        _previewBody.Controls.Clear();
-        foreach (Control control in old)
+        bool ready = !_actions.IsBusy;
+        string count = _ticked.Count > 0 ? $" ({_ticked.Count})" : string.Empty;
+        UiKit.SetText(_btnDownloadSelected, "Download Selected" + count);
+        UiKit.SetText(_btnPrintSelected, "Print Selected" + count);
+        _btnDownloadSelected.Enabled = _btnPrintSelected.Enabled = ready && _ticked.Count > 0;
+
+        List<Payslip> filtered = GetFiltered();
+        _btnExport.Enabled = ready && (_ticked.Count > 0 || filtered.Count > 0);
+        _btnRelease.Enabled = ready;
+        _selectAll.Enabled = filtered.Count > 0;
+        _updatingSelectAll = true;
+        _selectAll.Checked = filtered.Count > 0 && filtered.All(s => _ticked.Contains(s.DetailId));
+        _updatingSelectAll = false;
+    }
+
+    private void Focus(Payslip? slip)
+    {
+        _focusedId = slip?.DetailId;
+        if (slip is null)
         {
-            control.Dispose();
+            _preview.ShowMessage("No payslip selected");
         }
-
-        if (item is null)
+        else
         {
-            _previewCard.Subtitle = "No payslip selected";
-            return;
+            _preview.ShowPayslip(slip);
         }
-
-        _previewCard.Subtitle = item.Slip.Period.Label;
-
-        var stack = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 4,
-            BackColor = AppTheme.Colors.SurfaceWhite
-        };
-        stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        stack.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 54f));
-        stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 40f));
-
-        // Employee Header Strip
-        var empHeader = new RoundedPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 56,
-            CornerRadius = 10,
-            BackColor = AppTheme.Colors.SurfaceMuted,
-            BorderColor = AppTheme.Colors.BorderDefault,
-            BorderThickness = 1f,
-            Padding = new Padding(12, 6, 12, 6),
-            Margin = new Padding(0, 0, 0, 6)
-        };
-        var empTitle = new Label
-        {
-            Dock = DockStyle.Top,
-            Height = 22,
-            Text = $"{item.Slip.Employee.FullName} ({item.Slip.Employee.EmployeeId})",
-            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.TextDark,
-            UseCompatibleTextRendering = true,
-            UseMnemonic = false
-        };
-        var empMeta = new Label
-        {
-            Dock = DockStyle.Top,
-            Height = 18,
-            Text = $"{item.Slip.Employee.Company} · {item.Slip.Employee.Shift} Shift",
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
-            ForeColor = AppTheme.Colors.TextSecondary,
-            UseCompatibleTextRendering = true,
-            UseMnemonic = false
-        };
-        empHeader.Controls.Add(empMeta);
-        empHeader.Controls.Add(empTitle);
-
-        var detailsHost = new Panel
-        {
-            Dock = DockStyle.Fill,
-            AutoScroll = true,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            Margin = new Padding(0, 0, 0, 6)
-        };
-        PayrollResult pay = item.Slip.Pay;
-        detailsHost.Controls.Add(UiKit.Lines(
-        [
-            .. pay.Lines.Where(l => l.Kind == PayLineKind.Earning).Select(l => (l.Label, UiKit.Peso(l.Amount), false)),
-            ("Gross Pay", UiKit.Peso(pay.GrossPay), true),
-            .. pay.Lines.Where(l => l.Kind == PayLineKind.Deduction).Select(l => (l.Label, UiKit.Peso(-l.Amount), false)),
-            ("Total Deductions", UiKit.Peso(-pay.TotalDeductions), true)
-        ], 22f));
-
-        // Net Pay Highlight Box
-        var netBox = new RoundedPanel
-        {
-            Dock = DockStyle.Fill,
-            CornerRadius = 10,
-            BackColor = AppTheme.Colors.StatusActiveBg,
-            BorderColor = Color.FromArgb(203, 231, 220),
-            BorderThickness = 1f,
-            Padding = new Padding(14, 0, 14, 0),
-            Margin = new Padding(0, 4, 0, 6)
-        };
-        var lblNetTitle = new Label
-        {
-            Dock = DockStyle.Left,
-            Width = 140,
-            Text = "NET TAKE-HOME",
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.StatusActiveFg,
-            TextAlign = ContentAlignment.MiddleLeft,
-            UseCompatibleTextRendering = true
-        };
-        var lblNetValue = new Label
-        {
-            Dock = DockStyle.Fill,
-            Text = $"₱{item.Slip.Pay.NetPay:N2}",
-            Font = AppTheme.Typography.CreateFont(13.5f, FontStyle.Bold),
-            ForeColor = AppTheme.Colors.StatusActiveFg,
-            TextAlign = ContentAlignment.MiddleRight,
-            UseCompatibleTextRendering = true
-        };
-        netBox.Controls.Add(lblNetValue);
-        netBox.Controls.Add(lblNetTitle);
-
-        // Quick Actions
-        var btnRow = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 2,
-            RowCount = 1,
-            BackColor = AppTheme.Colors.SurfaceWhite,
-            Margin = new Padding(0),
-            Padding = new Padding(0)
-        };
-        btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        btnRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-
-        var btnDownloadSingle = new AppButton
-        {
-            Dock = DockStyle.Fill,
-            Variant = AppButtonVariant.CompactAction,
-            CornerRadius = AppTheme.Radii.InputLarge,
-            Text = "Download Payslip",
-            Height = 36,
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
-            Margin = new Padding(0, 0, 6, 0)
-        };
-        btnDownloadSingle.Click += (_, _) => _ = PayslipDocumentService.DownloadAsync(this, item.Slip);
-
-        var btnPrintSingle = new AppButton
-        {
-            Dock = DockStyle.Fill,
-            Variant = AppButtonVariant.SecondaryOutline,
-            CornerRadius = AppTheme.Radii.InputLarge,
-            Text = "Print",
-            Height = 36,
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
-            Margin = new Padding(6, 0, 0, 0)
-        };
-        btnPrintSingle.Click += (_, _) => PayslipDocumentService.ShowPrintPreview(FindForm(), item.Slip);
-
-        btnRow.Controls.Add(btnDownloadSingle, 0, 0);
-        btnRow.Controls.Add(btnPrintSingle, 1, 0);
-
-        stack.Controls.Add(empHeader, 0, 0);
-        stack.Controls.Add(detailsHost, 0, 1);
-        stack.Controls.Add(netBox, 0, 2);
-        stack.Controls.Add(btnRow, 0, 3);
-        _previewBody.Controls.Add(stack);
     }
 
     private async Task ReleaseAsync()
     {
         if (_payroll.Sheet is not { } sheet || !ConfirmModal.Show(FindForm(), "Release Payslips",
-            $"Release all {_items.Count} payslip(s) for {sheet.Period.Label}? Loan payments are recorded and this payroll can never be changed again.",
+            $"Release all {_slips.Count} payslip(s) for {sheet.Period.Label}? Loan payments are recorded and this payroll can never be changed again.",
             confirmText: "Release Payslips"))
         {
             return;
@@ -389,30 +367,8 @@ public class PayslipManagementControl : UserControl, IRefreshablePage
             (token, company) => AppServices.PayrollRuns.ReleaseAsync(token, company, sheet.Period.Start));
         if (!AppServices.HandleAuthorizationFailure(result, FindForm()))
         {
-            await _payroll.ReloadAsync();
+            await Task.WhenAll(_payroll.ReloadAsync(), _history.RefreshAsync());
             UiKit.Info(this, $"The payslips for {sheet.Period.Label} are released.", "Release Complete");
         }
-    }
-
-    private void ExportBatchCsv()
-    {
-        List<PayslipItem> filtered = GetFiltered();
-        List<PayslipItem> targets = filtered.Any(i => i.IsSelected) ? filtered.Where(i => i.IsSelected).ToList() : filtered;
-        if (targets.Count == 0)
-        {
-            UiKit.Info(this, "There are no payslips to export.", "Export");
-            return;
-        }
-
-        var sb = new StringBuilder();
-        sb.AppendLine("PayslipID,EmployeeID,EmployeeName,Company,Period,PayDate,BasicPay,GrossPay,Deductions,NetPay,Status");
-        foreach (Payslip s in targets.Select(t => t.Slip))
-        {
-            sb.AppendLine(string.Join(",",
-                UiKit.Csv(s.Id), UiKit.Csv(s.Employee.EmployeeId), UiKit.Csv(s.Employee.FullName), UiKit.Csv(s.Employee.Company),
-                UiKit.Csv(s.Period.Label), UiKit.Csv(s.Period.PayDateLabel), UiKit.Csv(s.Pay.BasicPay),
-                UiKit.Csv(s.Pay.GrossPay), UiKit.Csv(s.Pay.TotalDeductions), UiKit.Csv(s.Pay.NetPay), UiKit.Csv(s.Status)));
-        }
-        UiKit.SaveText(this, $"MCT_Payslips_{targets[0].Slip.Period.Code}.csv", sb.ToString());
     }
 }

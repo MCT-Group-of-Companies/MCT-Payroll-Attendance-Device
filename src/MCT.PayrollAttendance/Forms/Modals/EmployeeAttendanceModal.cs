@@ -32,16 +32,17 @@ public class EmployeeAttendanceModal : BaseModalForm
         string role,
         string empId)
     {
-        Size = new Size(774, 683);
+        Size = new Size(800, 683);
+        ApplyModalSize(ModalSize.Large);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var header = BuildUnifiedHeader("Employee Attendance Details", asBadge: true);
 
-        // Top Employee Details Card (730x214)
+        // Top Employee Details Card (752x214)
         var detailsCard = new RoundedPanel
         {
-            Location = new Point(22, 90),
-            Size = new Size(730, 214),
+            Location = new Point(24, 84),
+            Size = new Size(752, 214),
             CornerRadius = 14,
             BackColor = AppTheme.Colors.SurfaceWhite,
             BorderColor = AppTheme.Colors.BorderSubtle
@@ -145,7 +146,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         Control avgHours = AddMetadataRow(detailsCard, 375, 102, "Avg. Work Hours", "-", true);
         Control avgOvertime = AddMetadataRow(detailsCard, 375, 142, "Avg. Overtime", "-", true);
 
-        // Attendance Summary (730x107)
+        // Attendance Summary (752x74)
         var lblSummaryHeading = new Label
         {
             Text = "Attendance Summary",
@@ -153,13 +154,13 @@ public class EmployeeAttendanceModal : BaseModalForm
             ForeColor = AppTheme.Colors.TextPrimary,
             UseCompatibleTextRendering = true,
             AutoSize = true,
-            Location = new Point(22, 322)
+            Location = new Point(24, 316)
         };
 
         var summaryBox = new RoundedPanel
         {
-            Location = new Point(22, 348),
-            Size = new Size(730, 74),
+            Location = new Point(24, 342),
+            Size = new Size(752, 74),
             CornerRadius = 5,
             BackColor = AppTheme.Colors.SurfaceWhite,
             BorderColor = AppTheme.Colors.BorderSubtle
@@ -167,12 +168,12 @@ public class EmployeeAttendanceModal : BaseModalForm
         summaryBox.Paint += (_, e) =>
         {
             using var pen = new Pen(AppTheme.Colors.BorderSubtle, 1f);
-            e.Graphics.DrawLine(pen, 243, 0, 243, 74);
-            e.Graphics.DrawLine(pen, 486, 0, 486, 74);
+            e.Graphics.DrawLine(pen, 250, 0, 250, 74);
+            e.Graphics.DrawLine(pen, 501, 0, 501, 74);
         };
         Label present = AddSummaryColumn(summaryBox, 16, "Total Present Days", "-");
-        Label absent = AddSummaryColumn(summaryBox, 259, "Total Absent Days", "-");
-        Label late = AddSummaryColumn(summaryBox, 502, "Total Late Days", "-");
+        Label absent = AddSummaryColumn(summaryBox, 266, "Total Absent Days", "-");
+        Label late = AddSummaryColumn(summaryBox, 517, "Total Late Days", "-");
 
         var lblMonth = new Label
         {
@@ -181,7 +182,7 @@ public class EmployeeAttendanceModal : BaseModalForm
             ForeColor = AppTheme.Colors.TextPrimary,
             UseCompatibleTextRendering = true,
             AutoSize = true,
-            Location = new Point(22, 456)
+            Location = new Point(24, 448)
         };
 
         var btnExport = new AppButton
@@ -192,7 +193,7 @@ public class EmployeeAttendanceModal : BaseModalForm
             LeadingIcon = AppButtonIcon.Export,
             Size = new Size(134, 36),
             Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
-            Location = new Point(492, 446)
+            Location = new Point(486, 438)
         };
         btnExport.Enabled = false;
         btnExport.Click += (_, _) => ExportEmployeeCsv(name);
@@ -200,7 +201,7 @@ public class EmployeeAttendanceModal : BaseModalForm
         var filterDropdown = new FilterDropdown
         {
             Size = new Size(146, 40),
-            Location = new Point(606, 444)
+            Location = new Point(630, 436)
         };
         filterDropdown.SetItems(["All", "Early", "Late", "Half Day", "Absent", "Unconfirmed"], "All");
         filterDropdown.SelectedItemChanged += (_, val) =>
@@ -208,12 +209,11 @@ public class EmployeeAttendanceModal : BaseModalForm
             _statusFilter = val;
             BindGridRows();
         };
-        btnExport.Location = new Point(458, 446);
 
         _grid = MctTableHelper.CreateTable(rowHeight: 40, headerHeight: 38);
         _grid.Dock = DockStyle.None;
-        _grid.Location = new Point(22, 496);
-        _grid.Size = new Size(730, 165);
+        _grid.Location = new Point(24, 488);
+        _grid.Size = new Size(752, 170);
         _grid.Columns =
         [
             new AntdUI.Column("Date", "Start Date", AntdUI.ColumnAlign.Left) { Width = "22%", Ellipsis = true },

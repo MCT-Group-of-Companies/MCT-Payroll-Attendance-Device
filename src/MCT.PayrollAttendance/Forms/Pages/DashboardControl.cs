@@ -46,13 +46,13 @@ public class DashboardControl : UserControl, IRefreshablePage
 
         var loading = new EmptyState { Title = ScreenLoader.LoadingText, Description = string.Empty, ActionText = string.Empty };
         Controls.Add(loading);
-        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36);
+        var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 40);
         if (supCompanyFilter is not null)
         {
             var topFilterBar = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 44,
+                Height = 48,
                 BackColor = AppTheme.Colors.SurfaceWhite,
                 Padding = new Padding(0, 0, 0, 6)
             };

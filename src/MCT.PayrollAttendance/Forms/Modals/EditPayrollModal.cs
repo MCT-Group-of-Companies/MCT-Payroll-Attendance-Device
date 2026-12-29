@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Services;
@@ -26,6 +26,7 @@ public class EditPayrollModal : BaseModalForm
         bool canEdit = sheet.Preview is not null;
         Size = new Size(canEdit ? 880 : 540, 720);
         MinimumSize = new Size(canEdit ? 800 : 500, 660);
+        ApplyModalSize(ModalSize.Large);
 
         // The computed amount is the placeholder; an empty box keeps following attendance.
         PayrollResult automatic = sheet.Preview?.Invoke(row, PayrollAdjustments.None) ?? row.Pay;
@@ -77,14 +78,16 @@ public class EditPayrollModal : BaseModalForm
         }
         body.Controls.Add(title);
 
-        AppButton close = UiKit.Button(canEdit ? "Cancel" : "Close", AppButtonVariant.SecondaryOutline, () =>
+        Controls.Add(body);
+        if (canEdit)
         {
-            DialogResult = DialogResult.Cancel;
-            Close();
-        }, 42);
-        Panel footer = canEdit
-            ? BuildUnifiedFooter(
-                close,
+            AppButton cancel = UiKit.Button("Cancel", AppButtonVariant.SecondaryOutline, () =>
+            {
+                DialogResult = DialogResult.Cancel;
+                Close();
+            }, 42);
+            Controls.Add(BuildUnifiedFooter(
+                cancel,
                 UiKit.Button("Use Automatic Amounts", AppButtonVariant.SecondaryOutline, () => SaveAsync(PayrollAdjustments.None), 42),
                 UiKit.Button("Save Changes", AppButtonVariant.PrimaryStandard, async () =>
                 {
@@ -92,11 +95,8 @@ public class EditPayrollModal : BaseModalForm
                     {
                         await SaveAsync(edits);
                     }
-                }, 42))
-            : BuildUnifiedFooter(close);
-
-        Controls.Add(body);
-        Controls.Add(footer);
+                }, 42)));
+        }
         Controls.Add(BuildUnifiedHeader(canEdit ? "Edit Pay" : "Pay Breakdown"));
         ShowPay();
     }

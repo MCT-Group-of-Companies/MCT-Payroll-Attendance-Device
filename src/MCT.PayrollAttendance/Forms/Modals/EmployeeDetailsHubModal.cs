@@ -1,4 +1,4 @@
-using System.Drawing.Drawing2D;
+﻿using System.Drawing.Drawing2D;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Models;
@@ -16,6 +16,7 @@ public class EmployeeDetailsHubModal : BaseModalForm
     {
         Size = new Size(800, 820);
         MinimumSize = new Size(660, 620);
+        ApplyModalSize(ModalSize.Large);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var header = BuildUnifiedHeader("Employee Details", asBadge: true);

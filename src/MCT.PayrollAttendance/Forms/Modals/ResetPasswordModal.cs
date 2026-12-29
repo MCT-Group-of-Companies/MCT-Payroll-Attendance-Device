@@ -1,4 +1,4 @@
-using MCT.PayrollAttendance.Configuration;
+﻿using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Services.Validation;
 
@@ -15,6 +15,7 @@ public class ResetPasswordModal : BaseModalForm
     public ResetPasswordModal()
     {
         Size = new Size(632, 520);
+        ApplyModalSize(ModalSize.Medium);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var bodyHost = new TableLayoutPanel

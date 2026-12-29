@@ -1,4 +1,4 @@
-using MCT.PayrollAttendance.Configuration;
+﻿using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 
 namespace MCT.PayrollAttendance.Forms.Modals;
@@ -15,6 +15,7 @@ public class VerifyEmailModal : BaseModalForm
     public VerifyEmailModal(string email = "Johndoe@sbsi.com")
     {
         Size = new Size(632, 520);
+        ApplyModalSize(ModalSize.Medium);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var bodyHost = new TableLayoutPanel

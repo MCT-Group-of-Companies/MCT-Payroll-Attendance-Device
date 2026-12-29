@@ -1,4 +1,4 @@
-using MCT.PayrollAttendance.Configuration;
+﻿using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
 
 namespace MCT.PayrollAttendance.Forms.Modals;
@@ -13,6 +13,7 @@ public class PasswordUpdatedModal : BaseModalForm
     public PasswordUpdatedModal()
     {
         Size = new Size(632, 520);
+        ApplyModalSize(ModalSize.Medium);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var bodyHost = new TableLayoutPanel

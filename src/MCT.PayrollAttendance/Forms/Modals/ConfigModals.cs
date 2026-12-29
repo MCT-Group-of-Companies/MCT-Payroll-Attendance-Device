@@ -50,8 +50,9 @@ public sealed class HolidayModal : SaveModal
 
     public HolidayModal(HolidayDto? holiday, DateOnly defaultDate)
     {
-        Size = new Size(520, 400);
-        DateTimePicker date = UiKit.DatePicker(holiday?.Date ?? defaultDate);
+        Size = new Size(640, 360);
+        ApplyModalSize(ModalSize.Medium);
+        AntdUI.DatePicker date = UiKit.DatePicker(holiday?.Date ?? defaultDate);
         date.Enabled = holiday is null;
         AppTextBox name = UiKit.Field("Holiday name", holiday?.Name ?? string.Empty, "e.g. Christmas Day");
         FilterDropdown type = UiKit.Dropdown(Types, Types[holiday?.Type == HolidayType.Special ? 1 : 0]);
@@ -117,7 +118,8 @@ public sealed class PayItemModal : SaveModal
     /// <param name="start">The day this change will start. The user sees it here and cannot choose it.</param>
     public PayItemModal(PayrollItemDto? item, DateOnly start, IReadOnlyList<EmployeeDto> employees)
     {
-        Size = new Size(640, 720);
+        Size = new Size(800, 600);
+        ApplyModalSize(ModalSize.Large);
         AppTextBox name = UiKit.Field("Name", item?.Name ?? string.Empty, "e.g. Rice Allowance, Uniform");
         FilterDropdown kind = UiKit.Dropdown(["Allowance (adds pay)", "Deduction (reduces pay)"], item?.IsEarning == false ? "Deduction (reduces pay)" : null);
         kind.Enabled = item is null;
@@ -128,19 +130,24 @@ public sealed class PayItemModal : SaveModal
         FilterDropdown eligibility = UiKit.Dropdown(Eligibilities.Select(e => e.Label), LabelOf(Eligibilities, item?.Eligibility ?? "ALL"));
         FilterDropdown taxable = UiKit.Dropdown(["Yes", "No"], item?.IsTaxable == false ? "No" : "Yes");
         DateOnly? end = item?.EffectiveTo >= start ? item.EffectiveTo : null;
-        DateTimePicker to = UiKit.DatePicker(end ?? start.AddYears(1));
+        AntdUI.DatePicker to = UiKit.DatePicker(end, allowClear: true, placeholder: "No end date");
         to.MinDate = start.ToDateTime(TimeOnly.MinValue);
-        to.ShowCheckBox = true;
-        to.Checked = end is not null;
         Label starts = UiKit.Text(
             $"{(item is null ? "Starts" : "This change starts")} on {UiKit.Date(start)}. Approved payrolls stay the same.",
             AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular), AppTheme.Colors.TextSecondary);
         starts.Margin = new Padding(6, 4, 6, 4);
 
         CheckedListBox people = PeopleList(employees, item?.EmployeeIds);
-        TableLayoutPanel peopleBox = UiKit.Labeled("Selected employees", people);
+        TableLayoutPanel peopleBox = UiKit.Labeled("Selected employees", UiKit.RoundedListCard(people, DockStyle.Top, height: 124));
         peopleBox.Height = 150;
-        void ShowPeople() => peopleBox.Visible = eligibility.SelectedItem == "Selected employees";
+        void ShowPeople()
+        {
+            bool show = eligibility.SelectedItem == "Selected employees";
+            peopleBox.Visible = show;
+            int targetH = show ? 740 : 600;
+            MinimumSize = new Size(Width, targetH);
+            Height = targetH;
+        }
         eligibility.SelectedItemChanged += (_, _) => ShowPeople();
         TableLayoutPanel taxBox = UiKit.Labeled("Taxable", taxable);
         void ShowTax() => taxBox.Visible = kind.SelectedItem.StartsWith("Allowance", StringComparison.Ordinal);
@@ -174,7 +181,7 @@ public sealed class PayItemModal : SaveModal
                     calc == "PERCENT_BASIC" ? value / 100m : value,
                     CodeOf(Eligibilities, eligibility.SelectedItem),
                     taxable.SelectedItem == "Yes",
-                    to.Checked ? UiKit.ValueOf(to) : null,
+                    to.Value.HasValue ? DateOnly.FromDateTime(to.Value.Value.Date) : null,
                     people.CheckedIndices.Cast<int>().Select(i => employees[i].EmployeeId).ToList());
                 var result = await AppServices.ForActiveCompanyAsync(
                     (token, company) => AppServices.Configuration.SaveItemAsync(token, company, request, start));
@@ -276,6 +283,7 @@ public sealed class ShiftModal : SaveModal
     public ShiftModal(ShiftDto? shift, IReadOnlyCollection<string> usedNames)
     {
         Size = new Size(560, 520);
+        ApplyModalSize(ModalSize.Medium);
         ShiftTimes times = shift?.Times ?? ShiftTimes.Standard;
         string suggested = shift?.Name ?? NextName(usedNames);
         AppTextBox name = UiKit.Field("Shift name", suggested, suggested);

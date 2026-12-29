@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
@@ -26,6 +26,7 @@ public sealed class ThirteenthMonthModal : BaseModalForm
     public ThirteenthMonthModal()
     {
         Size = new Size(760, 620);
+        ApplyModalSize(ModalSize.Large);
         int thisYear = DateTime.Today.Year;
         FilterDropdown year = UiKit.Dropdown(Enumerable.Range(0, 3).Select(i => (thisYear - i).ToString(CultureInfo.InvariantCulture)));
         year.Dock = DockStyle.Left;
@@ -53,7 +54,6 @@ public sealed class ThirteenthMonthModal : BaseModalForm
         body.Controls.Add(top);
         Controls.Add(body);
         Controls.Add(BuildUnifiedFooter(
-            UiKit.Button("Close", AppButtonVariant.SecondaryOutline, Close, 42),
             UiKit.Button("Export CSV", AppButtonVariant.PrimaryStandard, Export, 42)));
         Controls.Add(BuildUnifiedHeader("13th Month Pay"));
 

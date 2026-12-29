@@ -12,7 +12,8 @@ public class ViewDetailsModal : BaseModalForm
     public ViewDetailsModal(EmployeeRecord employee)
     {
         (string initials, string name, string company) = (employee.Initials, employee.FullName, employee.Company);
-        Size = new Size(640, 656);
+        Size = new Size(800, 636);
+        ApplyModalSize(ModalSize.Large);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var header = BuildUnifiedHeader("Employee Information");
@@ -36,7 +37,7 @@ public class ViewDetailsModal : BaseModalForm
         var profileRow = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 88,
+            Height = 80,
             ColumnCount = 2,
             RowCount = 1,
             BackColor = Color.Transparent,
@@ -44,22 +45,28 @@ public class ViewDetailsModal : BaseModalForm
         };
         profileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 84f));
         profileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        profileRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         var avatar = new AvatarBadge
         {
             Initials = initials,
             Size = new Size(68, 68),
             Font = AppTheme.Typography.CreateFont(19f, FontStyle.Bold),
-            Margin = new Padding(0, 4, 0, 0)
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0)
         };
 
         var nameStack = new FlowLayoutPanel
         {
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.None,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Anchor = AnchorStyles.Left,
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
             BackColor = Color.Transparent,
-            Padding = new Padding(0, 6, 0, 0)
+            Padding = new Padding(0),
+            Margin = new Padding(0)
         };
         nameStack.Controls.Add(new Label
         {
@@ -224,20 +231,6 @@ public class ViewDetailsModal : BaseModalForm
         body.Controls.Add(attendanceCard, 0, 3);
 
         // Footer
-        var btnClose = new AppButton
-        {
-            Variant = AppButtonVariant.SecondaryOutline,
-            Text = "Close",
-            Font = AppTheme.Typography.CreateFont(11.5f, FontStyle.Bold),
-            Size = new Size(110, 44),
-            Margin = new Padding(0, 0, 12, 0)
-        };
-        btnClose.Click += (_, _) =>
-        {
-            DialogResult = DialogResult.Cancel;
-            Close();
-        };
-
         var btnAttendance = new AppButton
         {
             Variant = AppButtonVariant.PrimaryStandard,
@@ -251,7 +244,7 @@ public class ViewDetailsModal : BaseModalForm
             attModal.ShowDialog(this);
         };
 
-        var footer = BuildUnifiedFooter(btnClose, btnAttendance);
+        var footer = BuildUnifiedFooter(btnAttendance);
 
         Controls.Add(body);
         Controls.Add(header);

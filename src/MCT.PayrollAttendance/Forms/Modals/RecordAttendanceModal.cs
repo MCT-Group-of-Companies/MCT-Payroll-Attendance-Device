@@ -21,6 +21,7 @@ public sealed class RecordAttendanceModal : SaveModal
     {
         Size = new Size(620, 700);
         MinimumSize = new Size(580, 660);
+        ApplyModalSize(ModalSize.Large);
 
         List<string> employeeLabels = activeEmployees
             .Select(e => $"{e.EmployeeName} ({e.EmployeeCode})")
@@ -31,7 +32,7 @@ public sealed class RecordAttendanceModal : SaveModal
         DateOnly defaultDate = today < period.Start
             ? period.Start
             : (today > period.End ? period.End : today);
-        DateTimePicker dtDate = UiKit.DatePicker(defaultDate);
+        AntdUI.DatePicker dtDate = UiKit.DatePicker(defaultDate);
         dtDate.MinDate = period.Start.ToDateTime(TimeOnly.MinValue);
         dtDate.MaxDate = period.End.ToDateTime(TimeOnly.MinValue);
 

@@ -20,7 +20,8 @@ public sealed class PayrollPeriodLoader
         _changed = changed;
         Picker = UiKit.Dropdown([]);
         Picker.Dock = DockStyle.None;
-        Picker.Size = new Size(235, 38);
+        Picker.Size = new Size(245, 40);
+        Picker.SetFontSize(10.5f);
         Picker.SelectedItemChanged += (_, _) => _ = ReloadAsync();
     }
 

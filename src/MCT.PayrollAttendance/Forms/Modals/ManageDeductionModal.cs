@@ -1,4 +1,4 @@
-using MCT.PayrollAttendance.Controls;
+﻿using MCT.PayrollAttendance.Controls;
 using MCT.PayrollAttendance.Services;
 using MCT.PayrollAttendance.Services.Employees;
 using MCT.PayrollAttendance.Services.Payroll;
@@ -27,6 +27,7 @@ public class ManageDeductionModal : SaveModal
     {
         Size = new Size(620, 560);
         MinimumSize = new Size(560, 540);
+        ApplyModalSize(ModalSize.Large);
         string Name(EmployeeDto e) => $"{e.EmployeeName} ({e.EmployeeCode})";
         FilterDropdown employee = UiKit.Dropdown(employees.Select(Name));
         employee.Enabled = employees.Count > 1;

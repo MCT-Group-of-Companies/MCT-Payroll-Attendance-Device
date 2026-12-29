@@ -21,7 +21,8 @@ public enum AppButtonIcon
 {
     None,
     Import,
-    Export
+    Export,
+    Refresh
 }
 
 /// <summary>
@@ -85,8 +86,8 @@ public class AppButton : Button
                 Height = 49;
                 break;
             case AppButtonVariant.CompactAction:
-                _cornerRadius = AppTheme.Radii.ButtonCompact;
-                Height = 36;
+                _cornerRadius = AppTheme.Radii.Button;
+                Height = 40;
                 break;
             case AppButtonVariant.SecondaryOutline:
                 _cornerRadius = AppTheme.Radii.Button;
@@ -307,9 +308,9 @@ public class AppButton : Button
                 Color.White),
 
             AppButtonVariant.SecondaryOutline => (
-                _isPressed ? AppTheme.Colors.BorderSubtle : (_isHovered ? AppTheme.Colors.SurfaceMuted : AppTheme.Colors.SurfaceModal),
-                AppTheme.Colors.BorderModal,
-                AppTheme.Colors.TextPrimary),
+                _isPressed ? AppTheme.Colors.SurfaceOffDay : (_isHovered ? AppTheme.Colors.SurfaceInput : AppTheme.Colors.SurfaceWhite),
+                _isHovered || _isPressed ? AppTheme.Colors.PrimarySolid : AppTheme.Colors.BorderInput,
+                AppTheme.Colors.TextDark),
 
             AppButtonVariant.Danger => (
                 _isPressed ? AppTheme.Colors.ErrorBorder : (_isHovered ? Color.FromArgb(232, 92, 92) : AppTheme.Colors.ErrorText),
@@ -338,6 +339,18 @@ public class AppButton : Button
             EndCap = LineCap.Round,
             LineJoin = LineJoin.Round
         };
+
+        if (icon == AppButtonIcon.Refresh)
+        {
+            g.DrawArc(pen, x + 2, y + 2, 10, 10, 35, 290);
+            g.DrawLines(pen,
+            [
+                new Point(x + 9, y + 1),
+                new Point(x + 12, y + 4),
+                new Point(x + 8, y + 5)
+            ]);
+            return;
+        }
 
         // Shared bottom tray
         g.DrawLines(pen,

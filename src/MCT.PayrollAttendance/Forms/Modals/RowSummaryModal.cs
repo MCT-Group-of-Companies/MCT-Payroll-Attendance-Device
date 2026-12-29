@@ -15,27 +15,11 @@ public sealed class RowSummaryModal : BaseModalForm
 
         var header = BuildUnifiedHeader(title, asBadge: false);
 
-        var btnClose = new AppButton
-        {
-            Variant = AppButtonVariant.CompactAction,
-            CornerRadius = AppTheme.Radii.InputLarge,
-            Text = "Close",
-            Size = new Size(132, 40),
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold)
-        };
-        btnClose.Click += (_, _) =>
-        {
-            DialogResult = DialogResult.OK;
-            Close();
-        };
-
-        var footer = BuildUnifiedFooter(btnClose);
-
         var body = new Panel
         {
             Dock = DockStyle.Fill,
             BackColor = AppTheme.Colors.SurfaceModal,
-            Padding = new Padding(24, 16, 24, 16)
+            Padding = new Padding(24, 16, 24, 24)
         };
 
         Label? lblSubtitle = null;
@@ -46,10 +30,10 @@ public sealed class RowSummaryModal : BaseModalForm
                 Text = subtitle,
                 Dock = DockStyle.Top,
                 AutoSize = true,
-                MaximumSize = new Size(492, 0),
+                MaximumSize = new Size(752, 0),
                 UseCompatibleTextRendering = true,
                 UseMnemonic = false,
-                Font = AppTheme.Typography.CreateFont(10f, FontStyle.Regular),
+                Font = AppTheme.Typography.CreateFont(11f, FontStyle.Regular),
                 ForeColor = AppTheme.Colors.TextSecondary,
                 Padding = new Padding(0, 0, 0, 14)
             };
@@ -96,22 +80,22 @@ public sealed class RowSummaryModal : BaseModalForm
                 Dock = DockStyle.Top,
                 UseCompatibleTextRendering = true,
                 UseMnemonic = false,
-                Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+                Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
                 ForeColor = AppTheme.Colors.TextSecondary,
-                Padding = new Padding(0, 5, 10, 5)
+                Padding = new Padding(0, 7, 10, 7)
             };
 
             var lblVal = new Label
             {
                 Text = string.IsNullOrWhiteSpace(value) ? "—" : value,
                 AutoSize = true,
-                MaximumSize = new Size(272, 0),
+                MaximumSize = new Size(440, 0),
                 Dock = DockStyle.Top,
                 UseCompatibleTextRendering = true,
                 UseMnemonic = false,
-                Font = AppTheme.Typography.CreateFont(9.8f, i == 0 ? FontStyle.Bold : FontStyle.Regular),
+                Font = AppTheme.Typography.CreateFont(11f, i == 0 ? FontStyle.Bold : FontStyle.Regular),
                 ForeColor = AppTheme.Colors.TextPrimary,
-                Padding = new Padding(0, 5, 0, 5)
+                Padding = new Padding(0, 7, 0, 7)
             };
 
             summaryGrid.Controls.Add(lblKey, 0, i);
@@ -126,23 +110,19 @@ public sealed class RowSummaryModal : BaseModalForm
         }
 
         Controls.Add(body);
-        Controls.Add(footer);
         Controls.Add(header);
 
-        AcceptButton = btnClose;
-        CancelButton = btnClose;
-
         PerformLayout();
-        int subHeight = lblSubtitle?.GetPreferredSize(new Size(492, 0)).Height ?? 0;
+        int subHeight = lblSubtitle?.GetPreferredSize(new Size(752, 0)).Height ?? 0;
         int contentHeight = header.Height
-            + footer.Height
             + body.Padding.Vertical
             + subHeight
-            + summaryCard.GetPreferredSize(new Size(492, 0)).Height
-            + 24;
-        int targetHeight = Math.Clamp(contentHeight, 320, 720);
+            + summaryCard.GetPreferredSize(new Size(752, 0)).Height
+            + 20;
+        int targetHeight = Math.Clamp(contentHeight, 240, 680);
         Size = new Size(540, targetHeight);
         MinimumSize = new Size(500, targetHeight);
+        ApplyModalSize(ModalSize.Large);
     }
 
     public static void Show(IWin32Window? owner, string title, string? subtitle, params (string Label, string Value)[] fields)

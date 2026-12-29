@@ -164,7 +164,8 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         Padding = new Padding(0, 6, 0, 10);
 
         // 1. Top Action Bar: Cutoff picker + status on left; company filter + Template + Import on right
-        _periodPicker = new FilterDropdown { Size = new Size(235, 36), Margin = new Padding(0, 0, 12, 0) };
+        _periodPicker = new FilterDropdown { Size = new Size(245, 40), Margin = new Padding(0, 0, 12, 0) };
+        _periodPicker.SetFontSize(10.5f);
         _periodPicker.SetItems([ScreenLoader.LoadingText], ScreenLoader.LoadingText);
         _periodPicker.SelectedItemChanged += (_, label) =>
         {
@@ -180,10 +181,10 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         _statusLabel = new Label
         {
             AutoSize = true,
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Regular),
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Regular),
             ForeColor = AppTheme.Colors.TextSecondary,
             TextAlign = ContentAlignment.MiddleLeft,
-            Margin = new Padding(4, 9, 0, 0),
+            Margin = new Padding(4, 10, 0, 0),
             UseCompatibleTextRendering = true
         };
 
@@ -193,8 +194,8 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
         {
             Variant = AppButtonVariant.SecondaryOutline,
             Text = "Download CSV Template",
-            Size = new Size(178, 36),
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold),
+            Size = new Size(210, 40),
+            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold),
             Margin = new Padding(0, 0, 8, 0)
         };
         btnTemplate.Click += (_, _) => DownloadCsvTemplate();
@@ -205,14 +206,14 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
             CornerRadius = AppTheme.Radii.Button,
             Text = "Import Excel / CSV",
             LeadingIcon = AppButtonIcon.Import,
-            Size = new Size(184, 36),
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold)
+            Size = new Size(202, 40),
+            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold)
         };
         btnImport.Click += async (_, _) => await UploadAttendanceFileAsync();
 
         Panel actionBar = UiKit.ActionBar(
             leftFlow,
-            FilterDropdown.CreateSupervisorCompanyFilter(this, height: 36),
+            FilterDropdown.CreateSupervisorCompanyFilter(this, height: 40),
             btnTemplate,
             btnImport);
 
@@ -561,17 +562,17 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
     {
         panel = new Panel { BackColor = AppTheme.Colors.SurfaceWhite };
 
-        var toolbar = new Panel { Dock = DockStyle.Top, Height = 48, Padding = new Padding(0, 2, 0, 8), BackColor = AppTheme.Colors.SurfaceWhite };
+        var toolbar = new Panel { Dock = DockStyle.Top, Height = 50, Padding = new Padding(0, 2, 0, 8), BackColor = AppTheme.Colors.SurfaceWhite };
         var search = new SearchInput { Dock = DockStyle.Fill, PlaceholderText = "Search employee name, code, remarks, or status..." };
         search.SearchTextChanged += (_, _) => { _dailyPage = 1; BindDailyGrid(); };
 
-        var statusFilter = new FilterDropdown { Size = new Size(144, 36), Margin = new Padding(8, 0, 8, 0) };
+        var statusFilter = new FilterDropdown { Size = new Size(152, 40), Margin = new Padding(8, 0, 8, 0) };
         statusFilter.SetItems(["All", "Actual", "Projected", "Unconfirmed", "Early", "Late", "Half Day", "Absent", "Overtime Only"], "All");
         statusFilter.SelectedItemChanged += (_, _) => { _dailyPage = 1; BindDailyGrid(); };
 
-        var btnRecord = UiKit.Button("Record Attendance", AppButtonVariant.CompactAction, OpenRecordAttendanceModalAsync, 36);
-        var btnProjected = UiKit.Button("Projected Days", AppButtonVariant.SecondaryOutline, OpenProjectedModal, 36);
-        var btnPostAdj = UiKit.Button("Post-Dist. Adjustment", AppButtonVariant.SecondaryOutline, () => OpenNewAdjustmentModal(), 36);
+        var btnRecord = UiKit.Button("Record Attendance", AppButtonVariant.CompactAction, OpenRecordAttendanceModalAsync);
+        var btnProjected = UiKit.Button("Projected Days", AppButtonVariant.SecondaryOutline, OpenProjectedModal);
+        var btnPostAdj = UiKit.Button("Post-Dist. Adjustment", AppButtonVariant.SecondaryOutline, () => OpenNewAdjustmentModal());
 
         var rightTools = UiKit.Row(statusFilter, btnRecord, btnProjected, btnPostAdj);
         rightTools.Dock = DockStyle.Right;
@@ -633,8 +634,8 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
     {
         panel = new Panel { BackColor = AppTheme.Colors.SurfaceWhite };
 
-        var topRow = new Panel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(0, 2, 0, 6), BackColor = AppTheme.Colors.SurfaceWhite };
-        var draftSelector = new FilterDropdown { Size = new Size(280, 36), Margin = new Padding(0, 0, 8, 0) };
+        var topRow = new Panel { Dock = DockStyle.Top, Height = 48, Padding = new Padding(0, 2, 0, 6), BackColor = AppTheme.Colors.SurfaceWhite };
+        var draftSelector = new FilterDropdown { Size = new Size(285, 40), Margin = new Padding(0, 0, 8, 0) };
         draftSelector.SetItems(["No active draft batches"], "No active draft batches");
         draftSelector.SelectedItemChanged += (_, label) =>
         {
@@ -647,14 +648,14 @@ public class AttendanceTimekeepingControl : UserControl, IRefreshablePage
             }
         };
 
-        var stagedFilter = new FilterDropdown { Size = new Size(150, 36), Margin = new Padding(0, 0, 8, 0) };
+        var stagedFilter = new FilterDropdown { Size = new Size(154, 40), Margin = new Padding(0, 0, 8, 0) };
         stagedFilter.SetItems(["All", "Errors", "Incomplete", "Conflicts", "Excluded"], "All");
         stagedFilter.SelectedItemChanged += (_, _) => { _stagedPage = 1; BindStagedGrid(); };
 
-        var btnOverwriteAll = UiKit.Button("Overwrite All", AppButtonVariant.SecondaryOutline, () => BulkResolveConflictsAsync(AttendanceImportService.ConflictOverwrite), 36);
-        var btnKeepAll = UiKit.Button("Keep All", AppButtonVariant.SecondaryOutline, () => BulkResolveConflictsAsync(AttendanceImportService.ConflictKeep), 36);
-        var btnCancelDraft = UiKit.Button("Cancel Draft", AppButtonVariant.Danger, CancelActiveDraftAsync, 36);
-        var btnCommitDraft = UiKit.Button("Commit to Attendance", AppButtonVariant.CompactAction, CommitActiveDraftAsync, 36);
+        var btnOverwriteAll = UiKit.Button("Overwrite All", AppButtonVariant.SecondaryOutline, () => BulkResolveConflictsAsync(AttendanceImportService.ConflictOverwrite));
+        var btnKeepAll = UiKit.Button("Keep All", AppButtonVariant.SecondaryOutline, () => BulkResolveConflictsAsync(AttendanceImportService.ConflictKeep));
+        var btnCancelDraft = UiKit.Button("Cancel Draft", AppButtonVariant.Danger, CancelActiveDraftAsync);
+        var btnCommitDraft = UiKit.Button("Commit to Attendance", AppButtonVariant.CompactAction, CommitActiveDraftAsync);
 
         var leftControls = UiKit.Row(draftSelector, stagedFilter);
         leftControls.Dock = DockStyle.Left;

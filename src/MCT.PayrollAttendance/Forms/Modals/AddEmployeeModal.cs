@@ -60,6 +60,7 @@ public class AddEmployeeModal : BaseModalForm
 
         Size = new Size(780, 920);
         MinimumSize = new Size(660, 680);
+        ApplyModalSize(ModalSize.Large);
         BackColor = AppTheme.Colors.SurfaceModal;
 
         var header = BuildUnifiedHeader(_isEditMode ? "Edit Employee" : "Add Employee", asBadge: false);
@@ -141,12 +142,10 @@ public class AddEmployeeModal : BaseModalForm
 
         _chkCompanies = new CheckedListBox
         {
-            Dock = DockStyle.Fill,
             CheckOnClick = true,
-            Height = 96,
-            Font = AppTheme.Typography.Body(),
-            BorderStyle = BorderStyle.FixedSingle
+            Font = AppTheme.Typography.Body()
         };
+        var companiesCard = UiKit.RoundedListCard(_chkCompanies, DockStyle.Fill);
 
         _lblCompanyError = new Label
         {
@@ -162,7 +161,7 @@ public class AddEmployeeModal : BaseModalForm
         var companiesPanel = new Panel
         {
             Dock = DockStyle.Fill,
-            Height = 142,
+            Height = 148,
             Margin = new Padding(6, 4, 6, 4),
             BackColor = Color.Transparent
         };
@@ -174,7 +173,7 @@ public class AddEmployeeModal : BaseModalForm
             Dock = DockStyle.Top,
             Height = 20
         };
-        companiesPanel.Controls.Add(_chkCompanies);
+        companiesPanel.Controls.Add(companiesCard);
         companiesPanel.Controls.Add(_lblCompanyError);
         companiesPanel.Controls.Add(lblCompanies);
 
@@ -461,8 +460,8 @@ public class AddEmployeeModal : BaseModalForm
     {
         LabelText = label,
         PlaceholderText = placeholder,
-        BoxFillColor = AppTheme.Colors.SurfaceModal,
-        DefaultBorderColor = AppTheme.Colors.BorderModal,
+        BoxFillColor = AppTheme.Colors.SurfaceWhite,
+        DefaultBorderColor = AppTheme.Colors.BorderInput,
         CornerRadius = AppTheme.Radii.InputLarge,
         Dock = DockStyle.Fill,
         Height = 76,

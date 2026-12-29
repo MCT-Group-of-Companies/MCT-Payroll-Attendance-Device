@@ -616,8 +616,7 @@ public class EmployeeProfileHostControl : UserControl
         {
             return NoPayroll();
         }
-        List<Payslip> allPayslips = payrolls.Select(p => Payslip.From(p, p.Rows[0])).ToList();
-        Payslip active = allPayslips[0];
+        List<Payslip> allPayslips = payrolls.SelectMany(Payslip.AllOf).ToList();
         static string MonthOf(Payslip slip) => slip.Period.Start.ToString("MMMM yyyy");
 
         var layout = new TableLayoutPanel
@@ -630,39 +629,12 @@ public class EmployeeProfileHostControl : UserControl
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52f));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        // Top Filter & Export Bar
+        // Top Filter Bar
         var actionBar = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
         var periodFilter = new FilterDropdown { Size = new Size(200, 40), Location = new Point(0, 4) };
         periodFilter.SetItems(["All Periods", .. allPayslips.Select(MonthOf).Distinct()], _selectedPayslipPeriod);
 
-        var downloadFont = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold);
-        string downloadText = "Download Payslip";
-        var btnDownload = new AppButton
-        {
-            Variant = AppButtonVariant.CompactAction,
-            Text = downloadText,
-            Font = downloadFont,
-            Size = new Size(Math.Max(168, TextRenderer.MeasureText(downloadText, downloadFont).Width + 32), 36),
-            CornerRadius = AppTheme.Radii.Button,
-            Anchor = AnchorStyles.Top | AnchorStyles.Right
-        };
-        var btnPrint = new AppButton
-        {
-            Variant = AppButtonVariant.SecondaryOutline,
-            Text = "Print Payslip",
-            Font = downloadFont,
-            Size = new Size(146, 36),
-            Anchor = AnchorStyles.Top | AnchorStyles.Right
-        };
-        actionBar.Resize += (_, _) =>
-        {
-            btnPrint.Location = new Point(actionBar.Width - btnPrint.Width, 6);
-            btnDownload.Location = new Point(btnPrint.Left - 10 - btnDownload.Width, 6);
-        };
-
         actionBar.Controls.Add(periodFilter);
-        actionBar.Controls.Add(btnDownload);
-        actionBar.Controls.Add(btnPrint);
 
         // Split: Payslips Table + Preview Card
         var split = new TableLayoutPanel
@@ -694,30 +666,12 @@ public class EmployeeProfileHostControl : UserControl
                     ("Payslip ID", t.GetProperty("Ref")?.GetValue(e.Record)?.ToString() ?? "—"),
                     ("Pay Period", t.GetProperty("Period")?.GetValue(e.Record)?.ToString() ?? "—"),
                     ("Net Pay", t.GetProperty("NetPay")?.GetValue(e.Record)?.ToString() ?? "—"),
-                    ("Release Date", t.GetProperty("PayDate")?.GetValue(e.Record)?.ToString() ?? "—"));
+                    ("Payday", t.GetProperty("PayDate")?.GetValue(e.Record)?.ToString() ?? "—"));
             }
         };
 
-        var previewCard = new SectionCard { Dock = DockStyle.Fill, Margin = new Padding(12, 0, 0, 0), Title = "Payslip Preview" };
+        var preview = new PayslipPreview(new PayslipActions(this));
         var tableHost = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };
-
-        void ShowPreview(Payslip slip)
-        {
-            active = slip;
-            previewCard.Subtitle = $"{slip.Period.Label}  ·  {slip.Status}";
-            DisposeChildren(previewCard.BodyHost);
-            PayrollResult pay = slip.Pay;
-            var lines = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Color.Transparent };
-            lines.Controls.Add(UiKit.Lines(
-            [
-                .. pay.Lines.Where(l => l.Kind == PayLineKind.Earning).Select(l => (l.Label, UiKit.Peso(l.Amount), false)),
-                ("Gross Pay", UiKit.Peso(pay.GrossPay), true),
-                .. pay.Lines.Where(l => l.Kind == PayLineKind.Deduction).Select(l => (l.Label, UiKit.Peso(-l.Amount), false)),
-                ("Total Deductions", UiKit.Peso(-pay.TotalDeductions), true),
-                ("Net Take-Home Pay", UiKit.Peso(pay.NetPay), true)
-            ]));
-            previewCard.BodyHost.Controls.Add(lines);
-        }
 
         void RefreshPayslips()
         {
@@ -725,7 +679,7 @@ public class EmployeeProfileHostControl : UserControl
             tableHost.Controls.Clear();
             tableHost.Controls.Add(Paged(grid, 8, "payslips", filtered.Select(p => (object)new PayslipTableRow(
                 p.Id, p.Period.Label, UiKit.Peso(p.Pay.NetPay), p.Period.PayDateLabel, p)).ToList()));
-            ShowPreview(filtered[0]);
+            preview.ShowPayslip(filtered[0]);
         }
 
         periodFilter.SelectedItemChanged += (_, period) =>
@@ -737,16 +691,13 @@ public class EmployeeProfileHostControl : UserControl
         {
             if (e.Record is PayslipTableRow row)
             {
-                ShowPreview(row.Source);
+                preview.ShowPayslip(row.Source);
             }
         };
 
-        btnDownload.Click += async (_, _) => await PayslipDocumentService.DownloadAsync(this, active);
-        btnPrint.Click += (_, _) => PayslipDocumentService.ShowPrintPreview(FindForm(), active);
-
         RefreshPayslips();
         split.Controls.Add(tableHost, 0, 0);
-        split.Controls.Add(previewCard, 1, 0);
+        split.Controls.Add(preview, 1, 0);
 
         layout.Controls.Add(actionBar, 0, 0);
         layout.Controls.Add(split, 0, 1);

@@ -157,7 +157,7 @@ public sealed class PayrollRunTests : PayrollTestBase
     }
 
     [Fact]
-    public async Task CompanyWithReleasedPayrollAndLoan_CanStillBeDeleted_WithoutTouchingTheOther()
+    public async Task CompanyWithApprovedPayrollAndLoan_CanStillBeDeleted_WithoutTouchingTheOther()
     {
         World w = await SeedAsync();
         foreach ((string token, long company, long employee) in new[] { (w.SupA, w.CompanyA, w.EmployeeA), (w.SupB, w.CompanyB, w.EmployeeB) })
@@ -167,8 +167,8 @@ public sealed class PayrollRunTests : PayrollTestBase
             await AddDaysAsync(company, employee, CutoffStart, 3);
             await FillRemainingCutoffDaysAbsentAsync(company, employee, CutoffStart);
             Ok(await _runs.ApproveAsync(token, company, CutoffStart));
-            Ok(await _runs.ReleaseAsync(token, company, CutoffStart));
         }
+        Ok(await _runs.ReleaseAsync(w.SupB, w.CompanyB, CutoffStart));
 
         Ok(await _companies.DeleteAsync(w.Admin, w.CompanyA));
         await using var db = NewDb();

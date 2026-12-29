@@ -13,6 +13,7 @@
 | Multi company assignments, withholding tax, editable employee code, and user account payroll fields | in-progress | [0007](../specs/0007-multi-company-withholding-and-account-fields/index.md) |
 | Attendance and timekeeping import, cleaning, projected days, and adjustments | in-progress | [0008](../specs/0008-attendance-and-timekeeping/index.md) |
 | Attendance page Supabase display and company scoped import refinements | in-progress | [0009](../specs/0009-attendance-page-and-import-refinements/index.md) |
+| Payslip management | in-progress | [0010](../specs/0010-payslip-management/index.md) |
 
 ---
 
@@ -147,8 +148,30 @@
 - [ ] Verify it: /check verify attendance-page-and-import-refinements
 - [ ] Test it: /test attendance-page-and-import-refinements
 
+---
+
+## Payslip management (in-progress)
+
+**Spec:** [0010](../specs/0010-payslip-management/index.md) · code in `src/MCT.PayrollAttendance/Services/Payroll/`, `src/MCT.PayrollAttendance/Services/PayslipDocumentService.cs`, `src/MCT.PayrollAttendance/Forms/Pages/PayslipManagementControl.cs`, `src/MCT.PayrollAttendance/Forms/Pages/EmployeeProfilePages.cs`
+
+**Intent:** Keep released payslips unchanged for good, mark unreleased ones as DRAFT, download and print one or many payslips on any PC, and search all past payslips of the active company in one place.
+
+**Done when:** Payslips show the details saved at approval, PDF works without a Windows printer, batches come out as one PDF or print job, every download and print is recorded before it starts, the History tab reaches all past cutoffs, people and companies with released pay cannot be permanently deleted, and tests cover `AC-1` through `AC-16`.
+
+- [x] Design it (spec)
+- [ ] Build it: /develop payslip-management
+  - [ ] Saved payslip details, upgrade script, and database approval and delete checks (AC-1, AC-2, AC-3, AC-6, AC-14, AC-16)
+  - [x] Payslip service with permission, freshness, and audit entry before output (AC-11, AC-12, AC-13)
+  - [x] Shared PDF and print layout with DRAFT mark and paging, used for single download and print (AC-4, AC-5, AC-6, AC-7, AC-9, AC-15)
+  - [x] Batch PDF, batch print, and Export Summary through the service (AC-8, AC-11)
+  - [x] History tab, delete messages, and audit log filter (AC-10, AC-11, AC-13, AC-16)
+- [ ] Verify it: /check verify payslip-management
+- [ ] Test it: /test payslip-management
+
 ## Deferred
 
 - PostgreSQL persistence for `payroll_periods`, `payrolls`, `payroll_details`, and `employee_deductions` calculation workflows (from spec 0003)
 - Periodic `audit_logs` export and archival policy (from spec 0003)
 - Consume `PENDING` `payroll_adjustments` rows (including `ATTENDANCE` adjustments) inside `PayrollComputationService` / `PayrollRunService` during payroll generation (from spec 0008)
+- Company code in payslip IDs, for employees paid by two companies in one cutoff (from spec 0010)
+- Payslip year to date totals, company address and logo, and sending by email (from spec 0010)

@@ -458,6 +458,11 @@ public sealed class CompanyService : ICompanyService
             return ServiceResult<DeleteCompanyResult>.Fail(ServiceErrorCode.NotFound, "Company was not found.");
         }
 
+        if (await ReleasedPay.IsPaidByAsync(db, companyId, ct))
+        {
+            return ServiceResult<DeleteCompanyResult>.Fail(ServiceErrorCode.Conflict, ReleasedPay.CompanyMessage);
+        }
+
         string companyName = entity.CompanyName;
         string oldSnapshot = JsonSerializer.Serialize(new
         {

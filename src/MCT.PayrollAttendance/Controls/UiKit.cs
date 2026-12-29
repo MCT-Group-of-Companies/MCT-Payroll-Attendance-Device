@@ -33,11 +33,11 @@ public static class UiKit
     public static bool TryParseTime(string? text, out TimeOnly time) =>
         TimeOnly.TryParseExact(text?.Trim(), TimeFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out time);
 
-    /// <summary>Button that ignores further clicks until its work is done.</summary>
-    public static AppButton Button(string text, AppButtonVariant variant, Func<Task> onClick, int height = 36)
+    /// <summary>Button for a screen that turns it on and off by itself.</summary>
+    public static AppButton PlainButton(string text, AppButtonVariant variant, int height = 36)
     {
         var font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold);
-        var button = new AppButton
+        return new AppButton
         {
             Variant = variant,
             Text = text,
@@ -45,6 +45,22 @@ public static class UiKit
             Size = new Size(TextRenderer.MeasureText(text, font).Width + 34, height),
             Margin = new Padding(0, 0, 10, 0)
         };
+    }
+
+    /// <summary>Changes a button's text and its width to fit.</summary>
+    public static void SetText(AppButton button, string text)
+    {
+        if (button.Text != text)
+        {
+            button.Text = text;
+            button.Width = TextRenderer.MeasureText(text, button.Font).Width + 34;
+        }
+    }
+
+    /// <summary>Button that ignores further clicks until its work is done.</summary>
+    public static AppButton Button(string text, AppButtonVariant variant, Func<Task> onClick, int height = 36)
+    {
+        AppButton button = PlainButton(text, variant, height);
         button.Click += async (_, _) =>
         {
             button.Enabled = false;

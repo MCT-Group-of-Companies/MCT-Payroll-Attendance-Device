@@ -114,7 +114,7 @@ public static class PageLayout
 {
     public static void Fill(
         Control page,
-        Control actionBar,
+        Control? actionBar,
         StatCard[] cards,
         SearchInput search,
         PaginationBar pagination,
@@ -158,7 +158,10 @@ public static class PageLayout
         page.Controls.Add(host);
         page.Controls.Add(toolbar);
         page.Controls.Add(cardRow);
-        page.Controls.Add(actionBar);
+        if (actionBar is not null)
+        {
+            page.Controls.Add(actionBar);
+        }
         page.Controls.Add(pagination);
     }
 }

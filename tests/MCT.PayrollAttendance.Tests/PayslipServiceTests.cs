@@ -19,7 +19,11 @@ public class PayslipServiceTests
             new("SSS_EE", "SSS", 750m, PayLineKind.Deduction),
             new("SSS_ER", "SSS (employer)", 1500m, PayLineKind.Employer)
         ]);
-        var row = new PayrollRow(employee, pay, PayrollAdjustments.None);
+        var row = new PayrollRow(employee, pay, PayrollAdjustments.None)
+        {
+            DetailId = 1,
+            Saved = new PayslipDetails("EMP-2026-001", "Bianca <Bautista>", "MCT Hotel", "Morning")
+        };
         return Payslip.From(new PayrollSheet(period, state, [row]), row);
     }
 
@@ -27,23 +31,31 @@ public class PayslipServiceTests
     public void Payslip_TakesItsIdPeriodAndStatusFromThePayroll()
     {
         Payslip slip = Sample(PayrollState.Approved);
-        Assert.Equal(("PS-2026-12B-EMP-2026-001", "Pending"), (slip.Id, slip.Status));
+        Assert.Equal(("PS-2026-12B-EMP-2026-001", "Draft"), (slip.Id, slip.Status));
         Assert.Equal("Released", Sample(PayrollState.Released).Status);
     }
 
     [Fact]
-    public void CsvAndHtml_ShowEveryPayLineButNotTheEmployerShare()
+    public void Csv_ShowsEveryPayLineButNotTheEmployerShare()
     {
         Payslip slip = Sample(PayrollState.Released);
         string csv = PayslipDocumentService.BuildPayslipCsv(slip);
-        string html = PayslipDocumentService.BuildPayslipHtml(slip, forWord: false);
 
         Assert.Contains("\"Rice, Meal\",1000.00", csv);
         Assert.Contains("\"SSS\",-750.00", csv);
         Assert.Contains("\"Net Take-Home Pay\",15250.00", csv);
-        Assert.Contains("Rice, Meal", html);
-        Assert.Contains("15,250.00", html);
-        Assert.Contains("Bianca &lt;Bautista&gt;", html);
-        Assert.DoesNotContain("employer", csv + html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("employer", csv, StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith("\"MCT Hotel - OFFICIAL EMPLOYEE PAYSLIP\"", csv);
+        Assert.Contains("Status,\"Released\"", csv);
+    }
+
+    [Fact]
+    public void DraftCsvFiles_SayDraftAndNotOfficial()
+    {
+        Payslip slip = Sample(PayrollState.Approved);
+        string csv = PayslipDocumentService.BuildPayslipCsv(slip);
+        Assert.Contains("Status,\"DRAFT\"", csv);
+        Assert.DoesNotContain("OFFICIAL", csv);
+        Assert.EndsWith("\"DRAFT\"", PayslipDocumentService.BuildSummaryCsv([slip]).TrimEnd());
     }
 }

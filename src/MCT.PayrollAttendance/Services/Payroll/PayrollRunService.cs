@@ -30,8 +30,17 @@ public sealed record PayrollRow(EmployeeRecord Employee, PayrollResult Pay, Payr
 {
     public bool HasNoAttendance { get; init; }
 
+    /// <summary>The saved row this came from. Null while the payroll is open.</summary>
+    public long? DetailId { get; init; }
+
+    /// <summary>What the payslip prints, as saved at approval. <see cref="Employee"/> is the record as it is today.</summary>
+    public PayslipDetails? Saved { get; init; }
+
     public bool IsEdited => Edits != PayrollAdjustments.None;
 }
+
+/// <summary>The employee and company details printed on a payslip.</summary>
+public sealed record PayslipDetails(string EmployeeCode, string EmployeeName, string CompanyName, string Shift);
 
 /// <summary>Something the Supervisor must read and confirm before approving. The audit log keeps the code, not the name.</summary>
 public sealed record PayrollWarning(string Code, string Message, string? EmployeeCode = null, decimal? Amount = null);
@@ -44,7 +53,10 @@ public sealed record PayrollSheet(PayrollPeriod Period, PayrollState State, IRea
     /// <summary>Computes a row with other edits, without saving. Null when the payroll is final.</summary>
     public Func<PayrollRow, PayrollAdjustments, PayrollResult>? Preview { get; init; }
 
-    public string PayslipId(PayrollRow row) => $"PS-{Period.Code}-{row.Employee.EmployeeId}";
+    /// <summary>Changes when the payroll is approved again. Null while it is open.</summary>
+    public DateTimeOffset? ApprovedAt { get; init; }
+
+    public string PayslipId(PayrollRow row) => $"PS-{Period.Code}-{row.Saved?.EmployeeCode ?? row.Employee.EmployeeId}";
 }
 
 public sealed record ThirteenthMonthRow(string EmployeeCode, string EmployeeName, int Cutoffs, decimal BasicEarned, decimal Amount);
@@ -254,7 +266,7 @@ public sealed class PayrollRunService(
             {
                 return locked;
             }
-            await WriteDetailsAsync(db, payroll, sheet, now, ct);
+            IReadOnlyList<PayrollRow> rows = await WriteDetailsAsync(db, payroll, sheet, now, ct);
 
             payroll.TotalEmployees = sheet.Rows.Count;
             payroll.TotalGrossSalary = sheet.Rows.Sum(r => r.Pay.GrossPay);
@@ -267,7 +279,8 @@ public sealed class PayrollRunService(
 
             payroll.Status = "APPROVED";
             payroll.ApprovedBy = auth.Actor!.EmployeeId;
-            payroll.ApprovedAt = now;
+            // PostgreSQL keeps microseconds; a finer time here would not match the saved one.
+            payroll.ApprovedAt = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
             AddAudit(db, auth, companyId, "APPROVE", payroll.PayrollId, now, new
             {
                 period = sheet.Period.Label,
@@ -275,7 +288,7 @@ public sealed class PayrollRunService(
                 total_net_pay = payroll.TotalNetSalary,
                 confirmed_warnings = sheet.Warnings.Select(w => new { code = w.Code, employee_code = w.EmployeeCode, amount = w.Amount })
             });
-            approved = sheet with { State = PayrollState.Approved, Preview = null, Warnings = [] };
+            approved = sheet with { State = PayrollState.Approved, Rows = rows, ApprovedAt = payroll.ApprovedAt, Preview = null, Warnings = [] };
             return null;
         }, ct);
 
@@ -749,7 +762,8 @@ public sealed class PayrollRunService(
         }
     }
 
-    private static async Task WriteDetailsAsync(
+    /// <summary>Saves every row with the details its payslip prints, and returns the rows as saved.</summary>
+    private static async Task<IReadOnlyList<PayrollRow>> WriteDetailsAsync(
         PayrollDbContext db,
         PayrollEntity payroll,
         PayrollSheet sheet,
@@ -760,6 +774,9 @@ public sealed class PayrollRunService(
         List<PayrollDetailEntity> details = await db.PayrollDetails.Where(d => d.PayrollId == payroll.PayrollId).ToListAsync(ct);
         HashSet<long> paid = sheet.Rows.Select(r => r.Employee.DatabaseId!.Value).ToHashSet();
         db.PayrollDetails.RemoveRange(details.Where(d => !paid.Contains(d.EmployeeId)));
+        // An employee can belong to several companies; the payslip names the one that pays.
+        string companyName = await db.Companies.Where(c => c.CompanyId == payroll.CompanyId).Select(c => c.CompanyName).SingleAsync(ct);
+        var written = new List<(PayrollRow Row, PayrollDetailEntity Detail)>();
 
         foreach (PayrollRow row in sheet.Rows)
         {
@@ -771,6 +788,11 @@ public sealed class PayrollRunService(
                 db.PayrollDetails.Add(detail);
             }
             Fill(detail, row.Pay, row.Edits, now);
+            detail.EmployeeCodeSnapshot = row.Employee.EmployeeId;
+            detail.EmployeeNameSnapshot = row.Employee.FullName;
+            detail.CompanyNameSnapshot = companyName;
+            detail.ShiftSnapshot = row.Employee.Shift;
+            written.Add((row, detail));
 
             foreach (PayLine line in row.Pay.Lines.Where(l => l.Code != PayrollItemCodes.Basic))
             {
@@ -793,6 +815,11 @@ public sealed class PayrollRunService(
             }
         }
         await db.SaveChangesAsync(ct);
+        return written.Select(w => w.Row with
+        {
+            DetailId = w.Detail.PayrollDetailId,
+            Saved = new PayslipDetails(w.Row.Employee.EmployeeId, w.Row.Employee.FullName, companyName, w.Row.Employee.Shift)
+        }).ToList();
     }
 
     private static async Task<Dictionary<string, long>> ItemTypesAsync(
@@ -873,7 +900,7 @@ public sealed class PayrollRunService(
             .Include(p => p.Details).ThenInclude(d => d.Items).ThenInclude(i => i.Schedule)
             .Where(p => p.CompanyId == companyId);
 
-    private static PayrollSheet ToSheet(PayrollEntity payroll, IEnumerable<PayrollDetailEntity> details)
+    internal static PayrollSheet ToSheet(PayrollEntity payroll, IEnumerable<PayrollDetailEntity> details)
     {
         PayrollPeriodEntity p = payroll.PayrollPeriod;
         var period = new PayrollPeriod(p.StartDate, p.EndDate, p.PayDate, p.Cutoff);
@@ -881,8 +908,23 @@ public sealed class PayrollRunService(
             period,
             payroll.Status == "DISTRIBUTED" ? PayrollState.Released : PayrollState.Approved,
             details.OrderBy(d => d.Employee.EmployeeName, StringComparer.OrdinalIgnoreCase)
-                .Select(d => new PayrollRow(ToEmployee(d.Employee, payroll.Company), ToResult(d, period), EditsOf(d)))
-                .ToList());
+                .Select(d =>
+                {
+                    EmployeeRecord employee = ToEmployee(d.Employee, payroll.Company);
+                    return new PayrollRow(employee, ToResult(d, period), EditsOf(d))
+                    {
+                        DetailId = d.PayrollDetailId,
+                        Saved = new PayslipDetails(
+                            d.EmployeeCodeSnapshot ?? employee.EmployeeId,
+                            d.EmployeeNameSnapshot ?? employee.FullName,
+                            d.CompanyNameSnapshot ?? payroll.Company.CompanyName,
+                            d.ShiftSnapshot ?? employee.Shift)
+                    };
+                })
+                .ToList())
+        {
+            ApprovedAt = payroll.ApprovedAt
+        };
     }
 
     private static PayrollResult ToResult(PayrollDetailEntity d, PayrollPeriod period)

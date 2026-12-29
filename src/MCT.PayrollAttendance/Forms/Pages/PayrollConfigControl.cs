@@ -20,7 +20,7 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
     private const int HistoryPageSize = 10;
     private const int SettingRowHeight = 116;
     private const int ShiftRowHeight = 38;
-    private const int SaveBarHeight = 78;
+    private const int SaveBarHeight = 92;
 
     /// <summary>Title, subtitle, and padding of a card that sets its own height.</summary>
     private const int CardFrame = 94;
@@ -116,7 +116,7 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
         };
         void AddTab(string label, Func<Task<Control>> build)
         {
-            AppButton button = UiKit.Button(label, AppButtonVariant.SecondaryOutline, () => SelectTab(label), 34);
+            AppButton button = UiKit.Button(label, AppButtonVariant.SecondaryOutline, () => SelectTab(label), 38);
             button.Margin = new Padding(0, 0, 8, 6);
             _tabs[label] = (button, build);
             _tabBar.Controls.Add(button);
@@ -136,11 +136,19 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
         _host = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Colors.SurfaceWhite };
         Controls.Add(_host);
         Controls.Add(_tabBar);
-        if (FilterDropdown.CreateSupervisorCompanyFilter(this) is { } company)
+        if (FilterDropdown.CreateSupervisorCompanyFilter(this, height: 40) is { } company)
         {
-            Panel bar = UiKit.ActionBar(null, company);
-            bar.Height = 44;
-            Controls.Add(bar);
+            var topFilterBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 48,
+                BackColor = AppTheme.Colors.SurfaceWhite,
+                Padding = new Padding(0, 0, 0, 8)
+            };
+            company.Dock = DockStyle.Right;
+            company.Margin = new Padding(0);
+            topFilterBar.Controls.Add(company);
+            Controls.Add(topFilterBar);
         }
         SelectTab(FirstTab);
         PreloadTabs();
@@ -178,7 +186,7 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
             if (tab.Button.Variant != variant)
             {
                 tab.Button.Variant = variant;
-                tab.Button.Height = 34;
+                tab.Button.Height = 38;
             }
         }
         _tabBar.ResumeLayout();
@@ -392,7 +400,7 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
             BackColor = Color.Transparent,
-            Padding = new Padding(0, 8, 0, 0),
+            Padding = new Padding(0, 8, 0, 6),
             Controls = { label, UiKit.Row(actions) }
         };
     }
@@ -644,7 +652,8 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
         Control[] old = host.Controls.Cast<Control>().ToArray();
         host.SuspendLayout();
         host.Controls.Clear();
-        host.Height = CardFrame + 36 + shifts.Count * ShiftRowHeight + 16 + host.Padding.Bottom;
+        int bodyHeight = shifts.Count == 0 ? 84 : shifts.Count * ShiftRowHeight + 16;
+        host.Height = CardFrame + 36 + bodyHeight + host.Padding.Bottom;
         host.Controls.Add(card);
         host.ResumeLayout();
         foreach (Control control in old)
@@ -955,8 +964,10 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
             ("Computed as", true),
             ("Employee share (% or ₱)", false),
             ("Employer share (% or ₱)", false));
+        List<ContributionRateInput> loadedRows = [];
         void Fill(ContributionRateVersion version)
         {
+            loadedRows = version.Rows.ToList();
             grid.Rows.Clear();
             foreach (ContributionRateInput row in version.Rows)
             {
@@ -969,7 +980,16 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
         List<ContributionRateVersion> versions = data.Contributions.Where(v => v.Type == type.Type).ToList();
         FilterDropdown versionPicker = VersionPicker(versions, data.Starts, v => (v.EffectiveFrom, v.IsDefault), Fill);
 
-        AppButton save = UiKit.Button("Save Rates", AppButtonVariant.CompactAction, async () =>
+        ContributionFrequencyDto? current = itemData.ContributionFrequencies.FirstOrDefault(f => f.Code == type.Code);
+        string savedFrequency = current?.Frequency ?? "EVERY_PERIOD";
+        FilterDropdown frequency = UiKit.Dropdown(
+            PayItemModal.Frequencies.Select(f => f.Label),
+            PayItemModal.LabelOf(PayItemModal.Frequencies, savedFrequency));
+        frequency.Dock = DockStyle.None;
+        frequency.Size = new Size(200, 40);
+        frequency.Margin = new Padding(0, 0, 10, 0);
+
+        AppButton save = UiKit.Button("Save Changes", AppButtonVariant.CompactAction, async () =>
         {
             if (!TryReadRows(grid, 4, out List<decimal[]> rows))
             {
@@ -980,21 +1000,22 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
                 bool percent = r[1] == 1m;
                 return new ContributionRateInput(r[0], percent ? "PERCENT" : "FIXED", percent ? r[2] / 100m : r[2], percent ? r[3] / 100m : r[3]);
             }).ToList();
-            await SaveRatesAsync("Contributions", $"{type.Label} rates", data.Starts.Cutoff,
-                (token, company, start) => AppServices.Configuration.SaveContributionRatesAsync(token, company, type.Type, input, start));
-        });
+            string selectedFrequency = PayItemModal.CodeOf(PayItemModal.Frequencies, frequency.SelectedItem);
+            bool ratesChanged = !input.SequenceEqual(loadedRows);
+            bool scheduleChanged = !string.Equals(selectedFrequency, savedFrequency, StringComparison.OrdinalIgnoreCase);
 
-        ContributionFrequencyDto? current = itemData.ContributionFrequencies.FirstOrDefault(f => f.Code == type.Code);
-        FilterDropdown frequency = UiKit.Dropdown(
-            PayItemModal.Frequencies.Select(f => f.Label),
-            PayItemModal.LabelOf(PayItemModal.Frequencies, current?.Frequency ?? "EVERY_PERIOD"));
-        frequency.Dock = DockStyle.None;
-        frequency.Size = new Size(180, 36);
-        frequency.Margin = new Padding(0, 0, 8, 0);
-        AppButton saveFrequency = UiKit.Button("Save Schedule", AppButtonVariant.SecondaryOutline, () => SaveRatesAsync(
-            "Contributions", $"{type.Label} schedule", itemData.Starts.Month,
-            (token, company, start) => AppServices.Configuration.SaveContributionFrequencyAsync(
-                token, company, type.Code, PayItemModal.CodeOf(PayItemModal.Frequencies, frequency.SelectedItem), start)));
+            await SaveRatesAndScheduleAsync(
+                tab: "Contributions",
+                title: $"Save {type.Label} Changes",
+                tableLabel: $"{type.Label} rates",
+                tableChanged: ratesChanged,
+                tableStart: data.Starts.Cutoff,
+                saveTable: (token, company, start) => AppServices.Configuration.SaveContributionRatesAsync(token, company, type.Type, input, start),
+                scheduleLabel: $"{type.Label} deduction schedule ({frequency.SelectedItem})",
+                scheduleChanged: scheduleChanged,
+                scheduleStart: itemData.Starts.Month,
+                saveSchedule: (token, company, start) => AppServices.Configuration.SaveContributionFrequencyAsync(token, company, type.Code, selectedFrequency, start));
+        });
 
         string note = $"New rates start on {UiKit.Date(data.Starts.Cutoff)}. A new schedule starts on {UiKit.Date(itemData.Starts.Month)}.";
         if (current is not null && current.CurrentFrequency != current.Frequency)
@@ -1004,10 +1025,11 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
 
         card.BodyHost.Controls.Add(grid);
         card.BodyHost.Controls.Add(RateToolbar(versionPicker, grid, () => grid.Rows.Add("", "Percent", "", "")));
-        Label deduct = UiKit.Text("Deduct", AppTheme.Typography.Label(), AppTheme.Colors.TextSecondary);
+        Label deduct = UiKit.Text("Deduct", AppTheme.Typography.Label(), AppTheme.Colors.TextSecondary, ContentAlignment.MiddleRight);
         deduct.Dock = DockStyle.None;
-        deduct.Size = new Size(58, 32);
-        card.BodyHost.Controls.Add(SaveBar(note, [save, deduct, frequency, saveFrequency, .. ownActions]));
+        deduct.Size = new Size(54, 40);
+        deduct.Margin = new Padding(0, 0, 6, 0);
+        card.BodyHost.Controls.Add(SaveBar(note, [deduct, frequency, save, .. ownActions]));
         return card;
     }
 
@@ -1027,38 +1049,50 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
             Subtitle = "Table for each cutoff: base tax plus the rate on pay above each row's start."
         };
         StyledDataGridView grid = RateGrid(("Taxable pay from (₱)", false), ("Base tax (₱)", false), ("Rate on the excess (%)", false));
+        List<TaxBracketInput> loadedRows = [];
         FilterDropdown versionPicker = VersionPicker(data.TaxBrackets, data.Starts, v => (v.EffectiveFrom, v.IsDefault), version =>
         {
+            loadedRows = version.Rows.ToList();
             grid.Rows.Clear();
             foreach (TaxBracketInput row in version.Rows)
             {
                 grid.Rows.Add(Number(row.BracketFrom), Number(row.BaseTax), Number(row.Rate * 100m));
             }
         });
-        AppButton save = UiKit.Button("Save Tax Table", AppButtonVariant.CompactAction, async () =>
-        {
-            if (TryReadRows(grid, 3, out List<decimal[]> rows))
-            {
-                var input = rows.Select(r => new TaxBracketInput(r[0], r[1], r[2] / 100m)).ToList();
-                await SaveRatesAsync("Tax", "Withholding tax", data.Starts.Cutoff,
-                    (token, company, start) => AppServices.Configuration.SaveTaxBracketsAsync(token, company, input, start));
-            }
-        });
         card.BodyHost.Controls.Add(grid);
         card.BodyHost.Controls.Add(RateToolbar(versionPicker, grid, () => grid.Rows.Add("", "", "")));
         ContributionFrequencyDto? current = itemData.ContributionFrequencies.FirstOrDefault(f => f.Code == PayrollItemCodes.Tax);
+        string savedSchedule = current?.Frequency ?? "EVERY_PERIOD";
         FilterDropdown schedule = UiKit.Dropdown(
-            TaxSchedules.Select(f => f.Label), PayItemModal.LabelOf(TaxSchedules, current?.Frequency ?? "EVERY_PERIOD"));
+            TaxSchedules.Select(f => f.Label), PayItemModal.LabelOf(TaxSchedules, savedSchedule));
         schedule.SetAccessibleName("When withholding tax is deducted");
         schedule.Dock = DockStyle.None;
-        schedule.Size = new Size(180, 36);
-        schedule.Margin = new Padding(0, 0, 8, 0);
-        AppButton saveSchedule = UiKit.Button("Save Schedule", AppButtonVariant.SecondaryOutline, () =>
+        schedule.Size = new Size(200, 40);
+        schedule.Margin = new Padding(0, 0, 10, 0);
+
+        AppButton save = UiKit.Button("Save Changes", AppButtonVariant.CompactAction, async () =>
         {
-            string code = PayItemModal.CodeOf(TaxSchedules, schedule.SelectedItem);
-            return SaveRatesAsync("Tax", "Withholding tax schedule", itemData.Starts.Month,
-                (token, company, start) => AppServices.Configuration.SaveContributionFrequencyAsync(token, company, PayrollItemCodes.Tax, code, start),
-                code == "SECOND_CUTOFF" ? SecondCutoffTaxWarning : null);
+            if (!TryReadRows(grid, 3, out List<decimal[]> rows))
+            {
+                return;
+            }
+            var input = rows.Select(r => new TaxBracketInput(r[0], r[1], r[2] / 100m)).ToList();
+            string selectedCode = PayItemModal.CodeOf(TaxSchedules, schedule.SelectedItem);
+            bool tableChanged = !input.SequenceEqual(loadedRows);
+            bool scheduleChanged = !string.Equals(selectedCode, savedSchedule, StringComparison.OrdinalIgnoreCase);
+
+            await SaveRatesAndScheduleAsync(
+                tab: "Tax",
+                title: "Save Withholding Tax Changes",
+                tableLabel: "Withholding tax table",
+                tableChanged: tableChanged,
+                tableStart: data.Starts.Cutoff,
+                saveTable: (token, company, start) => AppServices.Configuration.SaveTaxBracketsAsync(token, company, input, start),
+                scheduleLabel: $"Withholding tax schedule ({schedule.SelectedItem})",
+                scheduleChanged: scheduleChanged,
+                scheduleStart: itemData.Starts.Month,
+                saveSchedule: (token, company, start) => AppServices.Configuration.SaveContributionFrequencyAsync(token, company, PayrollItemCodes.Tax, selectedCode, start),
+                warning: scheduleChanged && selectedCode == "SECOND_CUTOFF" ? SecondCutoffTaxWarning : null);
         });
 
         string note = $"{StartNote("Changes", data.Starts.Cutoff, data.Starts.Today)} A new schedule starts on {UiKit.Date(itemData.Starts.Month)}.";
@@ -1066,10 +1100,11 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
         {
             note += $" Until then: {PayItemModal.LabelOf(TaxSchedules, current.CurrentFrequency).ToLowerInvariant()}.";
         }
-        Label deduct = UiKit.Text("Deduct", AppTheme.Typography.Label(), AppTheme.Colors.TextSecondary);
+        Label deduct = UiKit.Text("Deduct", AppTheme.Typography.Label(), AppTheme.Colors.TextSecondary, ContentAlignment.MiddleRight);
         deduct.Dock = DockStyle.None;
-        deduct.Size = new Size(58, 32);
-        card.BodyHost.Controls.Add(SaveBar(note, save, deduct, schedule, saveSchedule));
+        deduct.Size = new Size(54, 40);
+        deduct.Margin = new Padding(0, 0, 6, 0);
+        card.BodyHost.Controls.Add(SaveBar(note, deduct, schedule, save));
         return card;
     }
 
@@ -1083,20 +1118,75 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
         "Tax for the whole month will be taken on the second cutoff, so that payday will be lower. "
         + "Anyone who leaves before then will not be taxed automatically. Check this with your accountant.";
 
-    private async Task SaveRatesAsync(
+    private async Task SaveRatesAndScheduleAsync(
         string tab,
-        string what,
-        DateOnly start,
-        Func<string?, long, DateOnly, Task<ServiceResult<DateOnly>>> save,
+        string title,
+        string tableLabel,
+        bool tableChanged,
+        DateOnly tableStart,
+        Func<string?, long, DateOnly, Task<ServiceResult<DateOnly>>> saveTable,
+        string scheduleLabel,
+        bool scheduleChanged,
+        DateOnly scheduleStart,
+        Func<string?, long, DateOnly, Task<ServiceResult<DateOnly>>> saveSchedule,
         string? warning = null)
     {
-        if (ConfirmModal.Show(FindForm(), "Save " + what,
-            (warning is null ? string.Empty : warning + "\n\n") + $"Use this for {AppSession.ActiveCompanyName} from {UiKit.Date(start)}? Other companies and approved payrolls do not change.",
-            confirmText: "Save"))
+        if (!tableChanged && !scheduleChanged)
         {
-            var result = await AppServices.ForActiveCompanyAsync((token, company) => save(token, company, start));
-            Finish(result, tab, $"{what} saved. Applies from {UiKit.Date(result.Data)}.");
+            UiKit.Info(this, "Nothing was changed.", title);
+            return;
         }
+
+        var lines = new List<string>();
+        if (tableChanged)
+        {
+            lines.Add($"• {tableLabel} — applies starting {UiKit.Date(tableStart)}");
+        }
+        if (scheduleChanged)
+        {
+            lines.Add($"• {scheduleLabel} — applies starting {UiKit.Date(scheduleStart)}");
+        }
+
+        string prompt = (warning is null ? string.Empty : warning + "\n\n")
+            + $"Apply the following change(s) to {AppSession.ActiveCompanyName}?\n\n"
+            + string.Join("\n", lines)
+            + "\n\nOther companies and approved payrolls do not change.";
+
+        if (!ConfirmModal.Show(FindForm(), title, prompt, confirmText: "Save Changes"))
+        {
+            return;
+        }
+
+        var savedSummary = new List<string>();
+        if (tableChanged)
+        {
+            var tableRes = await AppServices.ForActiveCompanyAsync((token, company) => saveTable(token, company, tableStart));
+            if (!tableRes.IsSuccess)
+            {
+                Finish(tableRes, tab, string.Empty);
+                return;
+            }
+            savedSummary.Add($"{tableLabel} saved (applies from {UiKit.Date(tableRes.Data)}).");
+        }
+
+        if (scheduleChanged)
+        {
+            var scheduleRes = await AppServices.ForActiveCompanyAsync((token, company) => saveSchedule(token, company, scheduleStart));
+            if (!scheduleRes.IsSuccess)
+            {
+                if (savedSummary.Count > 0)
+                {
+                    ClearCache();
+                    SelectTab(tab);
+                    PreloadTabs();
+                }
+                Finish(scheduleRes, tab, string.Empty);
+                return;
+            }
+            savedSummary.Add($"{scheduleLabel} saved (applies from {UiKit.Date(scheduleRes.Data)}).");
+        }
+
+        Finish(ServiceResult<bool>.Ok(true), tab, string.Join("\n", savedSummary));
     }
 
     /// <summary>Lists every version. Opens on the one a save would replace, and marks the one in use today.</summary>
@@ -1116,9 +1206,16 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
         string Name(T version) => $"{UiKit.Date(key(version).From)}{(key(version).IsDefault ? " (starting rates)" : string.Empty)}"
             + (Equals(version, current) ? " · in use" : string.Empty);
 
-        FilterDropdown picker = UiKit.Dropdown(versions.Select(Name), opened is null ? null : Name(opened));
+        List<string> labels = versions.Select(Name).ToList();
+        var font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold);
+        int width = Math.Clamp(
+            labels.Select(l => TextRenderer.MeasureText(l, font).Width + 56).DefaultIfEmpty(320).Max(),
+            320,
+            460);
+
+        FilterDropdown picker = UiKit.Dropdown(labels, opened is null ? null : Name(opened));
         picker.Dock = DockStyle.None;
-        picker.Size = new Size(280, 36);
+        picker.Size = new Size(width, 40);
         picker.SelectedItemChanged += (_, name) => show(versions.First(v => Name(v) == name));
         if (opened is not null)
         {
@@ -1127,7 +1224,7 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
         return picker;
     }
 
-    private static FlowLayoutPanel RateToolbar(FilterDropdown versions, DataGridView grid, Action addRow)
+    private static Panel RateToolbar(FilterDropdown versions, DataGridView grid, Action addRow)
     {
         AppButton add = UiKit.Button("+ Add Row", AppButtonVariant.SecondaryOutline, addRow);
         AppButton remove = UiKit.Button("Remove Row", AppButtonVariant.SecondaryOutline, () =>
@@ -1137,10 +1234,23 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
                 grid.Rows.Remove(row);
             }
         });
-        versions.Margin = new Padding(0, 0, 10, 0);
-        FlowLayoutPanel bar = UiKit.Row(versions, add, remove);
-        bar.Dock = DockStyle.Top;
-        bar.Padding = new Padding(0, 0, 0, 8);
+        remove.Margin = new Padding(0);
+
+        versions.Dock = DockStyle.Left;
+        versions.Margin = new Padding(0);
+
+        FlowLayoutPanel rightActions = UiKit.Row(add, remove);
+        rightActions.Dock = DockStyle.Right;
+
+        var bar = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 48,
+            BackColor = Color.Transparent,
+            Padding = new Padding(0, 0, 0, 8)
+        };
+        bar.Controls.Add(versions);
+        bar.Controls.Add(rightActions);
         return bar;
     }
 

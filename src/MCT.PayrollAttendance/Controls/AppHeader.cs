@@ -139,9 +139,9 @@ public class AppHeader : UserControl
             Variant = AppButtonVariant.SecondaryOutline,
             LeadingIcon = AppButtonIcon.Refresh,
             Text = "Refresh",
-            Size = new Size(108, 32),
+            Size = new Size(112, 34),
             CornerRadius = AppTheme.Radii.Input,
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold),
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
             Margin = new Padding(10, 2, 2, 2),
             Visible = false
         };

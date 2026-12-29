@@ -32,7 +32,7 @@ public class DashboardControl : UserControl, IRefreshablePage
     private IReadOnlyList<AttendanceRecord> _scopedAttendance = [];
     private PayrollSheet? _payroll;
     private Control? _root;
-    private readonly int _top;
+    private readonly Panel? _topFilterBar;
 
     public event EventHandler<string>? NavigateRequested;
 
@@ -49,21 +49,18 @@ public class DashboardControl : UserControl, IRefreshablePage
         var supCompanyFilter = FilterDropdown.CreateSupervisorCompanyFilter(this, height: 40);
         if (supCompanyFilter is not null)
         {
-            var topFilterBar = new Panel
+            _topFilterBar = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 48,
+                Height = 50,
                 BackColor = AppTheme.Colors.SurfaceWhite,
-                Padding = new Padding(0, 0, 0, 6)
+                Padding = new Padding(0, 2, 0, 8)
             };
             supCompanyFilter.Dock = DockStyle.Right;
             supCompanyFilter.Margin = new Padding(0);
-            topFilterBar.Controls.Add(supCompanyFilter);
-            Controls.Add(topFilterBar);
+            _topFilterBar.Controls.Add(supCompanyFilter);
+            Controls.Add(_topFilterBar);
         }
-
-        _top = supCompanyFilter is null ? 8 : 54;
-        Resize += (_, _) => FitWidth();
 
         ScreenLoader.Run(this, LoadAsync, data =>
         {
@@ -98,15 +95,6 @@ public class DashboardControl : UserControl, IRefreshablePage
         _root?.Dispose();
         ShowOverview(data.Attendance);
         ResumeLayout();
-    }
-
-    private void FitWidth()
-    {
-        if (_root is not null)
-        {
-            int scrollW = VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0;
-            _root.Width = Math.Max(640, ClientSize.Width - Padding.Horizontal - scrollW);
-        }
     }
 
     private static async Task<(IReadOnlyList<EmployeeRecord> Employees, PayrollSheet? Payroll, IReadOnlyList<AttendanceRecord> Attendance)> LoadAsync()
@@ -151,16 +139,15 @@ public class DashboardControl : UserControl, IRefreshablePage
 
         var root = new TableLayoutPanel
         {
-            Location = new Point(AppTheme.Spacing.PagePadding, _top),
-            Width = 1080,
-            Height = 880,
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+            Dock = DockStyle.Top,
+            Height = 890,
+            Padding = new Padding(0, 6, 0, 0),
             ColumnCount = 1,
             RowCount = 3,
             BackColor = AppTheme.Colors.SurfaceWhite
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 148f));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 152f));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 288f));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 444f));
 
@@ -170,7 +157,8 @@ public class DashboardControl : UserControl, IRefreshablePage
 
         _root = root;
         Controls.Add(root);
-        FitWidth();
+        root.BringToFront();
+        _topFilterBar?.SendToBack();
     }
 
     private TableLayoutPanel BuildKpiRow()
@@ -180,7 +168,7 @@ public class DashboardControl : UserControl, IRefreshablePage
             Dock = DockStyle.Fill,
             ColumnCount = 4,
             RowCount = 1,
-            Padding = new Padding(0, 0, 0, 2),
+            Padding = new Padding(0, 2, 0, 4),
             Margin = new Padding(0, 0, 0, AppTheme.Spacing.SectionGap),
             BackColor = AppTheme.Colors.SurfaceWhite
         };
@@ -274,8 +262,8 @@ public class DashboardControl : UserControl, IRefreshablePage
         {
             Variant = AppButtonVariant.SecondaryOutline,
             Text = "Manage Staff",
-            Size = new Size(116, 32),
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold)
+            Size = new Size(124, 34),
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold)
         };
         btnStaff.Click += (_, _) => NavigateRequested?.Invoke(this, "Employees");
         companyCard.SetHeaderAction(btnStaff);
@@ -331,8 +319,8 @@ public class DashboardControl : UserControl, IRefreshablePage
         {
             Variant = AppButtonVariant.CompactAction,
             Text = "Review Attendance",
-            Size = new Size(185, 34),
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
+            Size = new Size(196, 38),
+            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold),
             CornerRadius = AppTheme.Radii.Button
         };
         btnAttendance.Click += (_, _) => NavigateRequested?.Invoke(this, "Attendance");
@@ -341,8 +329,8 @@ public class DashboardControl : UserControl, IRefreshablePage
         {
             Variant = AppButtonVariant.SecondaryOutline,
             Text = "Open Payroll",
-            Size = new Size(132, 34),
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
+            Size = new Size(142, 38),
+            Font = AppTheme.Typography.CreateFont(11f, FontStyle.Bold),
             Margin = new Padding(8, 0, 0, 0)
         };
         btnPayroll.Click += (_, _) => NavigateRequested?.Invoke(this, "Payroll");
@@ -373,8 +361,8 @@ public class DashboardControl : UserControl, IRefreshablePage
         {
             Variant = AppButtonVariant.SecondaryOutline,
             Text = "View All →",
-            Size = new Size(104, 32),
-            Font = AppTheme.Typography.CreateFont(9.5f, FontStyle.Bold)
+            Size = new Size(112, 34),
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold)
         };
         btnViewAll.Click += (_, _) => NavigateRequested?.Invoke(this, "Attendance");
         card.SetHeaderAction(btnViewAll);

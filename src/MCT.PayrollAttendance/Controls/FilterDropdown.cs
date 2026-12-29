@@ -80,7 +80,7 @@ public class FilterDropdown : UserControl
             BorderActive = AppTheme.Colors.PrimaryFocus,
             BackColor = AppTheme.Colors.SurfaceWhite,
             ForeColor = AppTheme.Colors.TextDark,
-            Font = AppTheme.Typography.CreateFont(10f, FontStyle.Bold),
+            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
             WaveSize = 0,
             ListAutoWidth = true,
             DropDownRadius = 10

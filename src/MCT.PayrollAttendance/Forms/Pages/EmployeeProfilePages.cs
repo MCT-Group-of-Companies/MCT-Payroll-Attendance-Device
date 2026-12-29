@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using MCT.PayrollAttendance.Configuration;
 using MCT.PayrollAttendance.Controls;
+using MCT.PayrollAttendance.Data.Repositories;
 using MCT.PayrollAttendance.Forms.Modals;
 using MCT.PayrollAttendance.Models;
 using MCT.PayrollAttendance.Services;
@@ -15,12 +16,16 @@ namespace MCT.PayrollAttendance.Forms.Pages;
 /// </summary>
 public class EmployeeProfileHostControl : UserControl
 {
-    private readonly EmployeeRecord _employee;
+    private EmployeeRecord _employee;
     private readonly long? _employeeDbId;
     private ServiceResult<IReadOnlyList<PayrollSheet>> _payrolls = null!;
     private IReadOnlyList<AttendanceRecord> _attendance = [];
     private bool _isLoading = true;
     private readonly Panel _tabBodyHost;
+    private readonly AvatarBadge _avatar;
+    private readonly Label _lblName;
+    private readonly Label _lblIdentitySubtitle;
+    private readonly StatusPill _statusPill;
     private readonly Dictionary<string, AppButton> _tabButtons = new();
     private string _activeTab;
     private bool _showFullAttendanceHistory;
@@ -31,6 +36,7 @@ public class EmployeeProfileHostControl : UserControl
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool CanViewSalary { get; set; } = true;
     public event EventHandler? BackRequested;
+    public event EventHandler<EmployeeRecord>? EmployeeUpdated;
 
     public EmployeeProfileHostControl(EmployeeRecord employee, string initialTab = "Overview", long? employeeDbId = null)
     {
@@ -47,25 +53,27 @@ public class EmployeeProfileHostControl : UserControl
         var topContainer = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 162,
+            Height = 186,
+            Margin = new Padding(0),
             ColumnCount = 1,
             RowCount = 3,
             BackColor = AppTheme.Colors.SurfaceWhite
         };
-        topContainer.RowStyles.Add(new RowStyle(SizeType.Absolute, 44f));
-        topContainer.RowStyles.Add(new RowStyle(SizeType.Absolute, 76f));
         topContainer.RowStyles.Add(new RowStyle(SizeType.Absolute, 48f));
-        topContainer.Height = 168;
+        topContainer.RowStyles.Add(new RowStyle(SizeType.Absolute, 84f));
+        topContainer.RowStyles.Add(new RowStyle(SizeType.Absolute, 54f));
 
         // Row 0: Back to Employees
-        var backRow = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
+        var backRow = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0), BackColor = Color.Transparent };
+        var backFont = AppTheme.Typography.CreateFont(11f, FontStyle.Bold);
+        int backWidth = Math.Max(204, TextRenderer.MeasureText("← Back to Employees", backFont).Width + 36);
         var btnBack = new AppButton
         {
             Variant = AppButtonVariant.SecondaryOutline,
             Text = "← Back to Employees",
-            Size = new Size(204, 38),
-            Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold),
-            Location = new Point(0, 2)
+            Size = new Size(backWidth, 38),
+            Font = backFont,
+            Location = new Point(0, 4)
         };
         btnBack.Click += (_, _) => BackRequested?.Invoke(this, EventArgs.Empty);
         backRow.Controls.Add(btnBack);
@@ -74,6 +82,7 @@ public class EmployeeProfileHostControl : UserControl
         var idRow = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
+            Margin = new Padding(0),
             ColumnCount = 3,
             RowCount = 1,
             BackColor = Color.Transparent
@@ -82,12 +91,12 @@ public class EmployeeProfileHostControl : UserControl
         idRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         idRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110f));
 
-        var avatar = new AvatarBadge
+        _avatar = new AvatarBadge
         {
             Initials = _employee.Initials,
             ShowOnlineIndicator = false,
             Size = new Size(48, 48),
-            Margin = new Padding(0, 12, 0, 0)
+            Margin = new Padding(0, 14, 0, 0)
         };
 
         var infoFlow = new FlowLayoutPanel
@@ -95,10 +104,10 @@ public class EmployeeProfileHostControl : UserControl
             Dock = DockStyle.Fill,
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
-            Padding = new Padding(4, 4, 0, 0),
+            Padding = new Padding(4, 6, 0, 4),
             BackColor = Color.Transparent
         };
-        infoFlow.Controls.Add(new Label
+        _lblName = new Label
         {
             Text = _employee.FullName,
             Font = AppTheme.Typography.CreateFont(15.5f, FontStyle.Bold),
@@ -107,8 +116,8 @@ public class EmployeeProfileHostControl : UserControl
             UseMnemonic = false,
             AutoSize = true,
             Margin = new Padding(0)
-        });
-        infoFlow.Controls.Add(new Label
+        };
+        _lblIdentitySubtitle = new Label
         {
             Text = $"{_employee.EmployeeId}  ·  {_employee.Shift} Shift ({_employee.Company})",
             Font = AppTheme.Typography.Body(),
@@ -116,45 +125,49 @@ public class EmployeeProfileHostControl : UserControl
             UseCompatibleTextRendering = true,
             UseMnemonic = false,
             AutoSize = true,
+            Padding = new Padding(0, 0, 0, 2),
             Margin = new Padding(0, 2, 0, 0)
-        });
+        };
+        infoFlow.Controls.Add(_lblName);
+        infoFlow.Controls.Add(_lblIdentitySubtitle);
 
-        var pill = new StatusPill
+        _statusPill = new StatusPill
         {
             Kind = _employee.Status.Equals("Active", StringComparison.OrdinalIgnoreCase) ? StatusPillKind.Active : StatusPillKind.Late,
             Text = _employee.Status,
             Size = new Size(92, 26),
-            Margin = new Padding(8, 22, 0, 0)
+            Margin = new Padding(8, 24, 0, 0)
         };
 
-        idRow.Controls.Add(avatar, 0, 0);
+        idRow.Controls.Add(_avatar, 0, 0);
         idRow.Controls.Add(infoFlow, 1, 0);
-        idRow.Controls.Add(pill, 2, 0);
+        idRow.Controls.Add(_statusPill, 2, 0);
 
         // Row 2: 4-Tab Bar
         var tabBar = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
+            Margin = new Padding(0),
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
-            Padding = new Padding(0, 6, 0, 4),
+            Padding = new Padding(0, 6, 0, 6),
             BackColor = Color.Transparent
         };
 
-        var tabFont = AppTheme.Typography.CreateFont(10f, FontStyle.Bold);
+        var tabFont = AppTheme.Typography.CreateFont(11.5f, FontStyle.Bold);
         foreach (var (key, label) in new (string, string)[]
         {
-            ("Overview", "01. Overview"),
-            ("Attendance", "02. Attendance"),
-            ("Payroll", "03. Payroll & Deductions"),
-            ("Payslips", "04. Payslips")
+            ("Overview", "Overview"),
+            ("Attendance", "Attendance"),
+            ("Payroll", "Payroll & Deductions"),
+            ("Payslips", "Payslips")
         })
         {
-            int tabWidth = Math.Max(148, TextRenderer.MeasureText(label, tabFont).Width + 36);
+            int tabWidth = Math.Max(136, TextRenderer.MeasureText(label, tabFont).Width + 40);
             var tabBtn = new AppButton
             {
                 Text = label,
-                Size = new Size(tabWidth, 36),
+                Size = new Size(tabWidth, 40),
                 Margin = new Padding(0, 0, 10, 0),
                 CornerRadius = AppTheme.Radii.Button,
                 Font = tabFont
@@ -252,7 +265,7 @@ public class EmployeeProfileHostControl : UserControl
         foreach (var (key, btn) in _tabButtons)
         {
             btn.Variant = key == tabKey ? AppButtonVariant.CompactAction : AppButtonVariant.SecondaryOutline;
-            btn.Height = 36;
+            btn.Height = 40;
         }
 
         _tabBodyHost.Controls.Clear();
@@ -289,10 +302,23 @@ public class EmployeeProfileHostControl : UserControl
         var infoCard = new SectionCard
         {
             Dock = DockStyle.Fill,
-            Height = 308,
+            Height = 330,
             Title = "Personal & Employment Details",
+            Subtitle = "Core profile & employment details",
             Margin = new Padding(0, 0, 8, 14)
         };
+        if (CanEditCurrentEmployee())
+        {
+            var btnEditDetails = new AppButton
+            {
+                Variant = AppButtonVariant.SecondaryOutline,
+                Text = "Edit Details",
+                Size = new Size(116, 34),
+                Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold)
+            };
+            btnEditDetails.Click += async (_, _) => await OpenEditEmployeeModalAsync();
+            infoCard.SetHeaderAction(btnEditDetails);
+        }
         var infoGrid = CreateKeyValueGrid([
             ("Employee ID", _employee.EmployeeId),
             ("Company", _employee.Company),
@@ -307,18 +333,26 @@ public class EmployeeProfileHostControl : UserControl
         PayrollSheet? last = _payrolls.Data?.FirstOrDefault();
         PayrollResult? pay = last?.Rows[0].Pay;
 
-        var latestRun = _profile?.PayrollHistory.FirstOrDefault();
-        string lastRunLabel = latestRun is null
-            ? "No payroll runs yet"
-            : $"{latestRun.StartDate:MMM d} – {latestRun.EndDate:MMM d, yyyy} ({FormatStatus(latestRun.PayrollStatus)})";
-
         var salaryCard = new SectionCard
         {
             Dock = DockStyle.Fill,
-            Height = 308,
+            Height = 330,
             Title = "Salary & Recent Payroll Summary",
+            Subtitle = "Daily rate editable · payroll totals read-only",
             Margin = new Padding(8, 0, 0, 14)
         };
+        if (CanViewSalary && CanEditCurrentEmployee())
+        {
+            var btnEditRate = new AppButton
+            {
+                Variant = AppButtonVariant.SecondaryOutline,
+                Text = "Edit Rate",
+                Size = new Size(104, 34),
+                Font = AppTheme.Typography.CreateFont(10.5f, FontStyle.Bold)
+            };
+            btnEditRate.Click += async (_, _) => await OpenEditEmployeeModalAsync();
+            salaryCard.SetHeaderAction(btnEditRate);
+        }
         var salaryGrid = CreateKeyValueGrid(CanViewSalary
             ? [
                 ("Daily Rate", UiKit.Peso(_employee.BasicSalary)),
@@ -796,6 +830,140 @@ public class EmployeeProfileHostControl : UserControl
         int diff = (7 + (today.DayOfWeek - DayOfWeek.Monday)) % 7;
         return DateOnly.FromDateTime(today.AddDays(-diff));
     }
+
+    private long? ResolveEmployeeId() => _employeeDbId ?? _employee.DatabaseId ?? _employee.DbEmployeeId;
+
+    private bool CanEditCurrentEmployee()
+    {
+        if (ResolveEmployeeId() is null)
+        {
+            return false;
+        }
+
+        if (AppSession.IsAdmin)
+        {
+            return true;
+        }
+
+        if (AppSession.IsSupervisor)
+        {
+            string? role = _profile?.Employee.Role;
+            return !string.Equals(role, AuthRepository.RoleAdmin, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(role, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
+
+    private void ApplyEmployeeIdentity()
+    {
+        _avatar.Initials = _employee.Initials;
+        _lblName.Text = _employee.FullName;
+        _lblIdentitySubtitle.Text = $"{_employee.EmployeeId}  ·  {_employee.Shift} Shift ({_employee.Company})";
+        _statusPill.Kind = _employee.Status.Equals("Active", StringComparison.OrdinalIgnoreCase) ? StatusPillKind.Active : StatusPillKind.Late;
+        _statusPill.Text = _employee.Status;
+    }
+
+    private async Task OpenEditEmployeeModalAsync()
+    {
+        if (ResolveEmployeeId() is not { } employeeId)
+        {
+            return;
+        }
+
+        IReadOnlyList<AssignedCompanyInfo> availableCompanies;
+        if (AppSession.IsAdmin)
+        {
+            var companiesRes = await AppServices.Companies.ListAsync(AppSession.SessionToken, includeInactive: false);
+            if (AppServices.HandleAuthorizationFailure(companiesRes, FindForm()))
+            {
+                return;
+            }
+
+            availableCompanies = (companiesRes.Data ?? [])
+                .Where(c => c.IsActive)
+                .Select(c => new AssignedCompanyInfo(c.CompanyId, c.CompanyName))
+                .ToList();
+        }
+        else if (AppSession.ActiveCompanyId.HasValue && !string.IsNullOrWhiteSpace(AppSession.ActiveCompanyName))
+        {
+            availableCompanies = [new AssignedCompanyInfo(AppSession.ActiveCompanyId.Value, AppSession.ActiveCompanyName!)];
+        }
+        else
+        {
+            availableCompanies = _employee.AssignedCompanies ?? [];
+        }
+
+        if (availableCompanies.Count == 0)
+        {
+            MessageBox.Show(FindForm(), "No active company is available to update this employee.", "No Active Company", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        bool isAdminTarget = string.Equals(_profile?.Employee.Role, AuthRepository.RoleAdmin, StringComparison.OrdinalIgnoreCase);
+        string salaryType = _profile?.Employee.SalaryType ?? "DAILY";
+
+        using var modal = new AddEmployeeModal(
+            _employee.EmployeeId,
+            _employee,
+            availableCompanies,
+            lockCompany: isAdminTarget || AppSession.IsSupervisor,
+            onSubmitAsync: input => AppServices.Employees.UpdateAsync(
+                AppSession.SessionToken,
+                employeeId,
+                new UpdateEmployeeRequest(
+                    ActiveCompanyId: AppSession.IsSupervisor ? AppSession.ActiveCompanyId : input.CompanyIds.FirstOrDefault(),
+                    EmployeeCode: input.EmployeeCode,
+                    EmployeeName: input.FullName,
+                    Email: input.Email,
+                    SalaryType: salaryType,
+                    BasicSalary: input.BasicSalary,
+                    Status: input.Status.ToUpperInvariant(),
+                    CompanyIds: input.CompanyIds,
+                    DateHired: input.DateHired,
+                    Shift: input.Shift.ToUpperInvariant(),
+                    WorkingDays: EmployeeDirectoryService.FormatWorkingDays(input.WorkingDays),
+                    RestDays: RestDaysOf(input.WorkingDays))),
+            supervisorAssignedCompanyIds: AppSession.IsSupervisor && AppSession.ActiveCompanyId.HasValue ? [AppSession.ActiveCompanyId.Value] : null,
+            activeCompanyId: AppSession.ActiveCompanyId);
+
+        DialogResult dialogResult = modal.ShowDialog(FindForm());
+        if (dialogResult == DialogResult.Abort && modal.LastResult is not null)
+        {
+            AppServices.HandleAuthorizationFailure(modal.LastResult, FindForm());
+            return;
+        }
+
+        if (dialogResult == DialogResult.OK && modal.LastResult?.Data is { } saved)
+        {
+            _employee = CompanyScopeLoader.ToEmployeeRecord(saved);
+            _deductions?.Dispose();
+            _deductions = null;
+            ApplyEmployeeIdentity();
+            EmployeeUpdated?.Invoke(this, _employee);
+
+            string summary = saved.Recalculated?.Summary is { Length: > 0 } recalculated ? recalculated : string.Empty;
+            string notice = saved.DeductionNotice is { Length: > 0 } deductions ? $"\n\n{deductions}" : string.Empty;
+            if (summary.Length > 0 || notice.Length > 0)
+            {
+                UiKit.Info(this, $"{saved.EmployeeName} was saved.{summary}{notice}", "Employee Saved");
+            }
+
+            var refreshed = await LoadAsync();
+            if (!IsDisposed)
+            {
+                (_payrolls, _attendance) = refreshed;
+                await LoadProfileAsync();
+                if (!IsDisposed)
+                {
+                    SelectTab(_activeTab);
+                }
+            }
+        }
+    }
+
+    private static short RestDaysOf(bool[] workingDays) =>
+        (short)Enumerable.Range(0, Math.Min(7, workingDays.Length)).Where(day => !workingDays[day]).Sum(day => 1 << day);
 
     private static string FormatStatus(string status) =>
         string.IsNullOrWhiteSpace(status)

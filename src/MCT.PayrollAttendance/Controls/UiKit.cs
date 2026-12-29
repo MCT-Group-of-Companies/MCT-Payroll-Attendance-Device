@@ -36,7 +36,7 @@ public static class UiKit
     /// <summary>Button for a screen that turns it on and off by itself.</summary>
     public static AppButton PlainButton(string text, AppButtonVariant variant, int height = 40)
     {
-        float fontSize = height <= 34 ? 10f : 11f;
+        float fontSize = height <= 34 ? 10.5f : 11f;
         var font = AppTheme.Typography.CreateFont(fontSize, FontStyle.Bold);
         return new AppButton
         {

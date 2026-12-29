@@ -215,14 +215,15 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
                 bool isSupervisorRow = string.Equals(row.SourceDto.Role, AuthRepository.RoleSupervisor, StringComparison.OrdinalIgnoreCase);
                 bool canManageLifecycle = !isAdminRow && (AppSession.IsAdmin || !isSupervisorRow);
 
-                var actions = new List<(string Label, Action Handler)>();
+                var actions = new List<(string Label, Action Handler)>
+                {
+                    ("View Profile", () => OpenDetailsHub(row.SourceRecord, row.SourceDto.EmployeeId))
+                };
 
                 if (AppSession.IsAdmin || !isSupervisorRow)
                 {
-                    actions.Add(("Edit Employee", () => _ = OpenEditEmployeeModalAsync(row.SourceDto, row.SourceRecord)));
+                    actions.Add(("Edit Profile", () => _ = OpenEditEmployeeModalAsync(row.SourceDto, row.SourceRecord)));
                 }
-
-                actions.Add(("View Profile", () => OpenDetailsHub(row.SourceRecord, row.SourceDto.EmployeeId)));
 
                 if (canManageLifecycle)
                 {
@@ -233,7 +234,7 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
                         actions.Add(("Reassign Company", () => _ = OpenReassignModalAsync(row.SourceDto)));
                     }
 
-                    actions.Add(("Delete Permanently", () => _ = DeleteEmployeeAsync(row.SourceDto)));
+                    actions.Add(("Delete Profile", () => _ = DeleteEmployeeAsync(row.SourceDto)));
                 }
 
                 PopupMenuHelper.Show(_grid, new Point(e.Rect.Left, e.Rect.Bottom), actions.ToArray());
@@ -571,6 +572,21 @@ public class EmployeeManagementControl : UserControl, IRefreshablePage
     private async Task ToggleEmployeeActiveAsync(EmployeeDto dto)
     {
         bool nextActive = !string.Equals(dto.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase);
+        string title = nextActive ? "Reactivate Employee" : "Deactivate Employee";
+        string message = nextActive
+            ? $"Reactivate {dto.EmployeeName} ({dto.EmployeeCode})? They will become active again and be included in attendance and payroll processing."
+            : $"Deactivate {dto.EmployeeName} ({dto.EmployeeCode})? They will be set to INACTIVE and excluded from upcoming attendance and payroll processing.";
+
+        if (!ConfirmModal.Show(
+            FindForm(),
+            title,
+            message,
+            confirmText: nextActive ? "Reactivate" : "Deactivate",
+            isDestructive: !nextActive))
+        {
+            return;
+        }
+
         var result = await AppServices.Employees.SetActiveAsync(
             AppSession.SessionToken,
             dto.EmployeeId,

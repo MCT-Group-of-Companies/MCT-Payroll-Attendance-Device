@@ -206,7 +206,10 @@ public static class PayrollItemCodes
         RestDayPay, NightDifferential, Bonus, AdvancePay, AttendanceDeduction, .. Loans
     ];
 
-    /// <summary>True for an allowance or deduction category the company created itself.</summary>
+    /// <summary>The employer's share of a contribution the company added itself.</summary>
+    public static string EmployerShareOf(string contributionCode) => contributionCode + "_ER";
+
+    /// <summary>True for an allowance, deduction, or contribution the company created itself.</summary>
     public static bool IsCompanyItem(string code) => !BuiltIn.Contains(code);
 }
 
@@ -220,7 +223,13 @@ public sealed record CompanyItemRule(
     decimal Amount,
     string Eligibility,
     bool IsTaxable,
-    IReadOnlySet<long> EmployeeIds);
+    IReadOnlySet<long> EmployeeIds)
+{
+    /// <summary>The amount comes from the contribution rates saved under this item's code, with an employee and an employer share.</summary>
+    public const string RateTable = "RATE_TABLE";
+
+    public bool IsContribution => CalcMethod == RateTable;
+}
 
 /// <summary>The part of a loan, cash advance, or cash bond due in one cutoff.</summary>
 public sealed record LoanInstallment(long DeductionId, long EmployeeId, string Code, string Label, decimal Amount);

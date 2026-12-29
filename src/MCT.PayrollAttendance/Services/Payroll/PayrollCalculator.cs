@@ -185,7 +185,15 @@ public static class PayrollCalculator
         var (sss, sssEmployer) = Contribution(DeductionTypes.Sss, PayrollItemCodes.SssEmployee);
         var (philHealth, philHealthEmployer) = Contribution(DeductionTypes.PhilHealth, PayrollItemCodes.PhilHealthEmployee);
         var (pagIbig, pagIbigEmployer) = Contribution(DeductionTypes.PagIbig, PayrollItemCodes.PagIbigEmployee);
-        decimal taxable = Math.Max(0m, gross - nonTaxable - attendanceDeduction - sss - philHealth - pagIbig);
+        var companyContributions = items.Where(i => i.IsContribution && gross > 0m).Select(i =>
+        {
+            var (own, employer) = MonthlyContribution(i.Code, monthlySalary, rules.ContributionRates);
+            return (Item: i,
+                Employee: ThisCutoff(own, i.Frequency, period.Cutoff),
+                Employer: ThisCutoff(employer, i.Frequency, period.Cutoff));
+        }).ToList();
+        decimal companyBeforeTax = companyContributions.Where(c => !c.Item.IsTaxable).Sum(c => c.Employee);
+        decimal taxable = Math.Max(0m, gross - nonTaxable - attendanceDeduction - sss - philHealth - pagIbig - companyBeforeTax);
         bool taxPending = rules.IsTaxOnSecondCutoff && period.Cutoff == 2 && rules.OtherCutoff is { IsReady: false };
         decimal tax = gross <= 0m || taxPending ? 0m : TaxFor(rules, taxable, employee.DatabaseId);
 
@@ -193,8 +201,12 @@ public static class PayrollCalculator
         Add(PayrollItemCodes.SssEmployee, "SSS", sss, PayLineKind.Deduction);
         Add(PayrollItemCodes.PhilHealthEmployee, "PhilHealth", philHealth, PayLineKind.Deduction);
         Add(PayrollItemCodes.PagIbigEmployee, "Pag-IBIG", pagIbig, PayLineKind.Deduction);
+        foreach (var c in companyContributions)
+        {
+            Add(c.Item.Code, c.Item.Name, c.Employee, PayLineKind.Deduction);
+        }
         Add(PayrollItemCodes.Tax, "Withholding Tax", tax, PayLineKind.Deduction);
-        foreach (CompanyItemRule item in items.Where(i => !i.IsEarning))
+        foreach (CompanyItemRule item in items.Where(i => !i.IsEarning && !i.IsContribution))
         {
             Add(item.Code, item.Name, ItemAmount(item), PayLineKind.Deduction);
         }
@@ -205,6 +217,10 @@ public static class PayrollCalculator
         Add(PayrollItemCodes.SssEmployer, "SSS (employer)", sssEmployer, PayLineKind.Employer);
         Add(PayrollItemCodes.PhilHealthEmployer, "PhilHealth (employer)", philHealthEmployer, PayLineKind.Employer);
         Add(PayrollItemCodes.PagIbigEmployer, "Pag-IBIG (employer)", pagIbigEmployer, PayLineKind.Employer);
+        foreach (var c in companyContributions)
+        {
+            Add(PayrollItemCodes.EmployerShareOf(c.Item.Code), $"{c.Item.Name} (employer)", c.Employer, PayLineKind.Employer);
+        }
 
         return new PayrollResult(period, Money(dailyRate), basicEarned, lines)
         {

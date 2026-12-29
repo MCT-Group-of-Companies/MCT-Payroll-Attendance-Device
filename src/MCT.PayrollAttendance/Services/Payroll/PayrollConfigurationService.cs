@@ -40,10 +40,31 @@ public sealed record PayrollItemDto(
 /// <summary>CurrentFrequency is what applies until the month a save would start in.</summary>
 public sealed record ContributionFrequencyDto(string Code, string Name, string Frequency, string CurrentFrequency);
 
+/// <summary>A contribution the company added itself. Its rates are saved under Code, like those of SSS.</summary>
+public sealed record CompanyContributionDto(
+    long ItemTypeId,
+    string Code,
+    string Name,
+    string Eligibility,
+    bool IsBeforeTax,
+    IReadOnlyList<long> EmployeeIds,
+    string Status);
+
 public sealed record CompanyItemsDto(
     RuleStarts Starts,
     IReadOnlyList<PayrollItemDto> Items,
-    IReadOnlyList<ContributionFrequencyDto> ContributionFrequencies);
+    IReadOnlyList<ContributionFrequencyDto> ContributionFrequencies,
+    IReadOnlyList<CompanyContributionDto> Contributions);
+
+/// <summary>Frequency and FirstRate are used only for a new contribution. Later they change through the schedule and the rate table.</summary>
+public sealed record SaveContributionRequest(
+    long? ItemTypeId,
+    string Name,
+    string Eligibility,
+    bool IsBeforeTax,
+    IReadOnlyList<long> EmployeeIds,
+    string Frequency = "EVERY_PERIOD",
+    ContributionRateInput? FirstRate = null);
 
 public sealed record SaveItemRequest(
     long? ItemTypeId,
@@ -109,7 +130,16 @@ public interface IPayrollConfigurationService
         DateOnly? expectedStart = null,
         CancellationToken ct = default);
 
+    /// <summary>Stops an allowance, deduction, or company contribution after the current cutoff.</summary>
     Task<ServiceResult<bool>> StopItemAsync(string? sessionToken, long companyId, long itemTypeId, CancellationToken ct = default);
+
+    /// <summary>Adds a contribution besides SSS, PhilHealth, and Pag-IBIG, or changes who pays it and how it is taxed.</summary>
+    Task<ServiceResult<ItemSaved>> SaveContributionAsync(
+        string? sessionToken,
+        long companyId,
+        SaveContributionRequest request,
+        DateOnly? expectedStart = null,
+        CancellationToken ct = default);
 
     Task<ServiceResult<DateOnly>> SaveContributionFrequencyAsync(
         string? sessionToken,
@@ -346,7 +376,7 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
         RuleStarts starts = await RuleStarts.LoadAsync(db, companyId, history, Today, ct);
         List<PayrollItemRuleEntity> rules = await LoadRulesAsync(db, companyId, ct);
 
-        List<PayrollItemDto> items = rules
+        List<PayrollItemDto> all = rules
             .Where(r => r.ItemType.CompanyId == companyId)
             .GroupBy(r => r.ItemTypeId)
             .Select(g =>
@@ -392,8 +422,24 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
         string FrequencyOn(PayrollItemTypeEntity type, DateOnly date) =>
             rules.FirstOrDefault(r => r.ItemTypeId == type.ItemTypeId && IsEffective(r, date))?.Frequency ?? type.Frequency;
 
+        Dictionary<long, PayrollItemTypeEntity> ownTypes = rules
+            .Where(r => r.ItemType.CompanyId == companyId)
+            .GroupBy(r => r.ItemTypeId)
+            .ToDictionary(g => g.Key, g => g.First().ItemType);
+        List<PayrollItemDto> contributions = all.Where(i => i.CalcMethod == CompanyItemRule.RateTable).ToList();
+        frequencies.AddRange(contributions.Select(c => new ContributionFrequencyDto(
+            ownTypes[c.ItemTypeId].ItemCode,
+            c.Name,
+            FrequencyOn(ownTypes[c.ItemTypeId], starts.Month),
+            FrequencyOn(ownTypes[c.ItemTypeId], Today))));
+
         return ServiceResult<CompanyItemsDto>.Ok(
-            new CompanyItemsDto(starts, items, frequencies),
+            new CompanyItemsDto(
+                starts,
+                all.Except(contributions).ToList(),
+                frequencies,
+                contributions.Select(c => new CompanyContributionDto(
+                    c.ItemTypeId, ownTypes[c.ItemTypeId].ItemCode, c.Name, c.Eligibility, !c.IsTaxable, c.EmployeeIds, c.Status)).ToList()),
             auth);
     }
 
@@ -428,17 +474,9 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
                 return Invalid<ItemSaved>($"The end date cannot be before {DateText(start)}, the day this change starts.");
             }
 
-            if (employeeIds.Count > 0)
+            if (!await AllWorkHereAsync(db, companyId, employeeIds, ct))
             {
-                int found = await db.Employees.CountAsync(
-                    e => employeeIds.Contains(e.EmployeeId)
-                        && e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId)
-                        && e.Role == AuthRepository.RoleEmployee,
-                    ct);
-                if (found != employeeIds.Count)
-                {
-                    return Invalid<ItemSaved>("One or more selected employees do not belong to this company.");
-                }
+                return Invalid<ItemSaved>(NotInCompany);
             }
 
             // Only this company's own types can match, so another company's category can never be read or edited here.
@@ -450,15 +488,14 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
                 {
                     return ServiceResult<ItemSaved>.Fail(ServiceErrorCode.NotFound, "This category was not found in the active company.");
                 }
+                if (await IsCompanyContributionAsync(db, companyId, type.ItemCode, ct))
+                {
+                    return Invalid<ItemSaved>("This is a contribution. Change it in Contributions.");
+                }
             }
 
             long currentTypeId = type?.ItemTypeId ?? 0;
-            bool duplicate = await db.PayrollItemTypes.AnyAsync(
-                t => t.ItemTypeId != currentTypeId
-                    && (t.CompanyId == companyId || t.CompanyId == null)
-                    && t.ItemName.ToLower() == name.ToLower(),
-                ct);
-            if (duplicate)
+            if (await IsNameUsedAsync(db, companyId, name, currentTypeId, ct))
             {
                 return ServiceResult<ItemSaved>.Fail(ServiceErrorCode.Conflict, $"'{name}' already exists in this company.");
             }
@@ -508,6 +545,164 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
         }, ct);
     }
 
+    public Task<ServiceResult<ItemSaved>> SaveContributionAsync(
+        string? sessionToken,
+        long companyId,
+        SaveContributionRequest request,
+        DateOnly? expectedStart = null,
+        CancellationToken ct = default)
+    {
+        string name = (request.Name ?? string.Empty).Trim();
+        List<long> employeeIds = request.Eligibility == "SELECTED" ? request.EmployeeIds.Distinct().ToList() : [];
+        string? invalid =
+            name.Length is 0 or > 80 ? "Name is required and must be 80 characters or fewer."
+            : ContributionTypes.Any(t => DeductionTypes.Label(t).Equals(name, StringComparison.OrdinalIgnoreCase)) ? $"'{name}' already exists in this company."
+            : !Frequencies.Contains(request.Frequency) || !Eligibilities.Contains(request.Eligibility) ? "Choose a valid schedule and eligibility."
+            : request.Eligibility == "SELECTED" && employeeIds.Count == 0 ? "Select at least one employee."
+            : request.ItemTypeId is not null ? null
+            : request.FirstRate is not { } rate ? "Enter the employee and employer shares."
+            : rate.EmployeeShare == 0m && rate.EmployerShare == 0m ? "Enter an employee or employer share greater than zero."
+            : CheckRates([rate]);
+
+        return ChangeRulesAsync<ItemSaved>(sessionToken, companyId, invalid, async (db, auth, _, starts, now) =>
+        {
+            DateOnly start = starts.Cutoff;
+            if (expectedStart is { } shown && shown != start)
+            {
+                return StartMoved<ItemSaved>(start);
+            }
+            if (!await AllWorkHereAsync(db, companyId, employeeIds, ct))
+            {
+                return Invalid<ItemSaved>(NotInCompany);
+            }
+
+            PayrollItemTypeEntity? type = null;
+            if (request.ItemTypeId is { } id)
+            {
+                type = await db.PayrollItemTypes.FirstOrDefaultAsync(t => t.ItemTypeId == id && t.CompanyId == companyId, ct);
+                if (type is null || !await IsCompanyContributionAsync(db, companyId, type.ItemCode, ct))
+                {
+                    return ServiceResult<ItemSaved>.Fail(ServiceErrorCode.NotFound, "This contribution was not found in the active company.");
+                }
+            }
+            if (await IsNameUsedAsync(db, companyId, name, type?.ItemTypeId ?? 0, ct))
+            {
+                return ServiceResult<ItemSaved>.Fail(ServiceErrorCode.Conflict, $"'{name}' already exists in this company.");
+            }
+
+            bool isNew = type is null;
+            string? oldName = type?.ItemName;
+            PayrollItemTypeEntity? employerType = null;
+            if (type is null)
+            {
+                type = new PayrollItemTypeEntity
+                {
+                    CompanyId = companyId,
+                    ItemCode = $"C{companyId}_{Guid.NewGuid():N}",
+                    Category = "DEDUCTION",
+                    Frequency = request.Frequency,
+                    CreatedAt = now
+                };
+                // Payroll saves the employer's share as its own line, and that line must belong to this company too.
+                employerType = new PayrollItemTypeEntity
+                {
+                    CompanyId = companyId,
+                    ItemCode = PayrollItemCodes.EmployerShareOf(type.ItemCode),
+                    Category = "EMPLOYER_CONTRIBUTION",
+                    CreatedAt = now
+                };
+                db.PayrollItemTypes.AddRange(type, employerType);
+                db.ContributionRates.Add(new ContributionRateEntity
+                {
+                    CompanyId = companyId,
+                    ContributionType = type.ItemCode,
+                    SalaryFrom = 0m,
+                    RateType = request.FirstRate!.RateType,
+                    EmployeeShare = request.FirstRate.EmployeeShare,
+                    EmployerShare = request.FirstRate.EmployerShare,
+                    EffectiveFrom = start,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                });
+            }
+            else
+            {
+                string employerCode = PayrollItemCodes.EmployerShareOf(type.ItemCode);
+                employerType = await db.PayrollItemTypes.FirstOrDefaultAsync(t => t.ItemCode == employerCode && t.CompanyId == companyId, ct);
+            }
+            type.ItemName = name;
+            type.UpdatedAt = now;
+            if (employerType is not null)
+            {
+                employerType.ItemName = $"{name} (employer)";
+                employerType.UpdatedAt = now;
+            }
+            await db.SaveChangesAsync(ct);
+
+            PayrollItemRuleEntity NewRule(string frequency, DateOnly from, DateOnly? to) => new()
+            {
+                CompanyId = companyId,
+                ItemTypeId = type.ItemTypeId,
+                Frequency = frequency,
+                CalcMethod = CompanyItemRule.RateTable,
+                Eligibility = request.Eligibility,
+                IsTaxable = !request.IsBeforeTax,
+                EffectiveFrom = from,
+                EffectiveTo = to,
+                CreatedAt = now,
+                UpdatedAt = now,
+                Employees = employeeIds.Select(e => new PayrollItemRuleEmployeeEntity { EmployeeId = e }).ToList()
+            };
+
+            // A schedule change already dated for a later month stays; only who pays and the tax treatment change here.
+            List<PayrollItemRuleEntity> versions = await db.PayrollItemRules
+                .AsNoTracking()
+                .Where(r => r.CompanyId == companyId && r.ItemTypeId == type.ItemTypeId)
+                .OrderBy(r => r.EffectiveFrom)
+                .ToListAsync(ct);
+            List<PayrollItemRuleEntity> upcoming = versions.Where(r => r.EffectiveFrom > start).ToList();
+            PayrollItemRuleEntity rule = NewRule(
+                versions.LastOrDefault(r => r.EffectiveFrom <= start)?.Frequency ?? upcoming.FirstOrDefault()?.Frequency ?? request.Frequency,
+                start,
+                upcoming.Count > 0 ? upcoming[0].EffectiveFrom.AddDays(-1) : null);
+            var (previous, _) = await ReplaceRuleAsync(db, rule, now, ct);
+            db.PayrollItemRules.AddRange(upcoming.Select(r => NewRule(r.Frequency, r.EffectiveFrom, r.EffectiveTo)));
+
+            Dictionary<string, object?> after = Describe(rule, name);
+            if (isNew)
+            {
+                after["rows"] = new[] { request.FirstRate };
+            }
+            AddAudit(db, auth, companyId, isNew ? "CREATE" : "UPDATE", "payroll_item_rules", type.ItemTypeId,
+                previous is null ? null : Describe(previous, oldName ?? name), after, now);
+            return ServiceResult<ItemSaved>.Ok(new ItemSaved(type.ItemTypeId, start), auth);
+        }, ct);
+    }
+
+    private const string NotInCompany = "One or more selected employees do not belong to this company.";
+
+    private static async Task<bool> AllWorkHereAsync(PayrollDbContext db, long companyId, List<long> employeeIds, CancellationToken ct) =>
+        employeeIds.Count == 0 || employeeIds.Count == await db.Employees.CountAsync(
+            e => employeeIds.Contains(e.EmployeeId)
+                && e.EmployeeCompanies.Any(ec => ec.CompanyId == companyId)
+                && e.Role == AuthRepository.RoleEmployee,
+            ct);
+
+    private static Task<bool> IsNameUsedAsync(PayrollDbContext db, long companyId, string name, long exceptTypeId, CancellationToken ct) =>
+        db.PayrollItemTypes.AnyAsync(
+            t => t.ItemTypeId != exceptTypeId
+                && (t.CompanyId == companyId || t.CompanyId == null)
+                && t.ItemName.ToLower() == name.ToLower(),
+            ct);
+
+    private static Task<bool> IsCompanyContributionAsync(PayrollDbContext db, long companyId, string code, CancellationToken ct) =>
+        db.PayrollItemRules.AnyAsync(
+            r => r.CompanyId == companyId
+                && r.ItemType.CompanyId == companyId
+                && r.ItemType.ItemCode == code
+                && r.CalcMethod == CompanyItemRule.RateTable,
+            ct);
+
     public async Task<ServiceResult<bool>> StopItemAsync(
         string? sessionToken,
         long companyId,
@@ -546,6 +741,11 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
         {
             // It never took effect, so nothing in the past needs it and the name can be used again.
             db.PayrollItemTypes.Remove(type);
+            string employerCode = PayrollItemCodes.EmployerShareOf(type.ItemCode);
+            db.PayrollItemTypes.RemoveRange(await db.PayrollItemTypes
+                .Where(t => t.CompanyId == companyId && t.ItemCode == employerCode).ToListAsync(ct));
+            db.ContributionRates.RemoveRange(await db.ContributionRates
+                .Where(r => r.CompanyId == companyId && r.ContributionType == type.ItemCode).ToListAsync(ct));
         }
 
         AddAudit(
@@ -573,8 +773,9 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
         // Tax on the first cutoff only is not offered: the month's pay is not known yet.
         string? invalid = itemCode == PayrollItemCodes.Tax
             ? frequency is "EVERY_PERIOD" or "SECOND_CUTOFF" ? null : "Withholding tax can be deducted every payroll or on the second cutoff only."
-            : PayrollItemCodes.Contributions.Contains(itemCode) && Frequencies.Contains(frequency) ? null
+            : Frequencies.Contains(frequency) ? null
             : "Choose a valid contribution and schedule.";
+        bool builtIn = ScheduledDeductions.Contains(itemCode);
         return ChangeRulesAsync<DateOnly>(sessionToken, companyId, invalid, async (db, auth, _, starts, now) =>
         {
             // On the 1st of a month, so a month is never deducted twice or skipped.
@@ -586,10 +787,21 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
 
             PayrollItemTypeEntity? type = await db.PayrollItemTypes
                 .AsNoTracking()
-                .FirstOrDefaultAsync(t => t.ItemCode == itemCode && t.CompanyId == null, ct);
-            if (type is null)
+                .FirstOrDefaultAsync(t => t.ItemCode == itemCode && t.CompanyId == (builtIn ? null : companyId), ct);
+            // A company contribution also keeps who pays it and its tax treatment in the rule, so those are carried over.
+            PayrollItemRuleEntity? own = builtIn || type is null ? null : await db.PayrollItemRules
+                .AsNoTracking()
+                .Include(r => r.Employees)
+                .Where(r => r.CompanyId == companyId && r.ItemTypeId == type.ItemTypeId && r.CalcMethod == CompanyItemRule.RateTable)
+                .OrderByDescending(r => r.EffectiveFrom)
+                .FirstOrDefaultAsync(ct);
+            if (type is null || (!builtIn && own is null))
             {
-                return ServiceResult<DateOnly>.Fail(ServiceErrorCode.NotFound, $"Built-in payroll item {itemCode} is missing from the database.");
+                return ServiceResult<DateOnly>.Fail(ServiceErrorCode.NotFound, "This contribution was not found in the active company.");
+            }
+            if (own?.EffectiveTo is not null)
+            {
+                return Invalid<DateOnly>($"{type.ItemName} was stopped. Edit it to start it again first.");
             }
 
             var rule = new PayrollItemRuleEntity
@@ -597,6 +809,10 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
                 CompanyId = companyId,
                 ItemTypeId = type.ItemTypeId,
                 Frequency = frequency,
+                CalcMethod = own?.CalcMethod ?? "FIXED",
+                Eligibility = own?.Eligibility ?? "ALL",
+                IsTaxable = own?.IsTaxable ?? true,
+                Employees = own?.Employees.Select(e => new PayrollItemRuleEmployeeEntity { EmployeeId = e.EmployeeId }).ToList() ?? [],
                 EffectiveFrom = start,
                 CreatedAt = now,
                 UpdatedAt = now
@@ -666,11 +882,7 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
         CancellationToken ct = default)
     {
         string? invalid =
-            !ContributionTypes.Contains(type) ? "Choose SSS, PhilHealth, or Pag-IBIG."
-            : CheckRowStarts(rows.Select(r => r.SalaryFrom).ToList()) is { } error ? error
-            : rows.Any(r => r.RateType is not ("FIXED" or "PERCENT") || r.EmployeeShare < 0m || r.EmployerShare < 0m) ? "Shares cannot be negative."
-            : rows.Any(r => r.RateType == "PERCENT" && (r.EmployeeShare > 1m || r.EmployerShare > 1m)) ? "A percentage share cannot be more than 100%."
-            : null;
+            string.IsNullOrWhiteSpace(type) ? "Choose a contribution." : CheckRates(rows);
 
         return ChangeRulesAsync<DateOnly>(sessionToken, companyId, invalid, async (db, auth, _, starts, now) =>
         {
@@ -678,6 +890,16 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
             if (expectedStart is { } shown && shown != start)
             {
                 return StartMoved<DateOnly>(start);
+            }
+
+            string label = DeductionTypes.Label(type);
+            if (!ContributionTypes.Contains(type))
+            {
+                if (!await IsCompanyContributionAsync(db, companyId, type, ct))
+                {
+                    return ServiceResult<DateOnly>.Fail(ServiceErrorCode.NotFound, "This contribution was not found in the active company.");
+                }
+                label = await db.PayrollItemTypes.Where(t => t.ItemCode == type).Select(t => t.ItemName).SingleAsync(ct);
             }
 
             List<ContributionRateEntity> all = await ContributionRatesFor(db, companyId).Where(r => r.ContributionType == type).ToListAsync(ct);
@@ -716,8 +938,8 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
             }
 
             AddAudit(db, auth, companyId, "UPDATE", "contribution_rates", null,
-                WithReplaced(new Dictionary<string, object?> { ["type"] = type, ["rows"] = old }, later),
-                WithEffectiveDate(new Dictionary<string, object?> { ["type"] = type, ["rows"] = rows }, start),
+                WithReplaced(new Dictionary<string, object?> { ["type"] = label, ["rows"] = old }, later),
+                WithEffectiveDate(new Dictionary<string, object?> { ["type"] = label, ["rows"] = rows }, start),
                 now);
             return ServiceResult<DateOnly>.Ok(start, auth);
         }, ct);
@@ -987,6 +1209,9 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
             List<TaxBracketEntity> brackets = BracketsOn(allBrackets, asOf);
 
             List<string> missing = ContributionTypes.Where(t => rates.All(r => r.ContributionType != t)).ToList();
+            missing.AddRange(itemRules
+                .Where(r => r.CalcMethod == CompanyItemRule.RateTable && IsEffective(r, asOf) && rates.All(x => x.ContributionType != r.ItemType.ItemCode))
+                .Select(r => r.ItemType.ItemName));
             if (brackets.Count == 0)
             {
                 missing.Add("withholding tax");
@@ -1193,6 +1418,12 @@ public sealed class PayrollConfigurationService : IPayrollConfigurationService
             $"A payroll was approved while you were editing, so this change would now start on {DateText(start)}. Nothing was saved. Check it and save again.");
 
     private static string DateText(DateOnly date) => date.ToString("MMM d, yyyy", CultureInfo.InvariantCulture);
+
+    private static string? CheckRates(IReadOnlyList<ContributionRateInput> rows) =>
+        CheckRowStarts(rows.Select(r => r.SalaryFrom).ToList()) is { } error ? error
+        : rows.Any(r => r.RateType is not ("FIXED" or "PERCENT") || r.EmployeeShare < 0m || r.EmployerShare < 0m) ? "Shares cannot be negative."
+        : rows.Any(r => r.RateType == "PERCENT" && (r.EmployeeShare > 1m || r.EmployerShare > 1m)) ? "A percentage share cannot be more than 100%."
+        : null;
 
     private static string? CheckRowStarts(IReadOnlyList<decimal> starts)
     {

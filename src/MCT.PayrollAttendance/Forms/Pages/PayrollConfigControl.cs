@@ -72,6 +72,8 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
         public required string Change { get; init; }
     }
 
+    private const string AddContribution = "+ Add contribution...";
+
     private static readonly (string Type, string Label, string Code)[] ContributionTypes =
     [
         ("SSS", "SSS", PayrollItemCodes.SssEmployee),
@@ -872,21 +874,81 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
             return Failed(loaded.IsSuccess ? items.Message : loaded.Message);
         }
 
-        var type = ContributionTypes.First(t => t.Type == _contributionType);
+        // The company's own contributions follow the built-in ones. Their rates and schedule use the same code.
+        List<(string Type, string Label, string Code)> types =
+        [
+            .. ContributionTypes,
+            .. itemData.Contributions.Select(c => (c.Code, c.Status == "Ended" ? $"{c.Name} (stopped)" : c.Name, c.Code))
+        ];
+        var type = types.FirstOrDefault(t => t.Type == _contributionType, types[0]);
+        _contributionType = type.Type;
+        CompanyContributionDto? own = itemData.Contributions.FirstOrDefault(c => c.Code == type.Code);
         var card = new SectionCard
         {
             Title = $"{type.Label} Contribution",
-            Subtitle = $"Monthly shares by salary. Changes apply only to {AppSession.ActiveCompanyName}."
+            Subtitle = $"Percent is a share of the monthly salary. Fixed is the same pesos every month. Only for {AppSession.ActiveCompanyName}."
         };
-        FilterDropdown typePicker = UiKit.Dropdown(ContributionTypes.Select(t => t.Label), type.Label);
+        async Task EditAsync(CompanyContributionDto? contribution)
+        {
+            var people = await AppServices.ForActiveCompanyAsync((token, company) =>
+                AppServices.Employees.ListAsync(token, companyIdFilter: company, isActiveCompanyContext: true));
+            if (AppServices.HandleAuthorizationFailure(people, FindForm()))
+            {
+                return;
+            }
+            // Someone already selected stays listed even if inactive, so saving does not silently drop them.
+            List<EmployeeDto> choices = people.Data!
+                .Where(e => e.Status == "ACTIVE" || contribution?.EmployeeIds.Contains(e.EmployeeId) == true)
+                .ToList();
+            using var modal = new ContributionModal(contribution, itemData.Starts.Cutoff, choices);
+            if (modal.ShowDialog(FindForm()) != DialogResult.OK)
+            {
+                return;
+            }
+            ClearCache();
+            if (modal.Saved is { } saved)
+            {
+                // Open the one just saved.
+                var fresh = await LoadItemsAsync();
+                _contributionType = fresh.Data?.Contributions.FirstOrDefault(c => c.ItemTypeId == saved.ItemTypeId)?.Code ?? _contributionType;
+                UiKit.Info(this, $"Saved. Applies from {UiKit.Date(saved.StartsOn)}.", "Configuration Saved");
+            }
+            Reload("Contributions");
+        }
+        FilterDropdown typePicker = UiKit.Dropdown(types.Select(t => t.Label).Append(AddContribution), type.Label);
         typePicker.Dock = DockStyle.None;
-        typePicker.Size = new Size(150, 36);
+        typePicker.Size = new Size(200, 36);
         typePicker.SelectedItemChanged += (_, label) =>
         {
-            _contributionType = ContributionTypes.First(t => t.Label == label).Type;
+            if (label == AddContribution)
+            {
+                typePicker.SelectedItem = type.Label;
+                BeginInvoke(async () => await EditAsync(null));
+                return;
+            }
+            _contributionType = types.First(t => t.Label == label).Type;
             BeginInvoke(() => SelectTab("Contributions"));
         };
         card.SetHeaderAction(typePicker);
+
+        // Beside the schedule, because the card's header has room for the dropdown only.
+        var ownActions = new List<Control>();
+        if (own is not null)
+        {
+            ownActions.Add(UiKit.Button("Edit Details", AppButtonVariant.SecondaryOutline, () => EditAsync(own)));
+            if (own.Status != "Ended")
+            {
+                ownActions.Add(UiKit.Button("Stop", AppButtonVariant.SecondaryOutline, async () =>
+                {
+                    if (ConfirmModal.Show(FindForm(), "Stop Contribution",
+                        $"Stop {own.Name} after the current cutoff? Past payrolls keep it.", "Stop", isDestructive: true))
+                    {
+                        Finish(await AppServices.ForActiveCompanyAsync((token, company) =>
+                            AppServices.Configuration.StopItemAsync(token, company, own.ItemTypeId)), "Contributions");
+                    }
+                }));
+            }
+        }
 
         StyledDataGridView grid = RateGrid(
             ("Monthly salary from (₱)", false),
@@ -945,7 +1007,7 @@ public class PayrollConfigControl : UserControl, IRefreshablePage
         Label deduct = UiKit.Text("Deduct", AppTheme.Typography.Label(), AppTheme.Colors.TextSecondary);
         deduct.Dock = DockStyle.None;
         deduct.Size = new Size(58, 32);
-        card.BodyHost.Controls.Add(SaveBar(note, save, deduct, frequency, saveFrequency));
+        card.BodyHost.Controls.Add(SaveBar(note, [save, deduct, frequency, saveFrequency, .. ownActions]));
         return card;
     }
 

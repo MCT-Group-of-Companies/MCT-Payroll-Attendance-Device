@@ -14,6 +14,7 @@ namespace MCT.PayrollAttendance.Forms.Modals;
 public sealed class StagedRowEditorModal : SaveModal
 {
     public AttendanceDraftBatchDto? UpdatedBatch { get; private set; }
+    public ServiceErrorCode? LastErrorCode { get; private set; }
 
     public StagedRowEditorModal(
         long attendanceFileId,
@@ -149,11 +150,17 @@ public sealed class StagedRowEditorModal : SaveModal
                 var result = await AppServices.ForActiveCompanyAsync(
                     (token, company) => AppServices.Attendance.UpdateStagedRowAsync(token, company, attendanceFileId, req));
 
-                if (AppServices.HandleAuthorizationFailure(result, this) || result.Data is null)
+                if (!result.IsSuccess)
                 {
-                    return false;
+                    LastErrorCode = result.ErrorCode;
                 }
 
+                if (AppServices.HandleAuthorizationFailure(result, this) || result.Data is null)
+                {
+                    return LastErrorCode is ServiceErrorCode.Conflict or ServiceErrorCode.NotFound;
+                }
+
+                LastErrorCode = null;
                 UpdatedBatch = result.Data;
                 return true;
             });

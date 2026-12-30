@@ -160,7 +160,12 @@ public sealed record AttendancePeriodSummaryDto(
     DateOnly PeriodEnd,
     string PeriodLabel,
     int TotalUnconfirmedDays,
-    IReadOnlyList<AttendanceEmployeeSummaryRow> Employees);
+    IReadOnlyList<AttendanceEmployeeSummaryRow> Employees,
+    IReadOnlyList<StagedEmployeeOption>? ActiveEmployeesWithoutAttendance = null)
+{
+    public IReadOnlyList<StagedEmployeeOption> ActiveEmployeesWithoutAttendance { get; init; } =
+        ActiveEmployeesWithoutAttendance ?? [];
+}
 
 public sealed record UploadedAttendanceFileDto(
     long AttendanceFileId,

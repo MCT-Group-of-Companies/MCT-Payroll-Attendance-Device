@@ -108,7 +108,7 @@ public sealed class ScreenTests : PayrollTestBase
             Assert.Equal(["EMPLOYEE", "DATE", "1ST TIMEZONE", "2ND TIMEZONE", "OT IN / OUT", "LATE", "OT", "UT", "REMARKS", "STATUS", "ACTION"], dailyHeaders);
 
             string[] stagedHeaders = tables[1].Columns.Select(c => c.Title).ToArray();
-            Assert.Equal(["EMPLOYEE", "DATE", "1ST TIMEZONE", "2ND TIMEZONE", "OT", "LATE", "OVERTIME", "UNDERTIME", "TOTAL PRESENT", "TOTAL ABSENT", "STATUS", "CLEAN"], stagedHeaders);
+            Assert.Equal(["EMPLOYEE", "TOTAL PRESENT", "TOTAL ABSENT", "STATUS", "CLEAN"], stagedHeaders);
         }
 
         Assert.Equal(AntdUI.TTypeMini.Success, MctTableHelper.CreateStatusTag("Valid").Type);
@@ -116,9 +116,14 @@ public sealed class ScreenTests : PayrollTestBase
         Assert.Equal(AntdUI.TTypeMini.Error, MctTableHelper.CreateStatusTag("Error").Type);
         Assert.Equal(AntdUI.TTypeMini.Warn, MctTableHelper.CreateStatusTag("Conflict").Type);
         Assert.Equal(AntdUI.TTypeMini.Info, MctTableHelper.CreateStatusTag("Overwrite").Type);
+        Assert.Equal(AntdUI.TTypeMini.Info, MctTableHelper.CreateStatusTag("Resolved").Type);
         Assert.Equal(AntdUI.TTypeMini.Default, MctTableHelper.CreateStatusTag("Keep").Type);
         Assert.Equal(AntdUI.TTypeMini.Primary, MctTableHelper.CreateStatusTag("Reconcile").Type);
         Assert.Equal(AntdUI.TTypeMini.Default, MctTableHelper.CreateStatusTag("Excluded").Type);
+
+        Assert.Equal("08:00-??", StagedEmployeeAttendanceModal.FormatStagedTimePair(new TimeOnly(8, 0), null));
+        Assert.Equal("??-17:00", StagedEmployeeAttendanceModal.FormatStagedTimePair(null, new TimeOnly(17, 0)));
+        Assert.Equal("-", StagedEmployeeAttendanceModal.FormatStagedTimePair(null, null));
 
         var employees = _employees.ListAsync(token, w.CompanyA, isActiveCompanyContext: true).GetAwaiter().GetResult().Data!;
         var record = CompanyScopeLoader.ToEmployeeRecord(employees[0]);
@@ -131,6 +136,23 @@ public sealed class ScreenTests : PayrollTestBase
         ShowModal(new PayItemModal(null, NextMonth, employees), "modal-pay-item-later");
         ShowModal(new EditAttendanceModal(day16), "modal-edit-attendance");
         ShowModal(new RecordAttendanceModal(open.Period, [new StagedEmployeeOption(w.EmployeeA, "EMP-A", "Ana")], [day16]), "modal-record-attendance");
+        var sampleStagedRow = new StagedAttendanceRowDto(
+            1, 1, "1.2", "EMP-A", "Ana", w.EmployeeA, "EMP-A", "Ana",
+            new DateOnly(2026, 12, 16), new TimeOnly(8, 0), null, new TimeOnly(13, 0), new TimeOnly(17, 0),
+            null, null, null, null, null, null, AttendanceImportService.RowStatusWarningIncomplete,
+            "Incomplete punch pair", false, null, false, null, 0m, 11m);
+        var sampleBatch = new AttendanceDraftBatchDto(
+            1, w.CompanyA, 1, CutoffStart, open.Period.End, open.Period.Label,
+            "sample.xlsx", "DRAFT", false, 1024, 512, "GZIP", DateTimeOffset.UtcNow,
+            1, 0, 0, 0, 1, 0, 0, 0, false,
+            [sampleStagedRow], [new StagedEmployeeOption(w.EmployeeA, "EMP-A", "Ana")]);
+        using (var stagedModal = new StagedEmployeeAttendanceModal(sampleBatch, w.EmployeeA, "EMP-A", "Ana", "Ana (EMP-A)"))
+        {
+            Paint(stagedModal, "modal-staged-employee");
+            AntdUI.Table modalTable = FindControls<AntdUI.Table>(stagedModal).Single();
+            string[] modalHeaders = modalTable.Columns.Select(c => c.Title).ToArray();
+            Assert.Equal(["DATE", "1ST TIMEZONE", "2ND TIMEZONE", "OT", "LATE", "OVERTIME", "UNDERTIME", "STATUS", "ACTION"], modalHeaders);
+        }
         ShowModal(new EmployeeAttendanceModal(day16.Initials, day16.EmployeeName, day16.Company, day16.Role, day16.EmployeeId), "modal-attendance");
         ShowModal(new ViewDetailsModal(record), "modal-details");
         ShowModal(new AddEmployeeModal("EMP-9", record, [new Data.Repositories.AssignedCompanyInfo(w.CompanyA, "Company A")], lockCompany: true), "modal-employee");

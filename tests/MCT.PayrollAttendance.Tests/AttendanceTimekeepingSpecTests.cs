@@ -369,11 +369,12 @@ public sealed class AttendanceTimekeepingSpecTests : PayrollTestBase
 
         // Working days in Dec 16..31 (Mon-Fri minus Dec 25):
         // Dec 16(We), 17(Th), 18(Fr), 21(Mo), 22(Tu), 23(We), 24(Th), [25 Holiday], 28(Mo), 29(Tu), 30(We), 31(Th) = 11 days
+        // With zero saved attendance rows, Summary Review hides EmployeeA and reports them in ActiveEmployeesWithoutAttendance.
         var summaryBefore = await _service.GetAttendanceSummaryAsync(w.SupA, w.CompanyA, CutoffStart);
         Ok(summaryBefore);
-        Assert.Equal(11, summaryBefore.Data!.TotalUnconfirmedDays);
-        var empSum = Assert.Single(summaryBefore.Data.Employees);
-        Assert.Equal((11, 0m, 0m, 11), (empSum.ScheduledWorkingDays, empSum.ActualDaysWorked, empSum.ProjectedDaysWorked, empSum.UnconfirmedDays));
+        Assert.Empty(summaryBefore.Data!.Employees);
+        Assert.Equal(0, summaryBefore.Data.TotalUnconfirmedDays);
+        Assert.Equal(w.EmployeeA, Assert.Single(summaryBefore.Data.ActiveEmployeesWithoutAttendance).EmployeeId);
 
         // Virtual unconfirmed rows appear in ListDailyAttendanceAsync without inserting DB rows
         var daily = await _service.ListDailyAttendanceAsync(w.SupA, w.CompanyA, CutoffStart);
@@ -386,6 +387,13 @@ public sealed class AttendanceTimekeepingSpecTests : PayrollTestBase
             "EMP-A", new DateOnly(2026, 12, 16),
             new TimeOnly(8, 0), new TimeOnly(12, 0), new TimeOnly(13, 0), new TimeOnly(17, 0),
             "Manual entry")));
+
+        var summaryAfterOne = await _service.GetAttendanceSummaryAsync(w.SupA, w.CompanyA, CutoffStart);
+        Ok(summaryAfterOne);
+        Assert.Equal(10, summaryAfterOne.Data!.TotalUnconfirmedDays);
+        Assert.Empty(summaryAfterOne.Data.ActiveEmployeesWithoutAttendance);
+        var empSum = Assert.Single(summaryAfterOne.Data.Employees);
+        Assert.Equal((11, 1m, 0m, 10), (empSum.ScheduledWorkingDays, empSum.ActualDaysWorked, empSum.ProjectedDaysWorked, empSum.UnconfirmedDays));
 
         // Fill Dec 17, 18, 21 as actual present
         await AddDaysAsync(w.CompanyA, w.EmployeeA, new DateOnly(2026, 12, 17), 2);
@@ -563,10 +571,12 @@ public sealed class AttendanceTimekeepingSpecTests : PayrollTestBase
         Ok(emptyDaily);
         Assert.Empty(emptyDaily.Data!);
 
-        // Summary Review still detects all 11 missing working days
-        var summary = await _service.GetAttendanceSummaryAsync(w.SupA, w.CompanyA, CutoffStart);
-        Ok(summary);
-        Assert.Equal(11, summary.Data!.TotalUnconfirmedDays);
+        // Zero persisted rows -> Summary Review hides EmployeeA and lists them under ActiveEmployeesWithoutAttendance
+        var emptySummary = await _service.GetAttendanceSummaryAsync(w.SupA, w.CompanyA, CutoffStart);
+        Ok(emptySummary);
+        Assert.Empty(emptySummary.Data!.Employees);
+        Assert.Equal(0, emptySummary.Data.TotalUnconfirmedDays);
+        Assert.Equal(w.EmployeeA, Assert.Single(emptySummary.Data.ActiveEmployeesWithoutAttendance).EmployeeId);
 
         // Unconfirmed status filter with includeUnconfirmed: false returns zero virtual rows
         var unconfirmedOnly = await _service.ListDailyAttendanceAsync(
@@ -586,6 +596,13 @@ public sealed class AttendanceTimekeepingSpecTests : PayrollTestBase
         Assert.False(single.IsVirtualUnconfirmed);
         Assert.NotNull(single.AttendanceId);
         Assert.Equal(20, single.LateMinutes);
+
+        // Now Summary Review shows EmployeeA with 10 remaining unconfirmed working days
+        var populatedSummary = await _service.GetAttendanceSummaryAsync(w.SupA, w.CompanyA, CutoffStart);
+        Ok(populatedSummary);
+        Assert.Equal(10, populatedSummary.Data!.TotalUnconfirmedDays);
+        Assert.Empty(populatedSummary.Data.ActiveEmployeesWithoutAttendance);
+        Assert.Equal(w.EmployeeA, Assert.Single(populatedSummary.Data.Employees).EmployeeId);
     }
 
     // -------------------------------------------------------------------------
@@ -837,6 +854,304 @@ public sealed class AttendanceTimekeepingSpecTests : PayrollTestBase
             "Historical correction"));
         Ok(editExisting);
         Assert.Equal(10, editExisting.Data!.Record.LateMinutes);
+    }
+
+    // -------------------------------------------------------------------------
+    // Pre-hire dates accepted cleanly without cancelling post-hire absences
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task PreHireDates_StageAsValidWithoutError_CommitCleanly_AndDoNotCancelPostHireAbsences()
+    {
+        World w = await SeedAsync();
+        // Employee hired mid-cutoff on Dec 21, Mon-Fri working days, Dec 25 holiday.
+        // Post-hire scheduled working days in Dec 16..31: Dec 21, 22, 23, 24, 28, 29, 30, 31 = 8 days.
+        await SetEmployeeDateHiredAsync(w.EmployeeA, new DateOnly(2026, 12, 21));
+        Ok(await _config.SaveHolidayAsync(w.SupA, w.CompanyA, new DateOnly(2026, 12, 25), "Christmas", HolidayType.Regular));
+
+        string csv = WriteTempCsv(
+            "EmployeeCode,Date,AmIn,AmOut,PmIn,PmOut,OtIn,OtOut,Remarks",
+            "EMP-A,2026-12-16,08:15,12:00,13:00,17:00,,,Pre-hire day 1",
+            "EMP-A,2026-12-17,08:00,12:00,13:00,17:00,,,Pre-hire day 2",
+            "EMP-A,2026-12-21,08:00,12:00,13:00,17:00,,,First post-hire day",
+            "EMP-A,2026-12-22,,,,,,,Post-hire absence");
+
+        try
+        {
+            var up = await _service.UploadAndExtractAsync(w.SupA, w.CompanyA, CutoffStart, csv);
+            Ok(up);
+            AttendanceDraftBatchDto draft = up.Data!;
+            Assert.True(draft.CanCommit);
+            Assert.Equal(4, draft.ValidCount);
+            Assert.Equal(0, draft.ErrorCount);
+
+            var dec16 = draft.Rows.Single(r => r.AttendanceDate == new DateOnly(2026, 12, 16));
+            var dec17 = draft.Rows.Single(r => r.AttendanceDate == new DateOnly(2026, 12, 17));
+            Assert.Equal(AttendanceImportService.RowStatusValid, dec16.Status);
+            Assert.Null(dec16.ErrorMessage);
+            Assert.Equal(1m, dec16.DaysWorked);
+            Assert.Equal(15, dec16.LateMinutes);
+            Assert.Equal(AttendanceImportService.RowStatusValid, dec17.Status);
+            Assert.Null(dec17.ErrorMessage);
+
+            // TotalPresent includes pre-hire worked days (Dec 16 + Dec 17 + Dec 21 = 3.0),
+            // while TotalAbsent counts strictly against post-hire scheduled days (8 - 1 worked = 7.0).
+            Assert.Equal(3m, dec16.TotalPresent);
+            Assert.Equal(7m, dec16.TotalAbsent);
+
+            var commit = await _service.CommitDraftBatchAsync(w.SupA, w.CompanyA, draft.AttendanceFileId);
+            Ok(commit);
+            Assert.Equal(4, commit.Data!.CommittedCount);
+
+            await using var db = NewDb();
+            var saved16 = await db.AttendanceRecords.SingleAsync(a => a.EmployeeId == w.EmployeeA && a.AttendanceDate == new DateOnly(2026, 12, 16));
+            Assert.Equal(1m, saved16.DaysWorked);
+            Assert.Equal(15, saved16.LateMinutes);
+        }
+        finally
+        {
+            if (File.Exists(csv)) File.Delete(csv);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Per-date TotalPresent deduplication and flat CSV LateMinutes preservation
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task StagedTotals_DeduplicatePerDateWithDuplicateErrors_AndPreserveFlatCsvLateAcrossReloadAndRemoval()
+    {
+        World w = await SeedAsync();
+        await SetEmployeeDateHiredAsync(w.EmployeeA, new DateOnly(2026, 12, 16));
+        long empA2 = (await _employees.CreateAsync(w.Admin, new CreateEmployeeRequest(
+            [w.CompanyA], "EMP-A2", "Carlo Santos", null, "DAILY", 1000m, DateHired: new DateOnly(2026, 12, 16)))).Data!.EmployeeId;
+
+        // Pre-seed Dec 16 persisted actual row (1.0) and Dec 23 persisted projected row (1.0)
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, new DateOnly(2026, 12, 16), 1, "PRESENT", 1m);
+        Ok(await _service.SetProjectedAttendanceAsync(w.SupA, w.CompanyA, new SetProjectedAttendanceRequest(
+            CutoffStart, [w.EmployeeA], [new DateOnly(2026, 12, 23)], "PRESENT", "Projected")));
+
+        string csv = WriteTempCsv(
+            "EmployeeCode,Date,DaysWorked,LateMinutes,Remarks",
+            "EMP-A,2026-12-16,1,0,Conflict row 1",
+            "EMP-A,2026-12-16,1,0,Duplicate error row 2",
+            "EMP-A,2026-12-17,1,25,Flat CSV blank punches with 25m late",
+            "EMP-A2,2026-12-18,1,5,Sibling employee row");
+
+        try
+        {
+            var up = await _service.UploadAndExtractAsync(w.SupA, w.CompanyA, CutoffStart, csv);
+            Ok(up);
+            AttendanceDraftBatchDto draft = up.Data!;
+
+            // Dec 16 persisted actual (1.0) counted ONCE despite duplicate ERROR row + Dec 17 valid (1.0) = 2.0
+            // Non-reconciled projected Dec 23 stays excluded from actual TotalPresent.
+            var empARows = draft.Rows.Where(r => r.MatchedEmployeeId == w.EmployeeA).ToList();
+            Assert.Equal(2m, empARows[0].TotalPresent);
+            Assert.Equal(25, empARows.Single(r => r.AttendanceDate == new DateOnly(2026, 12, 17)).LateMinutes);
+
+            // Draft reload preserves flat CSV LateMinutes
+            var reloaded = await _service.GetDraftBatchAsync(w.SupA, w.CompanyA, draft.AttendanceFileId);
+            Ok(reloaded);
+            Assert.Equal(25, reloaded.Data!.Rows.Single(r => r.AttendanceDate == new DateOnly(2026, 12, 17)).LateMinutes);
+
+            // Removing sibling employee triggers ValidateStagedRows and still preserves flat CSV LateMinutes
+            var afterSiblingRemoval = await _service.RemoveStagedEmployeeAsync(
+                w.SupA, w.CompanyA, draft.AttendanceFileId, empA2, "EMP-A2", "Carlo Santos");
+            Ok(afterSiblingRemoval);
+            Assert.Equal(25, afterSiblingRemoval.Data!.Rows.Single(r => r.AttendanceDate == new DateOnly(2026, 12, 17)).LateMinutes);
+        }
+        finally
+        {
+            if (File.Exists(csv)) File.Delete(csv);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Staged employee removal (matched, unmatched, zero-row draft, audit, auth, conflict)
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task RemoveStagedEmployee_DeletesMatchedAndUnmatchedRows_Audits_AllowsZeroRowReupload_AndEnforcesGuards()
+    {
+        World w = await SeedAsync();
+        await SetEmployeeDateHiredAsync(w.EmployeeA, new DateOnly(2026, 1, 1));
+        long empA2 = (await _employees.CreateAsync(w.Admin, new CreateEmployeeRequest(
+            [w.CompanyA], "EMP-A2", "Carlo Santos", null, "DAILY", 1000m, DateHired: new DateOnly(2026, 1, 1)))).Data!.EmployeeId;
+
+        string csv = WriteTempCsv(
+            "EmployeeCode,Date,AmIn,AmOut,PmIn,PmOut,OtIn,OtOut,Remarks",
+            "EMP-A,2026-12-16,08:00,12:00,13:00,17:00,,,A day 1",
+            "EMP-A,2026-12-17,08:00,12:00,13:00,17:00,,,A day 2",
+            "EMP-A2,2026-12-16,08:00,12:00,13:00,17:00,,,A2 day 1",
+            "EMP-A2,2026-12-17,08:00,12:00,13:00,17:00,,,A2 day 2");
+
+        try
+        {
+            var up = await _service.UploadAndExtractAsync(w.SupA, w.CompanyA, CutoffStart, csv);
+            Ok(up);
+            long fileId = up.Data!.AttendanceFileId;
+
+            // Inject a legacy unmatched staged row to verify (EmployeeCode, RawEmployeeName) deletion path
+            await using (var db = NewDb())
+            {
+                db.AttendanceImports.Add(new AttendanceImportEntity
+                {
+                    AttendanceFileId = fileId,
+                    RowNumber = 99,
+                    EmployeeCode = "LEGACY-9",
+                    RawEmployeeName = "Legacy Staff",
+                    MatchedEmployeeId = null,
+                    AttendanceDate = new DateOnly(2026, 12, 18),
+                    Status = AttendanceImportService.RowStatusError,
+                    ErrorMessage = "Unmatched",
+                    UpdatedAt = _clock.GetUtcNow()
+                });
+                var file = await db.AttendanceFiles.SingleAsync(f => f.AttendanceFileId == fileId);
+                file.ExtractedRowCount = 5;
+                await db.SaveChangesAsync();
+            }
+
+            // Cross-company Supervisor and Admin are denied
+            Assert.Equal(ServiceErrorCode.Forbidden, (await _service.RemoveStagedEmployeeAsync(w.SupB, w.CompanyA, fileId, empA2, "EMP-A2", "Carlo Santos")).ErrorCode);
+            Assert.Equal(ServiceErrorCode.Forbidden, (await _service.RemoveStagedEmployeeAsync(w.Admin, w.CompanyA, fileId, empA2, "EMP-A2", "Carlo Santos")).ErrorCode);
+
+            // Remove unmatched row using trimmed case-insensitive (EmployeeCode, RawEmployeeName)
+            var remLegacy = await _service.RemoveStagedEmployeeAsync(w.SupA, w.CompanyA, fileId, null, "  legacy-9 ", " legacy staff ");
+            Ok(remLegacy);
+            Assert.Equal(4, remLegacy.Data!.ExtractedRowCount);
+            Assert.DoesNotContain(remLegacy.Data.Rows, r => r.MatchedEmployeeId == null);
+
+            // Remove matched employee EMP-A2 -> deletes both rows, updates extracted_row_count, writes audit log
+            var remA2 = await _service.RemoveStagedEmployeeAsync(w.SupA, w.CompanyA, fileId, empA2, "EMP-A2", "Carlo Santos");
+            Ok(remA2);
+            Assert.Equal(2, remA2.Data!.ExtractedRowCount);
+            Assert.All(remA2.Data.Rows, r => Assert.Equal(w.EmployeeA, r.MatchedEmployeeId));
+            Assert.True(remA2.Data.CanCommit);
+
+            await using (var db = NewDb())
+            {
+                var audit = await db.AuditLogs
+                    .OrderByDescending(a => a.AuditId)
+                    .FirstAsync(a => a.Action == "REMOVE_STAGED_EMPLOYEE" && a.RecordId == fileId);
+                Assert.Equal("attendance_files", audit.TableName);
+                Assert.Contains($"\"employee_id\":{empA2}", audit.NewValues);
+                Assert.Contains("\"deleted_row_count\":2", audit.NewValues);
+            }
+
+            // Removing non-existent employee returns NotFound
+            var notFound = await _service.RemoveStagedEmployeeAsync(w.SupA, w.CompanyA, fileId, empA2, "EMP-A2", "Carlo Santos");
+            Assert.Equal(ServiceErrorCode.NotFound, notFound.ErrorCode);
+
+            // Remove last employee EMP-A -> 0 rows remain, CanCommit becomes false
+            var remA = await _service.RemoveStagedEmployeeAsync(w.SupA, w.CompanyA, fileId, w.EmployeeA, "EMP-A", "Ana");
+            Ok(remA);
+            Assert.Equal(0, remA.Data!.ExtractedRowCount);
+            Assert.Empty(remA.Data.Rows);
+            Assert.False(remA.Data.CanCommit);
+
+            // Re-uploading the exact same file succeeds without triggering DuplicateFileDetected
+            var reupload = await _service.UploadAndExtractAsync(w.SupA, w.CompanyA, CutoffStart, csv);
+            Ok(reupload);
+            Assert.Equal(4, reupload.Data!.ExtractedRowCount);
+
+            // Removing from a cancelled draft returns Conflict
+            Ok(await _service.CancelDraftBatchAsync(w.SupA, w.CompanyA, reupload.Data.AttendanceFileId));
+            var conflict = await _service.RemoveStagedEmployeeAsync(w.SupA, w.CompanyA, reupload.Data.AttendanceFileId, w.EmployeeA, "EMP-A", "Ana");
+            Assert.Equal(ServiceErrorCode.Conflict, conflict.ErrorCode);
+        }
+        finally
+        {
+            if (File.Exists(csv)) File.Delete(csv);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Saved-only Summary Review, ActiveEmployeesWithoutAttendance, inactive rules, and advance Projected Days
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task SummaryReview_ShowsSavedEmployeesOnly_TracksMissingActiveRoster_AndAdvanceProjectedFeedsPayroll()
+    {
+        World w = await SeedAsync();
+        await SetEmployeeDateHiredAsync(w.EmployeeA, new DateOnly(2026, 12, 16));
+        Ok(await _config.SaveHolidayAsync(w.SupA, w.CompanyA, new DateOnly(2026, 12, 25), "Christmas", HolidayType.Regular));
+
+        long empA2 = (await _employees.CreateAsync(w.Admin, new CreateEmployeeRequest(
+            [w.CompanyA], "EMP-A2", "Carlo Santos", null, "DAILY", 1000m, DateHired: new DateOnly(2026, 12, 16)))).Data!.EmployeeId;
+        long inactiveId = (await _employees.CreateAsync(w.Admin, new CreateEmployeeRequest(
+            [w.CompanyA], "EMP-INACT", "Inactive Person", null, "DAILY", 900m, DateHired: new DateOnly(2026, 12, 16)))).Data!.EmployeeId;
+
+        // EmployeeA has 1 PRESENT day; Inactive Person has 1 PRESENT + 1 explicit UNCONFIRMED row; EmployeeA2 has 0 saved rows
+        await AddDaysAsync(w.CompanyA, w.EmployeeA, new DateOnly(2026, 12, 16), 1, "PRESENT", 1m);
+        await AddDaysAsync(w.CompanyA, inactiveId, new DateOnly(2026, 12, 16), 1, "PRESENT", 1m);
+        await AddDaysAsync(w.CompanyA, inactiveId, new DateOnly(2026, 12, 17), 1, PunchMetrics.Unconfirmed.Status, 0m);
+
+        await using (var db = NewDb())
+        {
+            await db.Employees.Where(e => e.EmployeeId == inactiveId)
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.Status, "INACTIVE"));
+        }
+
+        var summary = await _service.GetAttendanceSummaryAsync(w.SupA, w.CompanyA, CutoffStart);
+        Ok(summary);
+
+        // Displayed rows include ONLY EmployeeA and Inactive Person (EmployeeA2 is hidden)
+        Assert.Equal(2, summary.Data!.Employees.Count);
+        Assert.DoesNotContain(summary.Data.Employees, e => e.EmployeeId == empA2);
+
+        var rowA = summary.Data.Employees.Single(e => e.EmployeeId == w.EmployeeA);
+        var rowInactive = summary.Data.Employees.Single(e => e.EmployeeId == inactiveId);
+        Assert.Equal(10, rowA.UnconfirmedDays); // 11 scheduled - 1 saved
+        Assert.Equal(0, rowInactive.ScheduledWorkingDays);
+        Assert.Equal(1, rowInactive.UnconfirmedDays); // explicit UNCONFIRMED only, no virtual days
+        Assert.Equal(11, summary.Data.TotalUnconfirmedDays); // 10 + 1 across displayed employees only
+
+        // Missing active roster banner data lists strictly EmployeeA2
+        var missingEmp = Assert.Single(summary.Data.ActiveEmployeesWithoutAttendance);
+        Assert.Equal(empA2, missingEmp.EmployeeId);
+
+        // CountUnconfirmedAttendanceAsync STILL counts all active employees (10 for A + 11 for A2 + 1 explicit for inactive = 22)
+        await using (var db = NewDb())
+        {
+            SettingHistory hist = await SettingHistory.LoadAsync(db, w.CompanyA, CancellationToken.None);
+            PayrollPeriod period = PaySchedule.ForDate(CutoffStart, hist);
+            int totalBlocking = await AttendanceUnconfirmedHelper.CountUnconfirmedAttendanceAsync(db, w.CompanyA, period, CancellationToken.None);
+            Assert.Equal(22, totalBlocking);
+        }
+
+        // Advance Projected Attendance for EmployeeA2 on future working day Dec 31 (today is Dec 22)
+        var proj = await _service.SetProjectedAttendanceAsync(w.SupA, w.CompanyA, new SetProjectedAttendanceRequest(
+            CutoffStart, [empA2], [new DateOnly(2026, 12, 31)], "PRESENT", "Advance payroll declaration"));
+        Ok(proj);
+        Assert.Equal(1, proj.Data!.UpdatedCount);
+
+        // EmployeeA2 now appears in Summary Review with 1.0 projected day and leaves ActiveEmployeesWithoutAttendance
+        var summaryAfterProj = await _service.GetAttendanceSummaryAsync(w.SupA, w.CompanyA, CutoffStart);
+        Ok(summaryAfterProj);
+        var rowA2 = summaryAfterProj.Data!.Employees.Single(e => e.EmployeeId == empA2);
+        Assert.Equal(1m, rowA2.ProjectedDaysWorked);
+        Assert.Empty(summaryAfterProj.Data.ActiveEmployeesWithoutAttendance);
+
+        // AttendanceRecalculator preserves projected rows and PayrollRunService includes them in advance payroll
+        await using (var db = NewDb())
+        {
+            CompanyShifts shifts = await CompanyShifts.LoadAsync(db, w.CompanyA, CancellationToken.None);
+            ShiftEntity defaultShift = shifts.For(null);
+            RecalculationResult recalc = await AttendanceRecalculator.RunAsync(
+                db, w.CompanyA, defaultShift, [empA2], w.EmployeeA, _clock.GetUtcNow(), CancellationToken.None);
+            Assert.True(recalc.DaysChanged >= 0);
+            var savedProj = await db.AttendanceRecords.SingleAsync(a => a.EmployeeId == empA2 && a.AttendanceDate == new DateOnly(2026, 12, 31));
+            Assert.True(savedProj.IsProjected);
+            Assert.Equal(1m, savedProj.DaysWorked);
+        }
+
+        var sheet = await _runs.GetAsync(w.SupA, w.CompanyA, CutoffStart);
+        Ok(sheet);
+        var a2PayRow = sheet.Data!.Rows.Single(r => r.Employee.EmployeeId == "EMP-A2");
+        Assert.False(a2PayRow.HasNoAttendance);
+        Assert.Equal(1000m, a2PayRow.Pay.BasicEarned);
+        Assert.Equal(1000m, a2PayRow.Pay.BasicPay);
     }
 
     // -------------------------------------------------------------------------

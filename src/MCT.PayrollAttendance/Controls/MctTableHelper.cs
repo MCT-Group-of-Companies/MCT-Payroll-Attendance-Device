@@ -60,7 +60,7 @@ public static class MctTableHelper
             => new AntdUI.CellTag(status, AntdUI.TTypeMini.Primary),
         "Keep" or "Excluded" or "EXCLUDED"
             => new AntdUI.CellTag(status, AntdUI.TTypeMini.Default),
-        "Overwrite"
+        "Overwrite" or "Resolved"
             => new AntdUI.CellTag(status, AntdUI.TTypeMini.Info),
         _ => new AntdUI.CellTag(status, AntdUI.TTypeMini.Info)
     };

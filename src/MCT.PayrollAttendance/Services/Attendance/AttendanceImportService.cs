@@ -72,6 +72,15 @@ public interface IAttendanceImportService
         string conflictResolution,
         CancellationToken ct = default);
 
+    Task<ServiceResult<AttendanceDraftBatchDto>> RemoveStagedEmployeeAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        long? matchedEmployeeId,
+        string? employeeCode,
+        string? rawEmployeeName,
+        CancellationToken ct = default);
+
     Task<ServiceResult<CommitBatchSummary>> CommitDraftBatchAsync(
         string? sessionToken,
         long companyId,
@@ -272,7 +281,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
 
         string fileHash = Convert.ToHexString(SHA256.HashData(rawBytes)).ToLowerInvariant();
 
-        // Check for duplicate file hash in DRAFT or COMMITTED batches (ignoring CANCELLED).
+        // Check for duplicate file hash in non-empty DRAFT or COMMITTED batches (ignoring CANCELLED and zero-row DRAFTs).
         AttendanceFileEntity? existingDuplicate;
         await using (var checkDb = _contextFactory())
         {
@@ -280,7 +289,7 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 .AsNoTracking()
                 .Where(f => f.CompanyId == companyId
                     && f.FileHash == fileHash
-                    && (f.Status == "DRAFT" || f.Status == "COMMITTED"))
+                    && ((f.Status == "DRAFT" && f.ExtractedRowCount > 0) || f.Status == "COMMITTED"))
                 .OrderByDescending(f => f.AttendanceFileId)
                 .ToListAsync(ct))
                 .OrderByDescending(f => f.UploadedAt)
@@ -853,6 +862,152 @@ public sealed class AttendanceImportService : IAttendanceImportService
         await tx.CommitAsync(ct);
 
         return ServiceResult<AttendanceDraftBatchDto>.Ok(BuildDraftBatchDto(draft, period, ordered, ctx), auth);
+    }
+
+    public Task<ServiceResult<AttendanceDraftBatchDto>> RemoveStagedEmployeeAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        long? matchedEmployeeId,
+        string? employeeCode,
+        string? rawEmployeeName,
+        CancellationToken ct = default) =>
+        ConcurrentWrite.RunAsync(() => RemoveStagedEmployeeCoreAsync(
+            sessionToken,
+            companyId,
+            attendanceFileId,
+            matchedEmployeeId,
+            employeeCode,
+            rawEmployeeName,
+            ct));
+
+    private async Task<ServiceResult<AttendanceDraftBatchDto>> RemoveStagedEmployeeCoreAsync(
+        string? sessionToken,
+        long companyId,
+        long attendanceFileId,
+        long? matchedEmployeeId,
+        string? employeeCode,
+        string? rawEmployeeName,
+        CancellationToken ct)
+    {
+        AuthorizationResult auth = await _authorizationService.AuthorizeAsync(
+            sessionToken,
+            Permission.ManageAttendance,
+            targetCompanyId: companyId,
+            ct: ct);
+        if (!auth.IsAllowed || auth.Actor is null)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.FromAuthorizationFailure(auth);
+        }
+
+        await using var db = _contextFactory();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+
+        if (db.Database.IsNpgsql())
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT 1 FROM attendance_files WHERE attendance_file_id = {attendanceFileId} AND company_id = {companyId} FOR UPDATE",
+                ct);
+        }
+
+        AttendanceFileEntity? draft = await db.AttendanceFiles
+            .Include(f => f.PayrollPeriod)
+            .Include(f => f.Imports)
+            .FirstOrDefaultAsync(f => f.AttendanceFileId == attendanceFileId && f.CompanyId == companyId, ct);
+
+        if (draft is null)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(ServiceErrorCode.NotFound, "Draft attendance batch not found.", auth);
+        }
+
+        if (draft.Status != "DRAFT")
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(ServiceErrorCode.Conflict, $"This attendance batch is already {draft.Status}.", auth);
+        }
+
+        List<AttendanceImportEntity> toDelete;
+        if (matchedEmployeeId.HasValue)
+        {
+            toDelete = draft.Imports
+                .Where(r => r.MatchedEmployeeId == matchedEmployeeId.Value)
+                .ToList();
+        }
+        else
+        {
+            string targetCode = (employeeCode ?? string.Empty).Trim();
+            string targetName = (rawEmployeeName ?? string.Empty).Trim();
+            toDelete = draft.Imports
+                .Where(r => r.MatchedEmployeeId == null
+                    && string.Equals((r.EmployeeCode ?? string.Empty).Trim(), targetCode, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals((r.RawEmployeeName ?? string.Empty).Trim(), targetName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        if (toDelete.Count == 0)
+        {
+            return ServiceResult<AttendanceDraftBatchDto>.Fail(
+                ServiceErrorCode.NotFound,
+                "No staged rows found for the selected employee in this draft batch.",
+                auth);
+        }
+
+        var period = new PayrollPeriod(
+            draft.PayrollPeriod.StartDate,
+            draft.PayrollPeriod.EndDate,
+            draft.PayrollPeriod.PayDate,
+            draft.PayrollPeriod.Cutoff);
+        SettingHistory history = await SettingHistory.LoadAsync(db, companyId, ct);
+        CompanyShifts shifts = await CompanyShifts.LoadAsync(db, companyId, ct);
+        ValidationContext ctx = await LoadValidationContextAsync(db, companyId, period, ct);
+
+        EmployeeEntity? matchedEmp = matchedEmployeeId.HasValue
+            && ctx.ActiveCompanyEmployeesById.TryGetValue(matchedEmployeeId.Value, out EmployeeEntity? foundEmp)
+                ? foundEmp
+                : null;
+
+        string? auditCode = !string.IsNullOrWhiteSpace(employeeCode)
+            ? employeeCode.Trim()
+            : matchedEmp?.EmployeeCode ?? toDelete.Select(r => r.EmployeeCode).FirstOrDefault(c => !string.IsNullOrWhiteSpace(c));
+        string? auditName = !string.IsNullOrWhiteSpace(rawEmployeeName)
+            ? rawEmployeeName.Trim()
+            : matchedEmp?.EmployeeName ?? toDelete.Select(r => r.RawEmployeeName).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
+
+        db.AttendanceImports.RemoveRange(toDelete);
+        foreach (AttendanceImportEntity removed in toDelete)
+        {
+            draft.Imports.Remove(removed);
+        }
+
+        List<AttendanceImportEntity> remaining = draft.Imports
+            .OrderBy(i => i.RowNumber)
+            .ToList();
+        draft.ExtractedRowCount = remaining.Count;
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        ValidateStagedRows(remaining, ctx, shifts, history, now, auth.Actor.EmployeeId);
+
+        db.AuditLogs.Add(new AuditLogEntity
+        {
+            EmployeeId = auth.Actor.EmployeeId,
+            CompanyId = companyId,
+            Module = AuditModuleAttendance,
+            Action = "REMOVE_STAGED_EMPLOYEE",
+            TableName = "attendance_files",
+            RecordId = attendanceFileId,
+            NewValues = JsonSerializer.Serialize(new
+            {
+                employee_id = matchedEmployeeId,
+                employee_code = auditCode,
+                raw_employee_name = auditName,
+                deleted_row_count = toDelete.Count
+            }),
+            CreatedAt = now
+        });
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        return ServiceResult<AttendanceDraftBatchDto>.Ok(BuildDraftBatchDto(draft, period, remaining, ctx), auth);
     }
 
     public Task<ServiceResult<CommitBatchSummary>> CommitDraftBatchAsync(
@@ -1823,7 +1978,19 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 && a.AttendanceDate <= period.End)
             .ToListAsync(ct);
 
+        var recordsByEmp = recorded.GroupBy(a => a.EmployeeId).ToDictionary(g => g.Key, g => g.ToList());
         var activeIds = activeEmployees.Select(e => e.EmployeeId).ToHashSet();
+
+        var activeWithRecords = activeEmployees
+            .Where(e => recordsByEmp.ContainsKey(e.EmployeeId))
+            .ToList();
+
+        var activeWithoutAttendance = activeEmployees
+            .Where(e => !recordsByEmp.ContainsKey(e.EmployeeId))
+            .OrderBy(e => e.EmployeeName, StringComparer.OrdinalIgnoreCase)
+            .Select(e => new StagedEmployeeOption(e.EmployeeId, e.EmployeeCode, e.EmployeeName))
+            .ToList();
+
         var inactiveWithRecords = recorded
             .Where(a => !activeIds.Contains(a.EmployeeId))
             .Select(a => a.Employee)
@@ -1831,17 +1998,16 @@ public sealed class AttendanceImportService : IAttendanceImportService
             .Select(e => new { e.EmployeeId, e.EmployeeCode, e.EmployeeName, e.WorkingDays, e.DateHired, IsActive = false })
             .ToList();
 
-        var allPeople = activeEmployees.Concat(inactiveWithRecords)
+        var allPeople = activeWithRecords.Concat(inactiveWithRecords)
             .OrderBy(e => e.EmployeeName, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var recordsByEmp = recorded.GroupBy(a => a.EmployeeId).ToDictionary(g => g.Key, g => g.ToList());
         var rows = new List<AttendanceEmployeeSummaryRow>(allPeople.Count);
         int totalUnconfirmed = 0;
 
         foreach (var emp in allPeople)
         {
-            List<AttendanceEntity> empDays = recordsByEmp.GetValueOrDefault(emp.EmployeeId, []);
+            List<AttendanceEntity> empDays = recordsByEmp[emp.EmployeeId];
             HashSet<DateOnly> recordedDates = empDays.Select(d => d.AttendanceDate).ToHashSet();
 
             int scheduledWorkingDays = 0;
@@ -1881,7 +2047,13 @@ public sealed class AttendanceImportService : IAttendanceImportService
         }
 
         return ServiceResult<AttendancePeriodSummaryDto>.Ok(
-            new AttendancePeriodSummaryDto(period.Start, period.End, period.Label, totalUnconfirmed, rows),
+            new AttendancePeriodSummaryDto(
+                period.Start,
+                period.End,
+                period.Label,
+                totalUnconfirmed,
+                rows,
+                activeWithoutAttendance),
             auth);
     }
 
@@ -2969,14 +3141,6 @@ public sealed class AttendanceImportService : IAttendanceImportService
                 continue;
             }
 
-            if (matched is not null && date < matched.DateHired)
-            {
-                ClearPreviewMetrics(row);
-                row.Status = RowStatusError;
-                row.ErrorMessage = $"Date {date:yyyy-MM-dd} is before employee hire date ({matched.DateHired:yyyy-MM-dd}).";
-                continue;
-            }
-
             if (LockedRange(ctx.DistributedRanges, date) is { } distRange)
             {
                 ClearPreviewMetrics(row);
@@ -3145,13 +3309,17 @@ public sealed class AttendanceImportService : IAttendanceImportService
             }
 
             decimal totalPresent = effectiveByDate.Values.Sum();
-            int scheduledWorkingDays = AttendanceUnconfirmedHelper.GetScheduledWorkingDays(
+            List<DateOnly> scheduledWorkingDays = AttendanceUnconfirmedHelper.GetScheduledWorkingDays(
                 period.Start,
                 period.End,
                 emp.WorkingDays,
                 emp.DateHired,
-                ctx.Holidays).Count;
-            decimal totalAbsent = Math.Max(0m, scheduledWorkingDays - totalPresent);
+                ctx.Holidays);
+            HashSet<DateOnly> scheduledWorkingDaySet = scheduledWorkingDays.ToHashSet();
+            decimal workedOnScheduledDays = effectiveByDate
+                .Where(kv => scheduledWorkingDaySet.Contains(kv.Key))
+                .Sum(kv => kv.Value);
+            decimal totalAbsent = Math.Max(0m, scheduledWorkingDays.Count - workedOnScheduledDays);
             employeeTotals[empId] = (totalPresent, totalAbsent);
         }
 
